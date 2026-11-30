@@ -420,19 +420,20 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
   onQuote: (drawn: Drawn, quote: DrawingQuote | null) => void;
 }) {
   const inView = useInView(watch);
-  const [live, setLive] = useState<CandleLive | null>(null);
-  useEffect(() => setLive(null), [ticker, interval]);
-  const poll = usePoll(drawn && inView ? `candle-live:${ticker}:${interval}` : null, () => api.candlesLive(ticker, interval),
-    liveMs(INTRADAY.has(interval)), { onData: setLive });
+  const [received, setReceived] = useState<CandleLive | null>(null);
+  const poll = usePoll(drawn?.alive.current && inView ? `candle-live:${ticker}:${interval}` : null, () => api.candlesLive(ticker, interval),
+    liveMs(INTRADAY.has(interval)), { onData: setReceived });
+  const live = received && drawn?.alive.current && received.interval === interval
+    && sameTicker(ticker, received.ticker) && sameTicker(drawn.ticker, received.ticker) ? received : null;
   useEffect(() => {
-    if (!drawn?.alive.current || !live || live.interval !== interval || !sameTicker(ticker, live.ticker)) return;
+    if (!drawn?.alive.current || !live) return;
     const quote = live.price;
     if (quote == null || !Number.isFinite(quote) || quote <= 0) return;
     const label = live.estimated ? "추정 시세" : poll.failing ? "마지막 확인 시세"
       : live.delay_sec ? "지연 시세" : live.live === false ? "마지막 거래 가격" : "시세";
     onQuote(drawn, { price: quote, label, observedAt: live.price_at });
     return () => onQuote(drawn, null);
-  }, [drawn, live, interval, ticker, poll.failing, onQuote]);
+  }, [drawn, live, poll.failing, onQuote]);
   const painted = useRef<{ drawn: Drawn; key: Key; bar: Row["bar"] } | null>(null);
   const beforeEstimate = useRef<{
     drawn: Drawn;
@@ -444,7 +445,7 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
   const heard = useRef<{ drawn: Drawn | null; at: number }>({ drawn: null, at: 0 });
   if (heard.current.drawn !== drawn) heard.current = { drawn, at: Date.now() };
   useEffect(() => {
-    if (!drawn?.alive.current || !live || live.interval !== drawn.interval) return;
+    if (!drawn?.alive.current || !live) return;
     const away = Date.now() - heard.current.at > STEP_SEC[drawn.interval] * 1000;
     heard.current = { drawn, at: Date.now() };
     const { series, volume, rows, intraday } = drawn;
@@ -505,7 +506,7 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
     // onStale 은 부모의 useCallback — 값이 올 때만 다시 본다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawn, live]);
-  if (!live || live.interval !== interval) return fallback ? <>{` · ${fallback}`}</> : null;
+  if (!live) return fallback ? <>{` · ${fallback}`}</> : null;
   const real = live.live !== false && !live.estimated;
   return (
     <span className={`chart-live-tag${real ? "" : " chart-live-est"}${poll.failing ? " chart-live-stale" : ""}`} title={LIVE_NOTE}>
@@ -2519,8 +2520,10 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
           <span className="muted small">{title !== ticker && `${ticker} · `}{currency}</span>
           <span className="muted small">
             {alertFrame ? candles?.source && [candles.source, delayText(candles.delay_sec), "확정 봉"].filter(Boolean).join(" · ")
-              : interval !== "10m" && <LiveBarTag drawn={drawn} ticker={ticker} interval={interval} watch={section} onStale={reloadBars} onQuote={recordDrawingQuote}
-                fallback={candles ? [candles.source, delayText(candles.delay_sec)].filter(Boolean).join(" · ") : ""} />}
+              : interval !== "10m" && <LiveBarTag key={`${ticker}:${interval}`} drawn={drawingChart} ticker={ticker} interval={interval}
+                watch={section} onStale={reloadBars} onQuote={recordDrawingQuote}
+                fallback={candles?.interval === interval && sameTicker(ticker, candles.ticker)
+                  ? [candles.source, delayText(candles.delay_sec)].filter(Boolean).join(" · ") : ""} />}
           </span>
         </h3>
         <div className="chips chart-intervals" role="group" aria-label="봉 주기">

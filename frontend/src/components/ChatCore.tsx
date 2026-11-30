@@ -122,12 +122,24 @@ export default function ChatCore({ ticker = null, run = null, prompt = null, com
   // #415 답할 모델 — 목록을 못 받으면(예전 서버 · 오류) 고르기를 숨기고 서버 기본으로 보낸다
   const [models, setModels] = useState<ChatModels | null>(null);
   const [model, setModel] = useState<string | null>(null);
+  const modelRequest = useRef<AbortController | null>(null);
 
   const loadThreads = useCallback(() => chatApi.threads().then((r) => { setThreads(r.items); return r.items; }, (e) => { setError(chatError(e)); setThreads([]); return []; }), []);
   useEffect(() => { loadThreads(); }, [loadThreads]);
-  useEffect(() => {
-    chatApi.models().then((m) => { setModels(m); setModel(pickedModel(m)); }, () => setModels(null));
+  const loadModels = useCallback(async (useDefault = false) => {
+    modelRequest.current?.abort();
+    const { signal } = (modelRequest.current = new AbortController());
+    const choices = await chatApi.models(signal).catch(() => null);
+    if (signal.aborted) return;
+    const selected = choices && (useDefault ? choices.default : pickedModel(choices));
+    setModels(choices);
+    setModel(selected);
+    if (useDefault && selected) savePickedModel(selected);
   }, []);
+  useEffect(() => {
+    void loadModels();
+    return () => modelRequest.current?.abort();
+  }, [loadModels]);
   const pick = (id: string) => { setModel(id); savePickedModel(id); };
   useEffect(() => { setDraft(prompt ?? ""); }, [prompt]);
 
@@ -188,9 +200,13 @@ export default function ChatCore({ ticker = null, run = null, prompt = null, com
         setLive(acc);
       }, models ? model : null);
     } catch (e) {
+      // 모델이 빠졌다면 기존 기본값도 오래됐을 수 있어 서버에서 선택지를 다시 읽는다.
+      if (e instanceof ApiError && e.status === 422 && /model/.test(e.message)) {
+        setModels(null);
+        setModel(null);
+        void loadModels(true);
+      }
       setError(chatError(e));
-      // 고른 모델이 목록에서 빠졌으면(422) 기본으로 되돌린다
-      if (e instanceof ApiError && e.status === 422 && /model/.test(e.message) && models?.default) pick(models.default);
       // 답이 하나도 오기 전에 거절됐으면(429 · 409 …) 내 말풍선을 거두고 입력창에 되돌린다
       if (!acc.text && !acc.tools.length && !(e instanceof DOMException && e.name === "AbortError")) {
         setMessages((old) => old.filter((m) => m.id !== mine.id));

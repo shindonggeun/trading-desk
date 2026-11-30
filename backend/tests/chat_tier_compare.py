@@ -59,7 +59,8 @@ class _FakeLlm:
 
 
 @contextmanager
-def _client(path: Path, tier: str, failure: Exception | None = None):
+def _client(path: Path, tier: str, failure: Exception | None = None, *,
+            effort: str | None = None, default_model: str = ""):
     # Settings loads .env at import time. Keep product imports and lazy imports scoped
     # to the offline fixture, without reading or changing any environment files.
     with patch("dotenv.load_dotenv", return_value=False):
@@ -85,8 +86,8 @@ def _client(path: Path, tier: str, failure: Exception | None = None):
             otp_key="", public_url="", cors_origins=[], log_level="WARNING",
             vapid_public_key="", vapid_private_key="", vapid_subject="",
             telegram_bot_token="", telegram_chat_id="",
-            chat_model_tier=tier, chat_reasoning_effort="high" if tier == "quick" else "",
-            chat_models=list(MODELS.values()), chat_model="",
+            chat_model_tier=tier, chat_reasoning_effort=effort if effort is not None else "high" if tier == "quick" else "",
+            chat_models=list(MODELS.values()), chat_model=default_model,
             rate_limit_cooldown_min=1, max_concurrent_runs=1, reuse_reports_min=0,
         )
 

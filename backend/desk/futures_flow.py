@@ -188,6 +188,18 @@ def futures_open(now: datetime) -> bool:
     return market_calendar.is_open("kr", day) and opens <= local <= closes
 
 
+def _option_reads_share_window(started: datetime, received: list[datetime]) -> bool:
+    """Keep collectable pairs within their request's regular session or closing window."""
+    local = started.astimezone(KST)
+    opens, closes = market_calendar.kr_derivatives_bounds(local.date())
+    deadline = closes + market_calendar.KR_DERIVATIVES_CLOSE_GRACE
+    if not market_calendar.is_open("kr", local.date()) or not opens <= local < deadline:
+        return True  # OptionSnapshots owns carryover outside these windows.
+    if local <= closes:
+        return all(local <= at <= closes for at in received)
+    return all(local <= at < deadline for at in received)
+
+
 def contract_value_ratio(investors: dict | None, price: dict) -> float | None:
     """Net value per net contract against one KOSPI200 contract's notional (price x 0.25 mn KRW),
     on the class with the most contracts. Near 1 for these futures; ~0.01 for a stock market
@@ -441,13 +453,21 @@ class FuturesFlow:
                 "options": None, "options_error": None}
         if self.rest is None:
             return {**base, "supported": False, "error": self.off}, True
+
+        option_received: list[datetime] = []
+
+        async def read_option(market: tuple[str, str]) -> dict:
+            result = await self.rest.get(INVESTOR_PATH, INVESTOR_TR,
+                                         {"FID_INPUT_ISCD": market[0], "FID_INPUT_ISCD_2": market[1]})
+            option_received.append(self._now())
+            return result
+
         price_res, inv_res, spot_res, call_res, put_res = await asyncio.gather(
             self.rest.get(PRICE_PATH, PRICE_TR, {"FID_COND_MRKT_DIV_CODE": "F", "FID_INPUT_ISCD": front["code"]}),
             self.rest.get(INVESTOR_PATH, INVESTOR_TR,
                           {"FID_INPUT_ISCD": INVESTOR_MARKET[0], "FID_INPUT_ISCD_2": INVESTOR_MARKET[1]}),
             self.spot.get("KOSPI", "1d", 1) if self.spot is not None else _none(),
-            *(self.rest.get(INVESTOR_PATH, INVESTOR_TR, {"FID_INPUT_ISCD": m[0], "FID_INPUT_ISCD_2": m[1]})
-              for m in OPTION_MARKETS.values()),
+            *(read_option(market) for market in OPTION_MARKETS.values()),
             return_exceptions=True)
         # The response records when the reads finished. Keep the request-start date for the contract.
         base["fetched_at"] = self._now().astimezone(KST).isoformat(timespec="seconds")
@@ -476,6 +496,8 @@ class FuturesFlow:
         # #1007 the options never fail the view: their trouble shows as options_error beside the last good one
         sample, opt_error = self._option_sample(call_res, put_res, price, investors, base["fetched_at"],
                                                 expect_data=base["market_open"])
+        if sample is not None and not _option_reads_share_window(now, option_received):
+            sample, opt_error = None, "콜 · 풋 수집 시각이 요청한 파생시장 수집 구간을 벗어났습니다"
         self._options = await self._option_snapshots.observe(sample, self._options, now, capture=capture_options)
         return {**base, "price": price, "investors": investors, "investors_error": inv_error, "split": split,
                 "options": self._options, "options_error": opt_error}, ok

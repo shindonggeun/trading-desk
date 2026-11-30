@@ -96,6 +96,57 @@ def test_before_the_open_empty_answers_show_nothing_and_say_nothing():
     assert out["options"] is None and out["options_error"] is None
 
 
+def test_call_and_put_crossing_the_close_keep_the_last_good_comparison(monkeypatch):
+    async def go():
+        now = [datetime(2026, 11, 6, 14, 0, tzinfo=ff.KST)]
+        answers = dict(ANSWERS)
+        flow = _flow(answers, now=lambda: now[0])
+        try:
+            first = (await flow.get(fresh=True))["options"]
+            now[0] = now[0].replace(hour=15, minute=44, second=55)
+            answers["OP01"] = _put("2600", "-550")
+            call_ready, put_ready = asyncio.Event(), asyncio.Event()
+            put_after_close = True
+            original = flow.rest.get
+
+            async def stagger(path, tr_id, params):
+                sector = params.get("FID_INPUT_ISCD_2")
+                if sector == "OP01":
+                    await call_ready.wait()
+                    now[0] = now[0].replace(minute=45, second=2) if put_after_close else now[0].replace(second=57)
+                payload = await original(path, tr_id, params)
+                if sector == "OC01":
+                    call_ready.set()
+                if sector == "OP01":
+                    put_ready.set()
+                return payload
+
+            monkeypatch.setattr(flow.rest, "get", stagger)
+            crossed = await flow.get(fresh=True)
+            assert crossed["options"] == first
+            assert "수집 시각" in crossed["options_error"]
+            assert crossed["investors"] and crossed["error"] is None
+
+            class SlowSpot:
+                async def get(self, *_args):
+                    await put_ready.wait()
+                    now[0] = now[0].replace(minute=45, second=3)
+
+            put_after_close = False
+            call_ready.clear()
+            put_ready.clear()
+            now[0] = now[0].replace(minute=44, second=55)
+            flow.spot = SlowSpot()
+            accepted = await flow.get(fresh=True)
+            assert accepted["options_error"] is None
+            assert accepted["options"]["foreign_put_minus_call_mn"] == 1100.0
+            assert accepted["options"]["as_of"] == accepted["fetched_at"] == "2026-11-06T15:45:03+09:00"
+        finally:
+            await flow.aclose()
+
+    asyncio.run(go())
+
+
 def test_without_keys_the_options_are_absent_on_the_same_keys():
     none = asyncio.run(ff.FuturesFlow(None, None, now=lambda: datetime(2026, 11, 6, 2, 0, tzinfo=UTC)).get())
     assert none["supported"] is False and none["options"] is None and none["options_error"] is None

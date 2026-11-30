@@ -98,6 +98,36 @@ def test_offline_input_requires_coherent_adjustment_and_complete_calendar():
         extreme_fear_reports.build(json.dumps(data).encode(), "KORU")
 
 
+@pytest.mark.parametrize("field", ["available_at", "open"])
+def test_offline_input_rejects_duplicate_publication_or_adjusted_price_keys(field):
+    data = _synthetic()
+    data["kind"] = "approved"  # Local fixture only.
+    if field == "available_at":
+        row = data["cnn"][16]
+        conflicting = data["sessions"][17]["closes_at"]
+    else:
+        row = data["prices"]["SOXL"][17]
+        conflicting = row["open"] + 1
+    encoded = json.dumps(row)
+    duplicate = "{" + json.dumps(field) + ": " + json.dumps(conflicting) + ", " + encoded[1:]
+    raw = json.dumps(data).replace(encoded, duplicate, 1).encode()
+
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        extreme_fear_reports.build(raw, "SOXL")
+
+
+def test_runtime_rejects_a_snapshot_with_conflicting_dataset_kind(tmp_path):
+    data = _synthetic()
+    data["kind"] = "approved"  # Local fixture only.
+    report = extreme_fear_reports.build(json.dumps(data).encode(), "SOXL")
+    serialized = json.dumps(report).replace('"kind": "approved"', '"kind": "synthetic", "kind": "approved"', 1)
+    (tmp_path / "extreme_fear_soxl.json").write_text(serialized, encoding="utf-8")
+
+    actual = extreme_fear_reports.get("SOXL", root=tmp_path, as_of=datetime.fromisoformat(data["as_of"]))
+    assert actual["status"] == "unverified"
+    assert actual["dataset"] is None and actual["strategies"] == {}
+
+
 def test_fresh_us_observations_only_read_cache():
     now = [10]
     gauges = Fear(clock=lambda: now[0])

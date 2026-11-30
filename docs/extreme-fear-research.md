@@ -134,6 +134,7 @@ python -m desk.extreme_fear_reports research-input.json extreme_fear_koru.json -
 리포트는 입력 SHA-256, 규칙 SHA-256, 산출 기준 시각과 원천 버전을 포함한다. 같은 입력과 코드 버전으로
 다시 생성하면 같은 결과가 나온다. 공개 가능한 승인 리포트만 기존 `desk/data/backtest/` 위치에 넣는다.
 합성 산출물은 테스트에 사용하며 API는 무시한다.
+같은 JSON 객체에 공표 시각이나 가격 등 키가 두 번 나오면 입력과 저장 리포트 모두 거부한다.
 
 ### 캡처 신호일 대조
 

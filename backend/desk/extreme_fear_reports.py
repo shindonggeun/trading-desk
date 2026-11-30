@@ -42,13 +42,22 @@ def _timestamp(value: str) -> datetime:
     return at.astimezone(UTC)
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("research JSON contains a duplicate JSON key")
+        obj[key] = value
+    return obj
+
+
 def _read(path: Path) -> dict | None:
     try:
         with path.open("rb") as file:
             raw = file.read(MAX_REPORT_BYTES + 1)
         if len(raw) > MAX_REPORT_BYTES:
             raise ValueError("report exceeds size cap")
-        data = json.loads(raw)
+        data = json.loads(raw, object_pairs_hook=_unique_object)
         return data if isinstance(data, dict) else None
     except FileNotFoundError:
         return None
@@ -157,7 +166,7 @@ class ResearchInput:
 
 def load_input(raw: bytes) -> ResearchInput:
     """Read the shared offline research dataset with its declared provenance."""
-    data = json.loads(raw)
+    data = json.loads(raw, object_pairs_hook=_unique_object)
     if data.get("schema_version") != VERSION or data.get("kind") not in ("approved", "synthetic"):
         raise ValueError("unknown dataset version or kind")
     if data.get("price_adjustment") != PRICE_ADJUSTMENT:

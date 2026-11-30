@@ -53,6 +53,61 @@ def test_record_upserts_by_day_in_the_files_news_history_reads(tmp_path):
     assert mh.path_for(tmp_path, "fed", "vol", 2026) == news_history.path_for(tmp_path, "fed", "vol", 2026)
 
 
+def test_a_previously_missing_day_can_be_sparse_and_today_can_grow(tmp_path):
+    today = NOW.replace(hour=0, minute=0)
+    first = _hours(today - timedelta(hours=1), 2, lambda i: i + 1)
+    assert mh.record(tmp_path, "fed", first, first, at=NOW) == 4
+    later = _hours(today, 3, lambda i: 3)
+    assert mh.record(tmp_path, "fed", later, later, at=NOW + timedelta(hours=1)) == 2
+    assert news_history.load(tmp_path, first_year=2026)["fed"] == {
+        "vol": {"2026-11-16": 1.0, "2026-11-17": 9.0},
+        "tone": {"2026-11-16": 1.0, "2026-11-17": 3.0},
+    }
+
+
+def test_historical_tone_revision_requires_full_matching_volume_weights(tmp_path):
+    start = datetime(2026, 11, 16, tzinfo=UTC)
+    day = start.date().isoformat()
+    mh.record_daily(tmp_path, "fed", {day: 240.0}, {day: 4.0})  # Preexisting daily-only history.
+    tones = _hours(start, 24, lambda i: -2 if i < 12 else 0)
+    volume = _hours(start, 24, lambda i: 9 if i < 12 else 1)
+    shifted_volume = _hours(start + timedelta(minutes=30), 24, lambda i: 5)
+
+    assert mh.record(tmp_path, "fed", [], tones, at=NOW) == 0
+    assert mh.record(tmp_path, "fed", volume[:12], tones, at=NOW) == 0
+    assert mh.record(tmp_path, "fed", shifted_volume, tones, at=NOW) == 1
+    assert news_history.load(tmp_path, first_year=2026)["fed"] == {"vol": {day: 120.0}, "tone": {day: 4.0}}
+
+    assert mh.record(tmp_path, "fed", volume, tones, at=NOW) == 2
+    assert news_history.load(tmp_path, first_year=2026)["fed"] == {"vol": {day: 120.0}, "tone": {day: -1.8}}
+    zero_volume = _hours(start, 24, lambda i: 0)
+    assert mh.record(tmp_path, "fed", zero_volume, tones, at=NOW) == 2
+    assert news_history.load(tmp_path, first_year=2026)["fed"] == {"vol": {day: 0.0}, "tone": {day: -1.0}}
+
+
+def test_single_date_only_buckets_can_fill_a_missing_past_day(tmp_path):
+    day = "2026-11-16"
+    volume = [{"date": "20261116", "value": 4}]
+    tone = [{"date": "20261116", "value": 2}]
+    assert mh.record(tmp_path, "fed", volume, tone, at=NOW) == 2
+    volume[0]["value"] = 8
+    tone[0]["value"] = -1
+    assert mh.record(tmp_path, "fed", volume, tone, at=NOW) == 0
+    assert news_history.load(tmp_path, first_year=2026)["fed"] == {"vol": {day: 4.0}, "tone": {day: 2.0}}
+
+
+def test_uneven_hourly_buckets_cannot_revise_a_saved_past_day(tmp_path):
+    start = datetime(2026, 11, 16, tzinfo=UTC)
+    day = start.date().isoformat()
+    saved = {"vol": {day: 240.0}, "tone": {day: -1.0}}
+    mh.record_daily(tmp_path, "fed", saved["vol"], saved["tone"])
+    buckets = _hours(start, 24, lambda i: 1)
+    buckets[0]["date"] = "20261116T001500Z"
+    buckets[1]["date"] = "20261116T014500Z"
+    assert mh.record(tmp_path, "fed", buckets, buckets, at=NOW) == 0
+    assert news_history.load(tmp_path, first_year=2026)["fed"] == saved
+
+
 def test_export_copies_the_files(tmp_path):
     src = tmp_path / "src"
     mh.record(src, "fed", _hours(datetime(2026, 11, 14, tzinfo=UTC), 48, lambda i: 1), [], at=NOW)
@@ -62,10 +117,11 @@ def test_export_copies_the_files(tmp_path):
 class Gdelt:
     """Answers the timelines; counts the requests by mode; refuses from ``refuse_at`` on."""
 
-    def __init__(self, refuse_at: int | None = None):
+    def __init__(self, refuse_at: int | None = None, *, timelines: dict[str, list[dict]] | None = None):
         self.modes: list[str] = []
         self.sent = 0
         self.refuse_at = refuse_at
+        self.timelines = timelines
 
     async def get(self, query, mode, timespan, **extra):
         self.sent += 1
@@ -76,12 +132,38 @@ class Gdelt:
             return {"articles": []}
         hint = "Article Count" if mode == "TimelineVolRaw" else "Average Tone"
         start = NOW - timedelta(days=2)
-        return {"timeline": [{"series": hint, "data": _hours(start, 48, lambda i: 3 if mode == "TimelineVolRaw" else -1.0)}]}
+        data = (_hours(start, 48, lambda i: 3 if mode == "TimelineVolRaw" else -1.0)
+                if self.timelines is None else self.timelines.get(mode, []))
+        return {"timeline": [{"series": hint, "data": data}]}
 
 
 async def _rss(theme, now):
     return {"id": theme.id, "label": theme.label, "articles_24h": 1, "spike": None, "tone": None, "headlines": [],
             "why": theme.why, "source": "google-news", "fetched_at": now.isoformat()}
+
+
+@pytest.mark.parametrize(("partial_mode", "repeats"), [
+    ("TimelineVolRaw", 1), ("TimelineTone", 1), ("TimelineVolRaw", 2),
+])
+def test_a_partial_overlap_keeps_both_history_values_in_the_export(tmp_path, partial_mode, repeats):
+    cache_file = tmp_path / "macro_news.json"
+    cache = m.Cache(cache_file=cache_file)
+    start = datetime(2026, 11, 16, tzinfo=UTC)  # Inside both UTC request windows on both passes.
+    full = Gdelt(timelines={
+        "TimelineVolRaw": _hours(start, 24, lambda i: 10),
+        "TimelineTone": _hours(start, 24, lambda i: -2 if i < 12 else 2),
+    })
+    asyncio.run(cache.refresh(gdelt=full, now=NOW, rss=_rss))
+    day = start.date().isoformat()
+    expected = {"vol": {day: 240.0}, "tone": {day: 0.0}}
+    assert news_history.load(cache.history_dir(), first_year=2026)["fed"] == expected
+
+    later = m.Cache(cache_file=cache_file)
+    partial = Gdelt(timelines={partial_mode: _hours(start, 12, lambda i: 1) * repeats})
+    asyncio.run(later.refresh(gdelt=partial, now=NOW + timedelta(hours=1), rss=_rss))
+    out = tmp_path / "export"
+    mh.export(later.history_dir(), out)
+    assert news_history.load(out, first_year=2026)["fed"] == expected
 
 
 def test_a_pass_keeps_every_themes_days_and_skips_headlines_outside_market_hours(tmp_path):

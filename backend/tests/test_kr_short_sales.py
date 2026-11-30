@@ -396,3 +396,66 @@ def test_kis_service_pending_outage_zero_denominator_and_no_balance_source():
         assert len(kis.calls) == 3
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("short_value", "ratio"), [(3_000, 3.0), (0, 0.0)], ids=["positive", "zero"])
+def test_domestic_positioning_api_follows_kis_publication_and_cache(db_url, monkeypatch, short_value, ratio):
+    from tests.test_favorites import _app, _login
+
+    previous, today = date(2026, 11, 27), date(2026, 11, 30)
+    morning = at(today, 11)
+    now = morning
+    previous_row = kis_row(previous, 2_000, 100_000)
+    waiting = {"output2": [previous_row]}
+    published = {"output2": [kis_row(today, short_value, 100_000), previous_row]}
+    kis = FakeKis(waiting, waiting, waiting, published)
+    service = KrxShortSales(kis_source(kis), balances=False, name="kis",
+                            clock=lambda: (now - morning).total_seconds())
+    get = service.get
+
+    async def get_at(ticker):
+        return await get(ticker, now=now)
+
+    monkeypatch.setattr(service, "get", get_at)
+    with _login(_app(db_url, short_sales=service)) as client:
+        def read_at(when, expected_calls):
+            nonlocal now
+            now = when
+            response = client.get("/api/positioning", params={"ticker": "005930.KS"})
+            assert response.status_code == 200
+            body = response.json()
+            assert body["supported"] is True and body["sources"] == ["krx"]
+            assert body["kr_short"]["source"] == "kis"
+            assert body["kr_short"]["status"] == body["kr_short"]["trade"]["status"]
+            assert len(kis.calls) == expected_calls
+            return body["kr_short"]["trade"]
+
+        previous_point = {"as_of": previous.isoformat(), "ratio_pct": 2.0, "status": "available"}
+        today_point = {"as_of": today.isoformat(), "ratio_pct": None, "status": "not_published"}
+        early = read_at(morning, 1)
+        assert early["status"] == "not_published"
+        assert early["latest"] == previous_point
+        assert early["history"][-2:] == [previous_point, today_point]
+        assert not early["stale"]
+        assert read_at(at(today, 20, 9), 2) == early  # refresh the previous session immediately before cutoff
+
+        # The publication date changes even though the previous session's cache is still fresh.
+        cutoff = at(today, 20, 10)
+        missing = read_at(cutoff, 3)
+        assert missing["status"] == "no_data"
+        assert missing["latest"] == previous_point
+        assert missing["history"][-2:] == [previous_point, {**today_point, "status": "no_data"}]
+        assert missing["stale"]
+        assert read_at(cutoff.replace(second=30), 3) == missing
+
+        available = read_at(at(today, 20, 11), 4)
+        final_point = {**today_point, "ratio_pct": ratio, "status": "available"}
+        assert available["status"] == "available"
+        assert available["latest"] == final_point
+        assert available["history"][-2:] == [previous_point, final_point]
+        assert not available["stale"]
+        assert read_at(at(today, 20, 12), 4) == available
+
+    assert [params["FID_INPUT_DATE_2"] for _, _, params in kis.calls] == [
+        "20261127", "20261127", "20261130", "20261130",
+    ]

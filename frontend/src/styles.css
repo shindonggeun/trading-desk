@@ -1323,6 +1323,10 @@ h1 .fav-star { font-size: var(--fs-xl); }
 .opt-table th, .opt-table td { padding: 3px 6px; text-align: right; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .opt-table th[scope="row"], .opt-table thead th:first-child { text-align: left; width: 22%; }
 .opt-table .opt-qty { display: block; font-size: 11px; }
+.opt-comparison { margin-top: 4px; }
+.opt-reference { display: block; font-weight: normal; }
+.opt-help summary { width: fit-content; cursor: pointer; padding: 4px 0; }
+.opt-help p { margin: 2px 0 0; }
 @media (max-width: 560px) {
   .fut-grid { grid-template-columns: minmax(0, 1fr); }
 }

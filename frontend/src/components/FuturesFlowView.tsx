@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
 import { api } from "../api";
 import { krwShort, price } from "../format";
-import type { FuturesFlow, FuturesInvestor } from "../types";
-import { optionsAsOf, putCallLine, PUT_CALL_TIP } from "../optionFlow";
+import type { FuturesFlow, FuturesInvestor, FuturesOptions } from "../types";
+import { optionDeltaAmount, optionSampleStamp, optionsAsOf, putCallLine, PUT_CALL_TIP } from "../optionFlow";
 import FuturesHistoryView from "./FuturesHistoryView";
 import { useLivePoll } from "../livePoll";
 import LiveBadge from "./LiveBadge";
@@ -54,12 +54,47 @@ function Bar({ label, side, max }: { label: string; side: FuturesInvestor | unde
   );
 }
 
-/** #1008 콜 · 풋 옵션 투자자별 순매수(금액 위 · 계약 아래)와 외국인 풋 − 콜 한 줄. 없으면 이유만, 이유도 없으면 숨긴다 */
+function OptionComparison({ comparison }: { comparison: NonNullable<FuturesOptions["comparison"]> }) {
+  const { trade_date, intraday, previous_session } = comparison;
+  return (
+    <table className="opt-table opt-comparison small">
+      <caption className="muted">풋 − 콜 변화 · 거래일 <time dateTime={trade_date}>{trade_date}</time></caption>
+      <thead>
+        <tr>
+          <th scope="col">구분</th>
+          <th scope="col">
+            장중 변화 <span className="muted opt-reference">첫 표본 대비</span>
+            {intraday && <time className="muted opt-reference" dateTime={intraday.baseline_as_of}>{optionSampleStamp(intraday.baseline_as_of)}</time>}
+          </th>
+          <th scope="col">
+            전 거래일 대비 <span className="muted opt-reference">마감 표본 기준</span>
+            {previous_session && <time className="muted opt-reference" dateTime={previous_session.baseline_as_of}>{optionSampleStamp(previous_session.baseline_as_of)}</time>}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">외국인</th>
+          <td>{optionDeltaAmount(intraday?.foreign_delta_mn)}</td>
+          <td>{optionDeltaAmount(previous_session?.foreign_delta_mn)}</td>
+        </tr>
+        <tr>
+          <th scope="row">기관</th>
+          <td>{optionDeltaAmount(intraday?.institution_delta_mn)}</td>
+          <td>{optionDeltaAmount(previous_session?.institution_delta_mn)}</td>
+        </tr>
+      </tbody>
+    </table>
+  );
+}
+
+/** #1008 콜 · 풋 순매수와 풋 − 콜 요약 및 비교. */
 function OptionFlow({ data }: { data: FuturesFlow }) {
   const o = data.options;
   if (!o) return data.options_error ? <p className="muted small">옵션: {data.options_error}</p> : null;
   const line = putCallLine(o.foreign_put_minus_call_mn);
   const inst = putCallLine(o.institution_put_minus_call_mn);
+  const foreignIntraday = o.comparison?.intraday?.foreign_delta_mn;
   const asOf = optionsAsOf(data);
   const tone = (v: number | null | undefined) => (v == null || v === 0 ? "" : v > 0 ? "up" : "down");
   const cell = (side: FuturesInvestor | undefined) => (
@@ -70,15 +105,18 @@ function OptionFlow({ data }: { data: FuturesFlow }) {
   );
   return (
     <section className="opt" aria-label="코스피200 옵션 투자자별 순매수">
-      {line && (
+      {(line || inst) && (
         <p className="opt-lean small" title={PUT_CALL_TIP}>
-          외국인 풋 − 콜 <strong>{line.value}</strong>
-          <span className="muted"> — {line.lean}</span>
-          {inst && <span className="muted"> · 기관 {inst.value}</span>}
+          {line && <>
+            외국인 풋 − 콜 <strong>{line.value}</strong>
+            {foreignIntraday != null && <> · 장중 <strong>{optionDeltaAmount(foreignIntraday)}</strong></>}
+            <span className="muted"> · {line.lean}</span>
+          </>}
+          {inst && <>{line ? " · 기관 " : "기관 풋 − 콜 "}<strong>{inst.value}</strong></>}
         </p>
       )}
       <table className="opt-table small">
-        <caption className="muted">옵션 순매수(장중 누적) · 금액 / 계약{asOf && ` · ${asOf.text}`}</caption>
+        <caption className="muted">옵션 순매수(장중 누적) · 금액 / 계약{asOf && <> · <time dateTime={o.as_of}>{asOf}</time> (한국시간)</>}</caption>
         <thead><tr><th scope="col">구분</th><th scope="col">콜옵션</th><th scope="col">풋옵션</th></tr></thead>
         <tbody>
           {CLASSES.map((c) => (
@@ -90,7 +128,14 @@ function OptionFlow({ data }: { data: FuturesFlow }) {
           ))}
         </tbody>
       </table>
-      {asOf?.stale && data.options_error && <p className="muted small">{data.options_error}</p>}
+      {data.options_error && <p className="muted small">{data.options_error}</p>}
+      {o.comparison && <OptionComparison comparison={o.comparison} />}
+      {(line || inst || o.comparison) && (
+        <details className="opt-help small muted">
+          <summary>풋 − 콜 값 읽는 법</summary>
+          <p>{PUT_CALL_TIP}</p>
+        </details>
+      )}
     </section>
   );
 }

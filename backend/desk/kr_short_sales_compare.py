@@ -9,6 +9,7 @@ import math
 from datetime import date, datetime
 from pathlib import Path
 
+from . import market_calendar
 from .kr_short_sales import BalanceRow, KrxShortSales, Publication, TradeRow, is_kr_ticker, parse_kis_trades
 
 _MAX_BYTES = 2 * 1024 * 1024
@@ -61,6 +62,24 @@ def _compare_ratio(result: dict, reference: dict) -> dict:
     delta = result["adapter_latest"]["ratio_pct"] - ratio
     return {**result, "reference_ratio_pct": ratio, "delta_pct_points": round(delta, 12),
             "comparison": "match" if abs(delta) <= _RATIO_TOLERANCE_PP else "ratio_mismatch"}
+
+
+def _balance_publication_issue(observed_at: datetime, balance: dict, reference: dict) -> str | None:
+    for sample in (balance, reference):
+        raw = sample.get("published_at")
+        if not isinstance(raw, str):
+            return "publication_unconfirmed"
+        try:
+            published_at = datetime.fromisoformat(raw)
+        except ValueError:
+            return "publication_unconfirmed"
+        if published_at.utcoffset() is None:
+            return "publication_unconfirmed"
+        if published_at.astimezone(market_calendar.KST).date() < _day(sample["as_of"]):
+            return "publication_before_as_of"
+        if published_at > observed_at:
+            return "publication_after_observation"
+    return None
 
 
 def _compare_trade(result: dict, ticker: str, scope: str | None, reference: dict, trades: list[TradeRow]) -> dict:
@@ -126,6 +145,8 @@ async def compare(sample: dict) -> dict:
         reason = _basis(ticker, balance.get("scope"), balance_ref, _BALANCE_SCOPES)
         if reason or balance_ref["unit"] != "percent":
             net["comparison"] = reason or "unit_unconfirmed"
+        elif publication_issue := _balance_publication_issue(now, balance, balance_ref):
+            net["comparison"] = publication_issue
         else:
             net = _compare_ratio(net, balance_ref)
     return {"ticker": ticker, "market": adapter["market"], "observed_at": now.isoformat(),

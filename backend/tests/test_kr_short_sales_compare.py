@@ -97,6 +97,36 @@ def test_balance_input_must_be_bound_to_the_same_ticker(sample, ticker, expected
     assert result["balance"]["adapter_latest"] is None
 
 
+@pytest.mark.parametrize("section", ["balance_input", "krx_balance"])
+@pytest.mark.parametrize(("published_at", "expected"), [
+    ("2026-11-19T14:59:59+00:00", "publication_before_as_of"),
+    ("2026-11-24T12:00:01+00:00", "publication_after_observation"),
+    ("2026-11-24T16:00:00", "publication_unconfirmed"),
+    ("unverified", "publication_unconfirmed"),
+])
+def test_balance_requires_publication_on_or_after_its_basis_and_by_capture(sample, section, published_at, expected):
+    sample[section]["published_at"] = published_at
+    result = asyncio.run(compare(sample))
+    assert result["trade"]["comparison"] == "match"
+    assert result["balance"]["comparison"] == expected
+
+
+def test_balance_publication_boundaries_use_kst_date_and_absolute_time(sample):
+    sample["balance_input"]["published_at"] = "2026-11-19T15:00:00+00:00"
+    sample["krx_balance"]["published_at"] = "2026-11-24T12:00:00+00:00"
+    assert asyncio.run(compare(sample))["balance"]["comparison"] == "match"
+
+
+def test_older_files_without_balance_publication_evidence_remain_readable(tmp_path, sample, capsys):
+    del sample["balance_input"]["published_at"], sample["krx_balance"]["published_at"]
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(sample), encoding="utf-8")
+    assert main(["--input", str(path)]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["trade"]["comparison"] == "match"
+    assert result["balance"]["comparison"] == "publication_unconfirmed"
+
+
 def test_capture_requires_a_time_zone(sample, tmp_path, capsys):
     sample["observed_at"] = "2026-11-24T21:00:00"
     path = tmp_path / "invalid.json"

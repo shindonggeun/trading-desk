@@ -329,6 +329,15 @@ def _sound(value) -> bool:
     return not isinstance(value, BaseException) and not value.get("stale")
 
 
+def _with_quote_times(value: dict) -> dict:
+    """Add quote timestamps from evidence that is also available in older shared payloads."""
+    # KIS does not stamp the current-price quote. For a bar stand-in, as_of records when we assembled
+    # the reply; the minute may have come from saved bars without a known fetch time.
+    from_bars = value.get("from_bars")
+    return {"fetched_at": None if from_bars else value.get("as_of"),
+            "source_updated_at": value.get("bar_at") if from_bars else None, **value}
+
+
 class FuturesQuote:
     """The cached quote and minute bars for /api/market/futures/quote and /candles."""
 
@@ -387,6 +396,8 @@ class FuturesQuote:
             # #713 nothing to show either: the failure itself is kept a little while (every poll would ask)
             self._cache[key] = (self._clock(), CACHE_FAIL_SEC, exc)
             raise
+        if key[0] == "quote":
+            value = _with_quote_times(value)
         ttl = CACHE_OPEN_SEC if live else CACHE_CLOSED_SEC
         self._cache[key] = (self._clock(), ttl if keep is None else min(ttl, keep), value)
         self._forget_before(key)
@@ -399,6 +410,8 @@ class FuturesQuote:
         if got is None or (key[0] == "candles" and not isinstance(got[0].get("bars"), list)):
             return None
         value, ttl, left = got
+        if key[0] == "quote":
+            value = _with_quote_times(value)
         # held for what is left of the answer's own ttl (written ``age`` ago), so the next read takes the
         # collector's next write; one past its ttl (a late pass) answers while Redis keeps it, read each time
         hold = max(0.0, min(left, ttl - hit[1]))

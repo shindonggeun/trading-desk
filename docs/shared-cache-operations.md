@@ -14,9 +14,12 @@ Jenkins 상위 빌드 #101 성공, API·collector·analyst 각 컨테이너의 H
 | `/api/market/flow` 현물 투자자 수급 | collector 수집에서 재사용하는 공유 경로다. API는 로컬→Redis로 읽고, 없으면 기존 요청 원천 경로를 사용할 수 있다. | `freshness.source_updated_at`은 원천 제공 시각 또는 확인된 수치 변동 시각이다. 확인 시각인 `freshness.fetched_at`과 구분한다. KIS 원천 시각이 없는 항목의 공급 지연은 변동 간격에 따른 근사치다. |
 | `/api/market/flow` 일봉의 `program` | collector의 기존 요청을 PostgreSQL에 기록한 뒤 시장·거래일별 Redis로 보낸다. API는 최대 3초 로컬 재사용→Redis→당일 DB 경로다. | `source_updated_at`은 KIS 원천 시각, `fetched_at`은 collector 확인 시각, `at`은 스냅숏 시각이다. DB 복귀에서는 원천 시각이 없으므로 `null`이다. |
 | `/api/market/futures` | collector의 KIS 선물 수급 스냅숏과 API의 로컬→Redis→기존 원천 경로를 사용한다. 별도 선물 세션 가격의 로컬 유지값과 구분한다. | 선물 수급 `freshness`의 `fetched_at`은 확인 시각이다. 결측 원천 시각을 확인 시각으로 채우지 않는다. |
+| `/api/market/futures/quote` | collector가 수요별 주·야간 시세를 공유한다. API는 로컬→Redis→기존 KIS 대체 경로를 사용하며 닫힌 세션은 마지막 시세 또는 분봉 종가를 유지할 수 있다. | KIS 현재가와 보존된 시세의 `fetched_at`은 그 값을 확인한 기존 `as_of`다. `source_updated_at`은 분봉 종가 대체 시 `bar_at`이고, 현재가에서는 `null`이다. 분봉 대체의 `fetched_at`은 `null`이다. v1 공유 응답은 기존 필드에서 확인 가능한 두 시각만 복원한다. |
 | `/api/market/credit` | collector가 KOFIA 두 표를 읽고, 공통 통계일 기준 공개 결과를 봉인해 Redis로 보낸다. API는 Redis→기존 로컬 또는 유효한 마지막 정상값을 쓰며 요청 시 KOFIA를 호출하지 않는다. | `source_date`는 공통 통계일, `refreshed_at`은 두 표를 확인한 시각이다. 휴장 중 확인 시각만 바뀔 수 있다. |
 | 시세·차트·시장판 | API가 KIS 실시간 수신과 prewarm을 소유한다. 시세는 KIS 틱→로컬→짧은 공유값→기존 원천 경로를 사용할 수 있다. 지지·저항, 갭, 오실레이터 계산은 공유 경로가 있다. 벤치마크의 일반 봉 요청과 업종 등락은 로컬 경계다. | `/api/quote`의 `fetched_at`은 KIS 수신 또는 REST 확인 시각이며 체결 시각은 미제공이다. `/api/estimates` 일부의 `traded_at`과 구분한다. 봉·추정가·prewarm은 #874 범위다. |
 | `/api/stream/market` | collector의 공개 수급·선물·허용된 알림은 봉인 Redis pub/sub를 통해 API에 도달한다. API의 KIS 실시간 틱과 Redis 최신값 조회는 서로 다른 경로다. NQ와 선 알림 판정은 collector 소유다. 개인 선 설정과 기록은 PostgreSQL 경계를 유지한다. | `observed_at`은 데스크 관측 시각, `source_at`은 전달된 원천 시각으로 현재 수급 일부에만 있다. 프로그램·신용융자 최신값은 REST에서 확인한다. |
+
+KIS 공개 응답 예제에는 현재가 갱신 시각이 없다. 분봉 응답에는 날짜와 시간 필드가 있다. [KIS 선물옵션 시세 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_futureoption/inquire_price/chk_inquire_price.py) · [KIS 분봉 예제](https://github.com/koreainvestment/open-trading-api/blob/main/examples_llm/domestic_futureoption/inquire_time_fuopchartprice/chk_inquire_time_fuopchartprice.py)
 
 analyst는 분석 작업을 실행한다. 분석 실행 SSE는 PostgreSQL 이벤트 재생 경로이며 위 시장
 SSE와 구분한다. [경로별 캐시 경계](shared-cache-scope.md) · [시장 SSE 계약](market-stream.md) ·

@@ -159,6 +159,32 @@ def test_artlist_refresh_scores_older_headlines_and_preserves_their_evidence_tim
     assert all(row["at"] == (NOW - timedelta(hours=8)).isoformat() for row in result["items"])
 
 
+@pytest.mark.parametrize("outside_artlist", [False, True], ids=["at-skew-limit", "past-skew-limit"])
+def test_timeline_refresh_does_not_extend_the_artlist_evidence_window(cache, outside_artlist):
+    artlist_at = NOW - timedelta(hours=3)
+    late_headline = head("NVIDIA misses estimates", "third", "after-artlist")
+    late_headline["seen"] = (artlist_at + timedelta(
+        seconds=macro_news.CLOCK_SKEW_SEC + int(outside_artlist),
+    )).isoformat()
+    cache.themes["chips"] = {
+        **theme(
+            head("SOXX beats estimates", "first", "positive", hours=4),
+            head("SOXX publishes its rebalance schedule", "second", "neutral", hours=4),
+            late_headline,
+        ),
+        "headlines_fetched_at": artlist_at.isoformat(),
+    }
+
+    result = read()
+    news = result["news"]
+    assert news["updated_at"] == artlist_at.isoformat()
+    if outside_artlist:
+        assert news["status"] == "insufficient" and news["sample_count"] == 2 and news["score"] is None
+        assert all(item["title"] != late_headline["title"] for item in result["items"])
+    else:
+        assert news["status"] == "available" and news["sample_count"] == 3 and news["score"] is not None
+
+
 @pytest.mark.parametrize("snapshot", ["legacy", "timeline_only", "empty_artlist", "carried_empty"])
 def test_empty_headlines_distinguish_missing_and_stale_from_a_successful_fetch(cache, snapshot):
     row = theme()

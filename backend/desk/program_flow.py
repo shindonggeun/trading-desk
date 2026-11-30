@@ -6,8 +6,7 @@ the futures snapshots since #677) turning from selling to buying or back - the t
   side for ``HOLD`` snapshots with a figure in a row (a total wobbling around zero does not flip back and
   forth; a minute KIS missed neither breaks nor counts); the first side of the day is a start, not a turn.
   A minute Toss missed (no spot investors) still counts: the program figures are KIS' own.
-- From ``FROM`` (09:05: at the bell every program total starts at 0 and the first minutes are small) until
-  ``UNTIL`` (the closing auction). ``turns`` is what the chart marks (desk.flow_intraday.view) and ``judge``
+- From five minutes after the spot open until its closing auction. ``turns`` is what the chart marks (desk.flow_intraday.view) and ``judge``
   what the alerts send - the same band, the same hours; ``judge`` keeps those found within ``RECENT_MIN``.
 - The band: ``DEFAULT`` until ``MIN_DAYS`` trading days of program figures are kept (표본 부족), then the
   ``QUANTILE`` of the absolute 30-minute changes over the ``HISTORY_DAYS`` before, never under half the
@@ -27,10 +26,10 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import Future
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from threading import Lock
 
-from . import flow_intraday
+from . import flow_intraday, market_calendar, program_trade
 from .futures_flow import KST
 
 log = logging.getLogger(__name__)
@@ -41,7 +40,6 @@ ALERT_WHO = {"program_total": "prog_total", "program_non_arbitrage": "prog_nonar
 DEFAULT = {("kospi", "program_total"): 500.0, ("kospi", "program_non_arbitrage"): 500.0,
            ("kosdaq", "program_total"): 150.0, ("kosdaq", "program_non_arbitrage"): 150.0}   # 100 million KRW
 HOLD = 3                          # snapshots with a figure past the band on the new side
-FROM, UNTIL = time(9, 5), time(15, 20)
 RECENT_MIN = 10
 PAIR_MIN = 5
 WINDOW_MIN = 30
@@ -152,15 +150,22 @@ def _foreign_at(points: list[dict], market: str, at: datetime) -> float | None:
     return got
 
 
+def in_alert_window(at: datetime) -> bool:
+    day = at.astimezone(KST).date()
+    opens, closes = market_calendar.session_bounds("kr", day)
+    return market_calendar.is_open("kr", day) and opens + timedelta(minutes=5) <= at < closes - timedelta(minutes=10)
+
+
 def turns(points: list[dict], band: dict | None = None) -> list[dict]:
-    """The program turns of the day within the hours (FROM ~ UNTIL), oldest first - the chart's arrows."""
+    """The program turns that can appear on the chart, oldest first."""
+    points = [point for point in points if program_trade.hours(datetime.fromisoformat(point["at"]))]
     band = band or DEFAULT
     out = []
     for market in MARKETS:
         for who in WHO:
             for t in flow_intraday.turns(points, market, who, band=band.get((market, who), DEFAULT[(market, who)]),
                                          hold=HOLD):
-                if FROM <= datetime.fromisoformat(t["t"]).astimezone(KST).time() < UNTIL:
+                if in_alert_window(datetime.fromisoformat(t["t"])):
                     out.append(t)
     return sorted(out, key=lambda t: t["t"])
 

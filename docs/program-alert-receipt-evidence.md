@@ -67,7 +67,7 @@ def compare(data):
                 or key[2] not in program_flow.MARKETS or key[3] not in program_flow.ALERT_WHO.values()):
             return "kind_mismatch"
         if (not start <= at < close
-                or not program_flow.FROM <= at.time() < program_flow.UNTIL):
+                or not program_flow.in_alert_window(at)):
             return "session_mismatch"
         value = signal["value"]
         if (type(value) not in (float, int) or not math.isfinite(value)

@@ -49,6 +49,16 @@ def test_yesterdays_close_is_not_todays_figure():
     assert program_trade.latest(closing, _kst(15, 30))["at"] == "17:00:00"
 
 
+def test_late_open_and_close_do_not_accept_yesterdays_program_values():
+    stale = _answer(_row("095900", 10, 20), _row("163000", 30, 40))
+    assert not program_trade.hours(_kst(9, 59, day=19))
+    assert program_trade.hours(_kst(10, 0, day=19))
+    assert program_trade.latest(stale, _kst(10, 0, day=19)) is None
+    mixed = _answer(_row("163000", 30, 40), _row("155000", 1, 2))
+    assert program_trade.latest(mixed, _kst(15, 51, day=19))["at"] == "15:50:00"
+    assert program_trade.latest(mixed, _kst(16, 31, day=19))["at"] == "16:30:00"
+
+
 def test_empty_rows_and_odd_answers_are_nothing():
     assert program_trade.latest({"output1": [{"bsop_hour": "101000", "arbt_smtn_ntby_tr_pbmn": "",
                                               "nabt_smtn_ntby_tr_pbmn": " ", "whol_smtn_ntby_tr_pbmn": ""}]},

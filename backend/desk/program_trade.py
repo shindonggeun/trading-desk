@@ -7,8 +7,8 @@ the collector, the stream in the api process (#688), and the stream's subscripti
 
 - The answer's ``output1`` (``output`` taken too) is the last half hour by ``bsop_hour``; each row carries the
   running totals at that time (``arbt_`` / ``nabt_`` / ``whol_smtn_ntby_tr_pbmn``). The newest row that is
-  today's is kept: from 09:00 up to now - before 15:30 a later time is yesterday's close (KIS answers it till
-  the next session), after 15:30 KIS repeats the close up to 17:00 (all the same figures).
+  today's is kept: from the spot open up to now. During the session a later time can be yesterday's close.
+  After the spot close KIS can repeat the closing figures under a later time.
 - KRX (``J``) only: KIS' own example's market; NXT's program trades are not in it.
 - The unit is million won as in KIS' other value columns, but neither KIS' example nor the other clients
   say so: every answer is checked (``check``) - total = arbitrage + non-arbitrage, and no figure past
@@ -40,7 +40,6 @@ COLUMNS = [f"{m}_program_{k}_100m" for m in MARKETS for k in KINDS]
 MN = 1_000_000                                  # KIS values in million won (checked, see above)
 CEILING_100M = 50_000.0                         # 5조 net in a day: past it the unit is not million won
 SUM_SLACK_100M = 1.0                            # total vs arbitrage + non-arbitrage, rounding of the parts
-OPEN, KIS_CLOSE = time(9, 0), time(15, 30)
 AHEAD_SEC = 60                                  # a row a little ahead of our clock is still now's
 TIMEOUT_SEC = 3.0                               # a slow KIS must not hold the snapshot
 
@@ -58,9 +57,11 @@ def _warn(market: str, why: str | None) -> None:
 
 
 def hours(now: datetime, is_open=market_calendar.is_open) -> bool:
-    """KRX trading days from the 09:00 bell: before it (or on a holiday) the answer is the last session's."""
+    """KRX trading days from the day's spot open."""
     local = now.astimezone(KST)
-    return local.weekday() < 5 and local.time() >= OPEN and is_open("kr", local.date())
+    day = local.date()
+    opens, _ = market_calendar.hours("kr", day)
+    return is_open("kr", day) and local.time() >= opens
 
 
 def _num(v) -> float | None:
@@ -94,13 +95,17 @@ def latest(answer: dict | None, now: datetime) -> dict | None:
     """Today's newest row of the answer: ``{"at": "HH:MM:SS", arbitrage, non_arbitrage, total}`` in 100
     million KRW, or None (no today's row, an empty one)."""
     local = now.astimezone(KST)
-    upto = (datetime.combine(local.date(), local.time(), KST) + timedelta(seconds=AHEAD_SEC)).time()
+    day = local.date()
+    if not hours(local):
+        return None
+    opens, closes = market_calendar.hours("kr", day)
+    upto = local + timedelta(seconds=AHEAD_SEC)
     best: tuple[time, dict] | None = None
     for r in _rows(answer):
         at = _hms(r.get("bsop_hour"))
-        if at is None or at < OPEN:
+        if at is None or at < opens:
             continue
-        if local.time() < KIS_CLOSE and at > upto:     # yesterday's close, still answered before ours
+        if local.time() < closes and datetime.combine(day, at, KST) > upto:  # yesterday's close
             continue
         if best is None or at > best[0]:
             best = (at, r)

@@ -56,6 +56,7 @@ from tests.screen_cache_benchmark import _block_network, _isolated_app_state, _s
 
 USER = "cold-burst@example.test"
 NOW = datetime(2026, 11, 24, 16, 0, tzinfo=UTC)            # a Tuesday, 11:00 New York: the regular session
+OFF_HOURS = NOW.replace(hour=22)                          # 17:00 New York: after the 21:00 UTC close
 BOARD = ("NQ=F", "ES=F", "^KS11", "^KQ11", "^SOX", "GC=F", "KRW=X", "BTC-USD", "ETH-USD", "XRP-USD", "SOL-USD")
 FAVORITES = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "AMD", "NFLX", "COST", "ADBE",
              "INTC", "QCOM", "MU", "ORCL", "CRM", "PLTR", "COIN", "MSTR", "UBER", "SHOP", "ARM", "SMCI")
@@ -79,6 +80,8 @@ BUNDLES = {   # name -> path -> (route, params)
     "bottom-zone": {
         "bottom_zone": ("/api/batch/bottom-zone", {"tickers": ",".join(FAVORITES[:12])}),
     },
+    **{f"off-hours-{n}": {"off_hours_estimates": ("/api/estimates", {"tickers": ",".join(FAVORITES[:n])})}
+       for n in (12, 24)},
 }
 STATES = ("cold", "expired", "warm")
 TARGETS = (("#858", 1000), ("#874", 1500))     # p95 of the batch paths and of the quote board, ms
@@ -98,14 +101,17 @@ class _Clock:
 
 
 class _Origin:
-    def __init__(self, delay_ms: float) -> None:
+    def __init__(self, delay_ms: float, off_hours: bool = False) -> None:
         self.delay = delay_ms / 1000
+        self.off_hours = off_hours
         self.calls: Counter[str] = Counter()
         self.threads: Counter[str] = Counter()
         self.lock = threading.Lock()
         self._bars: dict[tuple[str, str], list[Bar]] = {}
         self.yahoo_now = 0                  # Yahoo reads under way
         self.yahoo_peak = 0                 # the most at once since the last reset
+        self.binance_now = self.binance_peak = 0
+        self.broker_now = self.broker_peak = 0
 
     def _yahoo(self, kind: str) -> None:
         """One blocking Yahoo read: counted, timed, and how many were under way at once."""
@@ -161,12 +167,26 @@ class _Origin:
 
     # Binance: async
     async def binance(self, request: httpx.Request) -> httpx.Response:
-        self.hit("binance")
-        await asyncio.sleep(self.delay)
+        path = request.url.path.rsplit("/", 1)[-1]
+        self.hit(f"binance_{path}" if self.off_hours else "binance")
+        self.binance_now += 1
+        self.binance_peak = max(self.binance_peak, self.binance_now)
+        try:
+            await asyncio.sleep(self.delay)
+        finally:
+            self.binance_now -= 1
         if request.url.path == "/fapi/v1/exchangeInfo":
             return httpx.Response(200, json={"symbols": [
                 {"baseAsset": t, "symbol": f"{t}USDT", "contractType": "TRADIFI_PERPETUAL",
                  "underlyingType": "EQUITY", "quoteAsset": "USDT", "status": "TRADING"} for t in FAVORITES]})
+        if self.off_hours and path == "markPriceKlines":
+            expected = int(OFF_HOURS.replace(hour=20, minute=59).timestamp() * 1000)
+            assert request.url.params["interval"] == "1m" and request.url.params["limit"] == "1"
+            assert int(request.url.params["startTime"]) == expected
+            return httpx.Response(200, json=[[expected, "100", "100", "100", "100"]])
+        if self.off_hours and path == "premiumIndex":
+            assert "symbol" not in request.url.params
+            return httpx.Response(200, json=[{"symbol": f"{t}USDT", "markPrice": "102"} for t in FAVORITES])
         return httpx.Response(404, json={})
 
 
@@ -180,7 +200,14 @@ class _Broker(MockBroker):
 
     async def quote(self, symbol: str) -> tuple[float, str | None]:
         self.origin.hit("broker_quote")
-        await asyncio.sleep(self.origin.delay)
+        self.origin.broker_now += 1
+        self.origin.broker_peak = max(self.origin.broker_peak, self.origin.broker_now)
+        try:
+            await asyncio.sleep(self.origin.delay)
+        finally:
+            self.origin.broker_now -= 1
+        if self.origin.off_hours:
+            return 109.0, "USD"                   # unchanged regular close, no real off-hours quote
         return self.origin.bars(symbol, "1d", 1)[-1].close, "USD"
 
     async def candles(self, symbol: str, interval: str, count: int) -> list[Bar]:
@@ -198,6 +225,10 @@ def _check(paths: dict, name: str, response: httpx.Response) -> None:
     body = response.json()
     if name == "estimates":
         bad = [i["ticker"] for i in body["items"] if i.get("state") != "live" or i.get("close") is None]
+    elif name == "off_hours_estimates":
+        assert [i["ticker"] for i in body["items"]] == paths[name][1]["tickers"].split(",")
+        bad = [i["ticker"] for i in body["items"] if (i.get("state"), i.get("session"), i.get("close_date"),
+               i.get("close"), i.get("price")) != ("estimate", "post", OFF_HOURS.date().isoformat(), 109.0, 111.18)]
     elif name == "board_levels":
         bad = [t for t, i in body["items"].items() if "error" in i]
     elif name == "bottom_zone":
@@ -251,12 +282,14 @@ def _p(values: list[float], q: float) -> float:
 
 async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, late_sec: float = 150.0,
                   bundle: str = "first-look", default_workers: int = 20, source_workers: int | None = None,
-                  bars_parallel: int | None = None, board_parallel: int | None = None) -> dict:
+                  bars_parallel: int | None = None, board_parallel: int | None = None, cold_only: bool = False) -> dict:
     paths = BUNDLES[bundle]
+    off_hours = bundle.startswith("off-hours-")
+    now = OFF_HOURS if off_hours else NOW
     # the server's default executor (min(32, CPUs + 4): 20 at 16 CPUs), not this machine's
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=default_workers, thread_name_prefix="asyncio"))
-    origin = _Origin(origin_ms)
+    origin = _Origin(origin_ms, off_hours)
     clock = _Clock()
     broker = _Broker(origin)
 
@@ -266,14 +299,19 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
     binance = httpx.AsyncClient(transport=httpx.MockTransport(origin.binance), base_url=estimate.BINANCE_URL)
 
     def fresh_estimator() -> BinanceEstimator:
-        return BinanceEstimator(http=binance, now=lambda: NOW, clock=clock, after_hours=None)
+        return BinanceEstimator(http=binance, now=lambda: now, clock=clock, after_hours=None)
+
+    original_session = sessions.session
+
+    async def fixed_session(calendar, ticker, *_args):
+        return await original_session(calendar, ticker, now)
 
     source, estimator = fresh_source(), fresh_estimator()
     results: dict[str, dict] = {}
     with ExitStack() as patches:
         patches.enter_context(_block_network())
         patches.enter_context(_isolated_app_state())
-        patches.enter_context(patch.object(sessions, "session", _regular))
+        patches.enter_context(patch.object(sessions, "session", fixed_session if off_hours else _regular))
         patches.enter_context(patch.object(estimate, "_yahoo_rows", origin.yahoo_closes))
         patches.enter_context(patch.object(estimate, "_clock", clock))
         pools = getattr(api, "pools", None)          # #874 (absent before it): the limits under measurement
@@ -309,7 +347,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                 # every cache the bundle reads, emptied in place (the app holds these objects)
                 source.__init__(broker, yahoo_quote=origin.yahoo_quote, yahoo_candles=origin.yahoo_candles,
                                 clock=clock)
-                estimator.__init__(http=binance, now=lambda: NOW, clock=clock, after_hours=None)
+                estimator.__init__(http=binance, now=lambda: now, clock=clock, after_hours=None)
                 estimate._CLOSES.clear()
                 estimate._CLOSES_FAILED.clear()
                 sr._CACHE.clear()
@@ -319,13 +357,13 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
             reset()
             await _bundle(client, paths, http)              # the runtime's own first use, outside every state
             await _settle(source)
-            for state in STATES:
+            for state in ("cold",) if cold_only else STATES:
                 took: dict[str, list[float]] = {n: [] for n in paths}
                 calls: Counter[str] = Counter()
                 threads: Counter[str] = Counter()
                 walls: list[float] = []
                 waits: list[float] = []
-                peak = 0
+                peak = binance_peak = broker_peak = 0
                 for _ in range(samples):
                     reset()
                     if state != "cold":
@@ -334,7 +372,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                     if state == "expired":
                         clock.offset += late_sec
                     before, before_threads = origin.calls.copy(), origin.threads.copy()
-                    origin.yahoo_peak = 0
+                    origin.yahoo_peak = origin.binance_peak = origin.broker_peak = 0
                     stop = asyncio.Event()
                     probe = asyncio.ensure_future(_probe(stop, waits))
                     start = time.perf_counter()
@@ -345,6 +383,8 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                     await _settle(source)
                     calls += origin.calls - before
                     peak = max(peak, origin.yahoo_peak)
+                    binance_peak = max(binance_peak, origin.binance_peak)
+                    broker_peak = max(broker_peak, origin.broker_peak)
                     threads += origin.threads - before_threads
                     for name, ms in got.items():
                         took[name].append(ms)
@@ -356,6 +396,8 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                     "origin_calls_total_per_bundle": round(calls.total() / samples, 1),
                     "yahoo_threads": dict(threads),
                     "yahoo_at_once_max": peak,
+                    "binance_at_once_max": binance_peak,
+                    "broker_quote_at_once_max": broker_peak,
                     "default_pool_wait_ms": {"p95": round(_p(waits, 0.95), 1), "max": round(max(waits), 1)},
                 }
         finally:
@@ -372,32 +414,35 @@ def _table(report: dict) -> str:
              f"{report['samples']} samples a state, expired = +{report['late_sec']:.0f} s, default executor "
              f"{report.get('default_workers')}, source pool {report.get('source_workers')}, "
              f"bars gate {report.get('bars_parallel')}, board gate {report.get('board_parallel', 6)}")
-    lines = [title, f"{'path':<14}" + "".join(f"{s + ' p50/p95 ms':>24}" for s in STATES)]
+    states = tuple(report["states"])
+    lines = [title, f"{'path':<14}" + "".join(f"{s + ' p50/p95 ms':>24}" for s in states)]
     for name in BUNDLES[report["bundle"]]:
         cells = []
-        for state in STATES:
+        for state in states:
             got = report["states"][state]["paths"][name]
             cells.append(f"{got['p50_ms']:>11} / {got['p95_ms']:<6}")
         lines.append(f"{name:<14}" + "".join(f"{c:>24}" for c in cells))
     batch = [n for n, (route, _) in BUNDLES[report["bundle"]].items() if route.startswith("/api/batch/")]
-    worst = {s: max(report["states"][s]["paths"][n]["p95_ms"] for n in batch) for s in STATES}
-    board = {s: report["states"][s]["paths"].get("estimates", {}).get("p95_ms") for s in STATES}
-    lines.append(f"{'batch p95 max':<14}" + "".join(f"{worst[s]:>24}" for s in STATES))
+    worst = {s: max(report["states"][s]["paths"][n]["p95_ms"] for n in batch) for s in states} if batch else {}
+    board = {s: next((v["p95_ms"] for n, v in report["states"][s]["paths"].items() if n.endswith("estimates")), None)
+             for s in states}
+    if batch:
+        lines.append(f"{'batch p95 max':<14}" + "".join(f"{worst[s]:>24}" for s in states))
     for label, limit in TARGETS:
-        cells = [f"batch {'yes' if worst[s] <= limit else 'NO'}"
-                 + (f" / board {'yes' if board[s] <= limit else 'NO'}" if board[s] is not None else "")
-                 for s in STATES]
+        cells = [" / ".join(f"{label} {'yes' if p95 <= limit else 'NO'}"
+                            for label, p95 in (("batch", worst.get(s)), ("board", board[s])) if p95 is not None)
+                 for s in states]
         lines.append(f"{label + f' <={limit / 1000:g}s':<14}" + "".join(f"{c:>24}" for c in cells))
-    lines.append(f"{'bundle p95':<14}" + "".join(f"{report['states'][s]['bundle_p95_ms']:>24}" for s in STATES))
+    lines.append(f"{'bundle p95':<14}" + "".join(f"{report['states'][s]['bundle_p95_ms']:>24}" for s in states))
     lines.append(f"{'to_thread p95':<14}" + "".join(
-        f"{report['states'][s]['default_pool_wait_ms']['p95']:>24}" for s in STATES))
+        f"{report['states'][s]['default_pool_wait_ms']['p95']:>24}" for s in states))
     lines.append(f"{'to_thread max':<14}" + "".join(
-        f"{report['states'][s]['default_pool_wait_ms']['max']:>24}" for s in STATES))
+        f"{report['states'][s]['default_pool_wait_ms']['max']:>24}" for s in states))
     lines.append(f"{'yahoo at once':<14}" + "".join(
-        f"{report['states'][s].get('yahoo_at_once_max', '?'):>24}" for s in STATES))
+        f"{report['states'][s].get('yahoo_at_once_max', '?'):>24}" for s in states))
     lines.append(f"{'origin calls':<14}" + "".join(
-        f"{report['states'][s]['origin_calls_total_per_bundle']:>24}" for s in STATES))
-    for state in STATES:
+        f"{report['states'][s]['origin_calls_total_per_bundle']:>24}" for s in states))
+    for state in states:
         got = report["states"][state]
         lines.append(f"  {state}: {got['origin_calls_per_bundle']}  yahoo threads {got['yahoo_threads']}")
     return "\n".join(lines)
@@ -415,10 +460,11 @@ def main() -> None:
     parser.add_argument("--bars-parallel", type=int, help="the batch candles' gate (default: the app's)")
     parser.add_argument("--board-parallel", type=int, help="desk.api.BOARD_PARALLEL (default: the app's)")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--cold-only", action="store_true")
     args = parser.parse_args()
     report = asyncio.run(profile(args.samples, args.origin_ms, args.http, args.late_sec, args.bundle,
                                  args.default_workers, args.source_workers, args.bars_parallel,
-                                 args.board_parallel))
+                                 args.board_parallel, args.cold_only))
     print(json.dumps(report, indent=2) if args.json else _table(report))
 
 

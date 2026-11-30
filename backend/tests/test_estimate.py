@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import time
 from datetime import UTC, date, datetime, timedelta
 
@@ -427,6 +428,79 @@ def test_board_endpoint_mixes_estimates_and_unavailable(db_url):
         assert client.get("/api/estimate/candles?ticker=AAPL").json() == {"ticker": "AAPL", "supported": False}
 
 
+def test_off_hours_board_pipelines_closes_and_anchors_with_one_permit(db_url, monkeypatch):
+    from desk import api
+    from desk.prices import Quote
+
+    # The Friday after Thanksgiving closes at 13:00 New York, 18:00 UTC.
+    day = date(2026, 11, 27)
+    now = datetime(2026, 11, 27, 18, 30, tzinfo=UTC)
+    other_close_ready = threading.Event()
+    overlap = []
+    close_reads = []
+    binance = FakeBinance()
+
+    def closes(ticker):
+        close_reads.append(ticker)
+        if ticker == "BRK-B":
+            other_close_ready.set()
+        return [(day, 204.2 if ticker == "NVDA" else 480.0)]
+
+    async def transport(request):
+        if request.url.path.endswith("markPriceKlines"):
+            assert int(request.url.params["startTime"]) == int(now.replace(hour=17, minute=59).timestamp() * 1000)
+            if request.url.params["symbol"] == "NVDAUSDT":
+                overlap.append(await asyncio.to_thread(other_close_ready.wait, 2))
+        return binance(request)
+
+    async def post(_calendar, _ticker):
+        return "post"
+
+    async def unchanged_quote(self, ticker):
+        return Quote(ticker, 204.2 if ticker == "NVDA" else 480.0, "USD", "toss", now.isoformat())
+
+    monkeypatch.setattr(api, "BOARD_PARALLEL", 1)
+    monkeypatch.setattr(api.sessions, "session", post)
+    monkeypatch.setattr("desk.prices.PriceSource.quote", unchanged_quote)
+    http = httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(transport))
+    est = BinanceEstimator(http=http, daily_closes=closes, now=lambda: now, clock=Clock(), after_hours=None)
+    with _client(db_url, est) as client:
+        assert client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204
+        response = client.get("/api/estimates?tickers=NVDA,BRK-B,AAPL")
+        assert response.status_code == 200
+        nvda, brk, unsupported = response.json()["items"]
+
+    assert overlap == [True] and sorted(close_reads) == ["BRK-B", "NVDA"]
+    assert (nvda["state"], nvda["price"], nvda["close_date"], nvda["session"]) == ("estimate", 208.28, str(day), "post")
+    assert (brk["state"], brk["error"], unsupported["state"], unsupported["error"]) == (
+        "unavailable", "ValueError", "unavailable", None)
+    assert sorted(binance.calls) == sorted(["/fapi/v1/exchangeInfo", "/fapi/v1/premiumIndex"]
+                                          + ["/fapi/v1/markPriceKlines"] * 2)
+
+
+def test_off_hours_board_prefers_the_live_quote_if_the_estimator_sees_the_open(db_url, monkeypatch):
+    from desk import api
+    from desk.prices import Quote
+
+    now = datetime(2026, 11, 9, 15, tzinfo=UTC)
+    closes = {**CLOSES, "NVDA": [*CLOSES["NVDA"], (now.date(), 300.0)]}
+    est, _ = _estimator(now, closes=closes)
+
+    async def before_open(_calendar, _ticker):
+        return "pre"
+
+    async def quote(self, ticker):
+        return Quote(ticker, 206.0, "USD", "toss", now.isoformat())
+
+    monkeypatch.setattr(api.sessions, "session", before_open)
+    monkeypatch.setattr("desk.prices.PriceSource.quote", quote)
+    with _client(db_url, est) as client:
+        assert client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204
+        row, = client.get("/api/estimates?tickers=NVDA").json()["items"]
+    assert (row["state"], row["session"], row["quote_source"], row["price"], row["close_date"]) == (
+        "live", "regular", "toss", 206.0, "2026-11-06")
+
+
 def test_yahoo_gaps_are_filled_from_the_hourly_bars(monkeypatch):
     import sys
     import types
@@ -622,11 +696,11 @@ def test_board_live_path_and_one_failure(db_url, monkeypatch):
     est = _wide()
     real, asked = est.estimate, []
 
-    async def flaky(t):
+    async def flaky(t, **kwargs):
         asked.append(t)
         if t in ("NVDA", "BRK-B"):
             raise RuntimeError("Binance down")
-        return await real(t)
+        return await real(t, **kwargs)
 
     monkeypatch.setattr(est, "estimate", flaky)
 

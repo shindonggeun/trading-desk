@@ -50,6 +50,7 @@ import math
 import re
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as clock_time
@@ -467,6 +468,12 @@ def shared_estimate(ticker: str, value: object) -> Estimate | None:
         return None
 
 
+@dataclass(frozen=True)
+class EstimateStages:
+    closes: asyncio.Semaphore
+    binance: asyncio.Semaphore
+
+
 class BinanceEstimator:
     def __init__(self, http: httpx.AsyncClient | None = None, daily_closes: DailyCloses = yahoo_daily_closes,
                  now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -613,7 +620,7 @@ class BinanceEstimator:
             raise hit[1]
         return True, hit[1]
 
-    async def estimate(self, ticker: str) -> Estimate | None:
+    async def estimate(self, ticker: str, *, stages: EstimateStages | None = None) -> Estimate | None:
         """None when Binance has no contract for the ticker. A failure is remembered for the
         cache window too, so a page polling a broken ticker does not hammer Binance/Yahoo.
         #858: askers of one ticker at once share one computation.
@@ -628,7 +635,7 @@ class BinanceEstimator:
                 return shared
         found, value = self._cached(self._cache.entry(ticker))      # its value may be None: no contract
         if not found:
-            value = await self._flights.run(ticker, lambda: self._estimate(ticker))
+            value = await self._flights.run(ticker, lambda: self._estimate(ticker, stages))
         if value is not None and value.market_state == "closed":     # only a closed market's estimate is collected
             demand.want(SHARED_NS, ticker)
         return value  # type: ignore[return-value]
@@ -683,9 +690,9 @@ class BinanceEstimator:
         stamp = used.get(result.contract)       # the mark this estimate used (another pass may have read newer)
         return result, (_iso(datetime.fromtimestamp(stamp / 1000, UTC)) if stamp else None)
 
-    async def _estimate(self, ticker: str) -> Estimate | None:
+    async def _estimate(self, ticker: str, stages: EstimateStages | None = None) -> Estimate | None:
         try:
-            result = await self._compute(ticker)
+            result = await self._compute(ticker, stages=stages)
         except Exception as exc:
             self._remember(ticker, exc)
             raise
@@ -740,20 +747,25 @@ class BinanceEstimator:
         return None
 
     async def _compute(self, ticker: str, marks_age: float = MARKS_TTL_SEC,
-                       stamps: dict[str, int] | None = None) -> Estimate | None:
-        found = await self.resolve(ticker)
+                       stamps: dict[str, int] | None = None, stages: EstimateStages | None = None) -> Estimate | None:
+        async with stages.binance if stages else nullcontext():
+            found = await self.resolve(ticker)
         if found is None:
             return None
         contract, method, basis, multiple = found
-        now = self._now()
-        session = session_of(ticker)
-        day, close, close_at, is_open = await asyncio.to_thread(self._anchor_close, ticker, session, now)
-        anchor = await self._mark_at(contract, close_at)
-        mark = await self._mark_now(contract, marks_age)
-        if stamps is not None and (stamp := self._mark_times.get(contract)) is not None:
-            stamps[contract] = stamp         # read with the mark: no await between them
-        anchor_price, anchor_at, at_anchor, source, nxt_open = await self._anchor(
-            ticker, contract, method, close, close_at, anchor, is_open, now)
+        # A board can fetch other tickers' closes while this ticker reads Binance. Each ticker
+        # still derives the anchor minute from its own close and market clock exactly once.
+        async with stages.closes if stages else nullcontext():
+            now = self._now()
+            session = session_of(ticker)
+            day, close, close_at, is_open = await asyncio.to_thread(self._anchor_close, ticker, session, now)
+        async with stages.binance if stages else nullcontext():
+            anchor = await self._mark_at(contract, close_at)
+            mark = await self._mark_now(contract, marks_age)
+            if stamps is not None and (stamp := self._mark_times.get(contract)) is not None:
+                stamps[contract] = stamp     # read with the mark: no await between them
+            anchor_price, anchor_at, at_anchor, source, nxt_open = await self._anchor(
+                ticker, contract, method, close, close_at, anchor, is_open, now)
         move = multiple * (mark / at_anchor - 1)
         # #209: while NXT trades (08:00-08:50, 15:40-20:00 KST) its last trade is the price - no
         # estimate on top; after 20:00 the contract's move since that trade is the estimate

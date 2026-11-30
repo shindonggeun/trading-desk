@@ -58,6 +58,7 @@ python -B -X utf8 scripts/codex_team.py ack S1 <메시지-ID> completed
 |---|---|
 | `foreground: false` | 실행기 연결 없음. 메시지는 저장하지만 세션을 자동 재개하지 않음 |
 | `transport: pending` | 외부 inbox에 저장됨. 전경 실행기가 전달할 때까지 대기 |
+| `transport: live_pending` | `send --live`로 저장됨. 대상 확인이나 연결 실패 후에도 전경 큐로 넘기지 않으므로 기존 inbox에서 확인 |
 | `transport: queued` | Codex 큐 등록 성공. 화면 표시·수신·작업 시작은 아직 증명하지 않음 |
 | `transport: dispatching/unknown` | 전달 도중 중단 또는 실패. 중복 방지를 위해 자동 재전송하지 않음 |
 | `state: received/started/completed` | 해당 역할 소유 세션이 각각 수신·착수·완료를 명시적으로 기록 |

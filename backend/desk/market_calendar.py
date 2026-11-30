@@ -162,6 +162,16 @@ def session_bounds(market: str, day: date, early_close: bool = True) -> tuple[da
     return datetime.combine(day, opens, zone), datetime.combine(day, closes, zone)
 
 
+KR_DERIVATIVES_CLOSE_GRACE = timedelta(minutes=15)
+
+
+def kr_derivatives_bounds(day: date) -> tuple[datetime, datetime]:
+    """KOSPI200 regular derivatives hours around the calendar's spot session."""
+    opens, closes = session_bounds("kr", day)
+    offset = timedelta(minutes=15)
+    return opens - offset, closes + offset
+
+
 def session_close(market: str, day: date, early_close: bool = True) -> datetime:
     return session_bounds(market, day, early_close)[1]
 

@@ -25,18 +25,14 @@ from datetime import UTC, date, datetime, time, timedelta
 from sqlalchemy import delete, func, insert, or_, select
 from sqlalchemy.engine import Engine
 
-from . import program_trade
+from . import market_calendar, program_trade
 from .db import futures_snapshots
 from .futures_flow import KST, futures_open
 
 log = logging.getLogger(__name__)
 
 KEEP_INTRADAY_DAYS = 60
-OPEN, CLOSE = time(8, 45), time(15, 45)
 PREOPEN = time(8, 0)             # #677 the spot pre-market snapshots from here
-SPOT_OPEN = time(9, 0)           # ``premarket`` reads up to the spot bell
-CLOSING_UNTIL = time(16, 0)      # the closing snapshot is taken once between CLOSE and this
-CLOSING_AT = time(15, 46)
 MAX_SLEEP_SEC = 3600.0           # outside the session the loop still wakes hourly (clock changes, restarts)
 MAX_DAYS = 250
 CLASSES = ("foreign", "individual", "institution")
@@ -78,9 +74,11 @@ def row_of(view: dict, now: datetime, spot: dict | None = None, program: dict | 
 
 
 def premarket_window(now: datetime) -> bool:
-    """#677 weekdays PREOPEN ~ OPEN KST: the spot-only snapshots."""
+    """#677 spot-only snapshots before the derivatives session opens."""
     local = now.astimezone(KST)
-    return local.weekday() < 5 and PREOPEN <= local.time() < OPEN
+    day = local.date()
+    opens, _ = market_calendar.kr_derivatives_bounds(day)
+    return market_calendar.is_open("kr", day) and PREOPEN <= local.time() and local < opens
 
 
 def spot_row(now: datetime, spot: dict | None) -> dict | None:
@@ -113,23 +111,26 @@ def interval_min(setting: float) -> float:
 
 
 def closing_window(now: datetime) -> bool:
-    """Weekdays 15:45-16:00 KST: the day's closing snapshot belongs here."""
+    """The closing snapshot is collected shortly after the actual derivatives close."""
     local = now.astimezone(KST)
-    return local.weekday() < 5 and CLOSE < local.time() < CLOSING_UNTIL
+    day = local.date()
+    _, closes = market_calendar.kr_derivatives_bounds(day)
+    return market_calendar.is_open("kr", day) and closes < local < closes + market_calendar.KR_DERIVATIVES_CLOSE_GRACE
 
 
 def seconds_to_next(now: datetime, every_min: float) -> float:
     """Until the next snapshot on the wall clock: every ``every_min`` minutes on the pre-market's grid from
     08:00 (#677) up to 08:45, then on the session's grid from 08:45 (08:45, 09:00, ...), then the closing
-    snapshot at 15:46, then the next weekday's 08:00 - capped at MAX_SLEEP_SEC."""
+    snapshot one minute after the actual close, then the next trading day's 08:00 - capped at MAX_SLEEP_SEC."""
     local = now.astimezone(KST)
     day = local.date()
     pre_at = datetime.combine(day, PREOPEN, KST)
-    open_at = datetime.combine(day, OPEN, KST)
-    close_at = datetime.combine(day, CLOSE, KST)
-    if local.weekday() < 5 and local < pre_at:
+    open_at, close_at = market_calendar.kr_derivatives_bounds(day)
+    closing_at = close_at + timedelta(minutes=1)
+    trading = market_calendar.is_open("kr", day)
+    if trading and local < pre_at:
         target = pre_at
-    elif local.weekday() < 5 and local <= close_at:
+    elif trading and local <= close_at:
         base = pre_at if local < open_at else open_at
         step = every_min * 60
         n = math.floor((local - base).total_seconds() / step) + 1
@@ -137,14 +138,11 @@ def seconds_to_next(now: datetime, every_min: float) -> float:
         if base == pre_at and target > open_at:
             target = open_at
         if target > close_at:
-            target = datetime.combine(day, CLOSING_AT, KST)
-    elif local.weekday() < 5 and local < datetime.combine(day, CLOSING_AT, KST):
-        target = datetime.combine(day, CLOSING_AT, KST)
+            target = closing_at
+    elif trading and local < closing_at:
+        target = closing_at
     else:
-        nxt = day + timedelta(days=1)
-        while nxt.weekday() >= 5:
-            nxt += timedelta(days=1)
-        target = datetime.combine(nxt, PREOPEN, KST)
+        target = datetime.combine(market_calendar.next_open("kr", day), PREOPEN, KST)
     return max(1.0, min((target - local).total_seconds(), MAX_SLEEP_SEC))
 
 
@@ -210,13 +208,15 @@ class FuturesHistory:
         return [_point(r) for r in rows]
 
     def intraday(self, day: date) -> list[dict]:
-        """A trading day's snapshots from the 08:45 open, oldest first (#677 the pre-market rows left out)."""
-        return self._day(day, OPEN, None)
+        """A trading day's snapshots from the derivatives open, oldest first."""
+        opens, _ = market_calendar.kr_derivatives_bounds(day)
+        return self._day(day, opens.time(), None)
 
     def premarket(self, day: date) -> list[dict]:
         """#677 a day's snapshots before the spot bell (08:00 ~ 09:00): the pre-market's spot-only rows and the
         futures session's first quarter hour."""
-        return self._day(day, None, SPOT_OPEN)
+        spot_open, _ = market_calendar.hours("kr", day)
+        return self._day(day, None, spot_open)
 
     def daily(self, days: int = 20) -> list[dict]:
         """The last futures snapshot of each of the latest ``days`` trading days, newest first."""

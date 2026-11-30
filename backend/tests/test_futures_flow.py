@@ -191,6 +191,24 @@ def test_the_derivatives_session_and_off_reasons():
     assert ff.off_reason(SimpleNamespace(fake_runs=False, kis_app_key=KEY, kis_app_secret=SECRET, kis_rest_url="")) is None
 
 
+@pytest.mark.parametrize(("current", "change", "expected"), [
+    ("0", "0", (0, 0)),
+    ("0", "-5", (0, -5)),
+    ("15", "5", (15, 5)),
+    ("15", "-5", (15, -5)),
+    ("15", "20", (15, None)),
+    ("15", "", (15, None)),
+    ("NaN", "5", (None, None)),
+    ("-1", "-2", (None, None)),
+    ("15", "inf", (15, None)),
+    ("15", "0.5", (15, None)),
+])
+def test_open_interest_keeps_only_valid_current_and_previous_comparisons(current, change, expected):
+    quote = {**PRICE_OUT["output1"], "hts_otst_stpl_qty": current, "otst_stpl_qty_icdc": change}
+    price = ff.normalize_price(quote, None, ff.front_month(date(2026, 11, 6)))
+    assert (price["open_interest"], price["open_interest_change"]) == expected
+
+
 def test_make_needs_both_keys_and_https():
     s = SimpleNamespace(kis_app_key=KEY, kis_app_secret=SECRET, kis_rest_url="")
     assert ff.make(s, None) is not None

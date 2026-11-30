@@ -1,6 +1,6 @@
 """KOSPI200 option flow comparisons from the existing collector reads of KIS [0403]."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 from . import market_calendar, shared_cache
 from .market_calendar import KST
@@ -83,14 +83,11 @@ class OptionSnapshots:
         if not market_calendar.is_open("kr", day):
             return await self._last_close(prior, last)
 
-        # KOSPI200's regular derivatives session starts 15 min before spot and ends 15 min after it.
-        # Reuse the calendar's late opens and CSAT close; the collector also reads shortly after the close.
-        spot_open, spot_close = market_calendar.session_bounds("kr", day)
-        offset = timedelta(minutes=15)
-        opens, closes = spot_open - offset, spot_close + offset
+        opens, closes = market_calendar.kr_derivatives_bounds(day)
         if local < opens:
             return await self._last_close(prior, last)
-        if sample is None or local >= closes + offset or not sample["as_of"].startswith(day.isoformat() + "T"):
+        if (sample is None or local >= closes + market_calendar.KR_DERIVATIVES_CLOSE_GRACE
+                or not sample["as_of"].startswith(day.isoformat() + "T")):
             latest = await self._last_close(day, last)
             return await self._last_close(prior, latest)
 

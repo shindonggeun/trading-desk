@@ -102,6 +102,28 @@ def test_snapshots_sit_on_the_clock_grid_from_the_open_and_close_once_after_the_
     assert seconds_to_next(fri_evening, 15) == 3600
 
 
+def test_snapshot_schedule_obeys_the_late_session_and_holiday():
+    from desk.futures_flow import KST, futures_open
+    from desk.futures_history import closing_window, premarket_window, seconds_to_next
+
+    def csat(hour, minute):
+        return datetime(2026, 11, 19, hour, minute, tzinfo=KST)
+
+    assert premarket_window(csat(9, 44))
+    assert not futures_open(csat(9, 44))
+    assert futures_open(csat(9, 45))
+    assert futures_open(csat(16, 44))
+    assert not closing_window(csat(15, 46))
+    assert seconds_to_next(csat(16, 45), 15) == 60
+    assert closing_window(csat(16, 46))
+    assert not closing_window(csat(17, 0))
+
+    holiday = datetime(2026, 10, 9, 11, tzinfo=KST)
+    assert not futures_open(holiday)
+    assert not premarket_window(holiday.replace(hour=8))
+    assert not closing_window(holiday.replace(hour=15, minute=46))
+
+
 def test_the_closing_snapshot_is_the_days_daily_row(db_url):
     from desk.futures_history import closing_window, interval_min
 

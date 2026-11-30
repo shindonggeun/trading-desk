@@ -30,7 +30,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import httpx
 
-from . import freshness, market_bus, net, outbound, shared_cache
+from . import freshness, market_bus, market_calendar, net, outbound, shared_cache
 from .market_flow import KST, _ttl_until_open
 from .option_flow import OptionSnapshots
 from .token_store import Issued, TokenStore, TokenUnavailable
@@ -124,6 +124,13 @@ def normalize_price(out1: dict, out3: dict | None, front: dict) -> dict:
     basis = _num(out1.get("mrkt_basis"))
     if basis is None and price is not None and spot is not None:
         basis = round(price - spot, 2)
+    interest = _num(out1.get("hts_otst_stpl_qty"))
+    change = _num(out1.get("otst_stpl_qty_icdc"))
+    if interest is None or not interest.is_integer() or interest < 0:
+        interest = None
+    # A change greater than the current count would imply a negative previous count.
+    if interest is None or change is None or not change.is_integer() or change > interest:
+        change = None
     return {
         "code": front["code"], "name": out1.get("hts_kor_isnm") or "코스피200 선물",
         "expiry": _iso_day(out1.get("futs_last_tr_date")) or front["expiry"],
@@ -132,8 +139,8 @@ def normalize_price(out1: dict, out3: dict | None, front: dict) -> dict:
         "change": _signed(out1.get("futs_prdy_vrss"), out1.get("prdy_vrss_sign")),
         "change_pct": _signed(out1.get("futs_prdy_ctrt"), out1.get("prdy_vrss_sign")),
         "volume": _num(out1.get("acml_vol")),
-        "open_interest": _num(out1.get("hts_otst_stpl_qty")),
-        "open_interest_change": _num(out1.get("otst_stpl_qty_icdc")),
+        "open_interest": interest,
+        "open_interest_change": change,
         "market_basis": basis,                          # futures - KOSPI200
         "theory_basis": _num(out1.get("basis")),        # theoretical price - KOSPI200
         "theory_price": _num(out1.get("hts_thpr")),
@@ -174,12 +181,11 @@ def normalize_investors(output) -> dict | None:
 
 
 def futures_open(now: datetime) -> bool:
-    """KRX regular derivatives session, 08:45 ~ 15:45 KST on weekdays."""
+    """KRX regular derivatives session on the local trading calendar."""
     local = now.astimezone(KST)
-    if local.weekday() >= 5:
-        return False
-    minutes = local.hour * 60 + local.minute
-    return 8 * 60 + 45 <= minutes <= 15 * 60 + 45
+    day = local.date()
+    opens, closes = market_calendar.kr_derivatives_bounds(day)
+    return market_calendar.is_open("kr", day) and opens <= local <= closes
 
 
 def contract_value_ratio(investors: dict | None, price: dict) -> float | None:
@@ -468,15 +474,16 @@ class FuturesFlow:
         spot = spot_res if isinstance(spot_res, dict) else None
         split = foreign_split(spot, investors, now.astimezone(KST).date())
         # #1007 the options never fail the view: their trouble shows as options_error beside the last good one
-        sample, opt_error = self._option_sample(call_res, put_res, price, investors, base["fetched_at"])
+        sample, opt_error = self._option_sample(call_res, put_res, price, investors, base["fetched_at"],
+                                                expect_data=base["market_open"])
         self._options = await self._option_snapshots.observe(sample, self._options, now, capture=capture_options)
         return {**base, "price": price, "investors": investors, "investors_error": inv_error, "split": split,
                 "options": self._options, "options_error": opt_error}, ok
 
     @staticmethod
     def _option_sample(call_res, put_res, price: dict, futures: dict | None,
-                       as_of: str) -> tuple[dict | None, str | None]:
-        """An observation only when both markets match. Empty answers carry no error."""
+                       as_of: str, *, expect_data: bool) -> tuple[dict | None, str | None]:
+        """An observation only when both markets match. Empty answers are expected outside the session."""
         got: dict[str, dict | None] = {}
         error = None
         for side, res in (("call", call_res), ("put", put_res)):
@@ -485,6 +492,9 @@ class FuturesFlow:
                 error = f"옵션 투자자별 동향을 받지 못했습니다 — {_short(res)}"
                 continue
             inv = normalize_investors(res.get("output"))
+            if inv is None and expect_data:
+                error = error or "옵션 투자자별 동향 응답에 유효한 값이 없습니다"
+                continue
             if inv is not None and not _looks_like_options(inv, price, futures):
                 log.warning("options investors: the answer for %s does not look like %s options",
                             OPTION_MARKETS[side], side)

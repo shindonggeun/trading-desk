@@ -78,6 +78,26 @@ def test_collector_and_api_share_committed_market_rows_and_timestamps(redis):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(("reported", "expected"), [
+    ("09:59:00", None),
+    ("10:00:00", "2026-11-19T01:00:00+00:00"),
+    ("10:02:00", None),
+])
+def test_source_stamp_requires_a_session_time_already_observed(redis, reported, expected):
+    checked = datetime(2026, 11, 19, 1, 1, tzinfo=UTC)
+
+    async def run():
+        history = _History()
+        writer = ProgramLatest(history, clock=lambda: checked)
+        reader = ProgramLatest(history, clock=lambda: checked)
+        assert await writer.record({}, None, _program(5, at=reported))
+        result = await reader.read(checked.astimezone(KST).date(), "kospi")
+        assert (result["total"], result["source"], result["source_updated_at"]) == (5, "kis", expected)
+        assert result["fetched_at"] == checked.isoformat()
+
+    asyncio.run(run())
+
+
 def test_missing_market_and_rejected_snapshot_do_not_replace_published_values(redis):
     async def run():
         history = _History()

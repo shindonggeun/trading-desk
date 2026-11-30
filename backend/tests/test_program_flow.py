@@ -131,6 +131,18 @@ def test_no_turn_before_0905_and_none_found_long_ago():
     assert program_flow.judge(_day(SELL_THEN_BUY + [710] * 11)) == []          # found 09:09, now 09:20
 
 
+def test_alert_window_follows_the_late_krx_session_and_holidays():
+    def shifted(day, start, month=11):
+        return [{**p, "at": datetime.fromisoformat(p["at"]).replace(month=month, day=day).isoformat()}
+                for p in _day(SELL_THEN_BUY, start=start)]
+
+    assert program_flow.judge(shifted(19, (9, 0))) == []
+    assert program_flow.judge(shifted(9, (10, 0), month=10)) == []  # Hangul Day
+    turns = program_flow.judge(shifted(19, (15, 45)))
+    assert [turn["t"][11:16] for turn in turns] == ["15:54"]
+    assert program_flow.judge(shifted(19, (16, 12))) == []
+
+
 def test_a_minute_without_toss_still_counts_and_one_without_kis_neither_breaks_nor_counts():
     points = _day([0, -600, -700, -650, 520, 530, 540, 560])
     points[5] = _p(9, 5, 530, foreign=None)                                    # Toss missed 09:05: KIS' figure stays
@@ -235,7 +247,7 @@ def test_program_alerts_are_recorded_once_and_a_refused_one_costs_no_other(db_ur
     monkeypatch.setattr(market_alerts.notify, "send", lambda *a, **k: sent.append(k["payload"]["body"]))
     alerts = market_alerts.MarketAlerts(engine)
     nonarb = program_flow.judge(_day([0, -100, -200, -300, -200, -100, 0, 100, 200, 300], non_arb=SELL_THEN_BUY))
-    both = program_flow.judge(_day(SELL_THEN_BUY))
+    both = program_flow.judge(_day(SELL_THEN_BUY, start=(9, 6)))
     assert len(alerts.dispatch(nonarb + both)) == 2                            # the non-arbitrage code fits (PG too)
     assert alerts.dispatch(nonarb + both) == []                                # judged again a minute later: nothing
     assert {(a["who"], a["kind"]) for a in alerts.list("2026-11-10")} == {("prog_nonarb", "program_alert"),
@@ -259,6 +271,28 @@ def test_program_alerts_are_recorded_once_and_a_refused_one_costs_no_other(db_ur
     bad = {**nonarb[0], "t": _at(10, 30), "rule": "sell_turn"}
     assert [a["kind"] for a in alerts.dispatch([bad, shift])] == ["flow_shift"]
     engine.dispose()
+
+
+def test_paired_turns_detected_in_successive_snapshots_send_once(db_url):
+    from desk.db import make_engine, migrate
+
+    migrate(db_url)
+    engine = make_engine(db_url)
+    sent = []
+    alerts = market_alerts.MarketAlerts(engine, send_notice=lambda *a, **k: sent.append(k["payload"]))
+    totals = [*SELL_THEN_BUY[:7], 100, 100, 100, 520, 600, 700]
+    points = _day(totals, non_arb=[*SELL_THEN_BUY, 710, 710, 710])
+    first = program_flow.judge(points[:10])
+    later = program_flow.judge(points)
+    try:
+        assert [a["who"] for a in first] == ["prog_nonarb"]
+        assert [(a["who"], a["both"]) for a in later] == [("prog_total", True)]
+        assert len(alerts.dispatch(first)) == 1
+        assert alerts.dispatch(later) == []
+        assert len(sent) == 1
+        assert [a["who"] for a in alerts.list("2026-11-10")] == ["prog_nonarb"]
+    finally:
+        engine.dispose()
 
 
 def test_program_alert_is_a_push_kind():

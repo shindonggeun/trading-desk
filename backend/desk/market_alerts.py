@@ -89,8 +89,17 @@ def admit(alert: dict, day: list[dict], before: list[dict] = ()) -> bool:
     same = [a for a in market if a["who"] == alert["who"]]
     if any(a["rule"] == alert["rule"] and a["t"] == alert["t"] for a in same):
         return False
-    if alert["kind"] == "program_alert" and sum(1 for a in same if a["rule"] == alert["rule"]) >= PROGRAM_MAX:
-        return False
+    if alert["kind"] == "program_alert":
+        if sum(1 for a in same if a["rule"] == alert["rule"]) >= PROGRAM_MAX:
+            return False
+        paired_codes = program_flow.ALERT_WHO.values()
+        at = datetime.fromisoformat(alert["t"])
+        if alert["who"] in paired_codes and any(
+            a["who"] in paired_codes and a["who"] != alert["who"] and a["rule"] == alert["rule"]
+            and abs(datetime.fromisoformat(a["t"]) - at) <= timedelta(minutes=program_flow.PAIR_MIN)
+            for a in market
+        ):
+            return False
     if alert["kind"] == "flow_warn":                  # #699 once a day, once more when it turns strong
         earlier = [a for a in market if a["rule"] == alert["rule"]]
         if earlier and (alert["severity"] != "strong" or len(earlier) > 1

@@ -38,7 +38,7 @@ def _source_time(value: object, checked: datetime, day: date) -> str | None:
     except ValueError:
         return None
     stamp = datetime.combine(day, reported, KST).astimezone(UTC)
-    return stamp.isoformat() if reported >= program_trade.OPEN and stamp <= checked else None
+    return stamp.isoformat() if stamp <= checked and program_trade.hours(stamp) else None
 
 
 def _observation(row: object, checked: datetime, source_time: str | None) -> dict | None:

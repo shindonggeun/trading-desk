@@ -16,7 +16,8 @@ rules (desk.api /api/estimates, #250 · #283):
   session and bucket. A quote with just a desk read or receipt time can still show a price.
 
 NQ=F and ES=F follow the CME clock. While Globex trades there is no live feed for these contracts here:
-show Yahoo's original bars on their own timestamps and use the delayed 1-minute close as the price.
+show Yahoo's original bars on their own timestamps and prefer the delayed 1-minute close as the price
+unless the requested intraday series has a newer bar.
 This avoids using the Binance equity proxy or an undated Yahoo quote to make a current bar. The proxy
 is shown only while the contract is closed. Without it, the chart still shows the delayed source.
 
@@ -243,6 +244,10 @@ async def _cme_price(ticker: str, prices, estimator, now: datetime, interval: st
             minute = {}
     bar = _last_yahoo_bar(minute, "1m", now)
     if bar is not None:
+        if interval in STEP_SEC and interval != "1m":
+            requested = _last_yahoo_bar(base or {}, interval, now)
+            if requested is not None and _at(requested["at"]) > _at(bar["at"]):
+                bar = requested
         return _row(bar["close"], "yahoo", bar["at"], session, live=False)
     bar = _last_yahoo_bar(base or {}, interval, now)
     if bar is None:

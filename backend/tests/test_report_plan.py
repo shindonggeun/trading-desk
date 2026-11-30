@@ -89,6 +89,55 @@ def _engine(db_url):
     return make_engine(db_url)
 
 
+def test_manual_reports_do_not_hide_written_slots_after_restart(db_url, monkeypatch):
+    engine = _engine(db_url)
+    clock = _kst(2026, 11, 21, 6, 40)
+    monkeypatch.setattr(rp, "db_now", lambda: clock.astimezone(UTC))
+    model_calls = []
+
+    def model(prompt):
+        model_calls.append(prompt)
+        return json.dumps({"title": "합성 리포트"})
+
+    def desk():
+        return rp.Reports(engine, rp.fake_fetch, topics=(("SOXL", "SOXL"),))
+
+    def write_slot(expected):
+        reports = desk()
+        slot, _ = reports.due(clock)
+        assert slot.key == expected
+        out = reports.finish(reports.choose(slot.kind, clock), model, slot)
+        assert out["slot"] == expected
+
+    def put_manual_reports():
+        nonlocal clock
+        reports = desk()
+        for _ in range(rp.RECENT_REPORTS):
+            clock += timedelta(seconds=rp.MANUAL_GAP_SEC)
+            reports.save({"slot": None, "kind": report_plan.kind_for(clock), "title": "수동",
+                          "source": "rules", "subject": {"symbol": "SOXL"}})
+
+    try:
+        write_slot("daily:2026-11-20")
+        clock = _kst(2026, 11, 21, 10, 0)
+        write_slot("weekly:2026-11-21")
+        put_manual_reports()
+        slot, later = desk().due(clock)
+        assert slot is None
+        assert later == _kst(2026, 11, 22, 18, 0)
+
+        clock = later
+        write_slot("next_week:2026-11-22")
+        put_manual_reports()
+        assert clock.astimezone(KST).weekday() == 0
+        slot, later = desk().due(clock)
+        assert slot is None
+        assert later == _kst(2026, 11, 24, 6, 40)
+        assert len(model_calls) == 3
+    finally:
+        engine.dispose()
+
+
 def test_a_days_report_leads_with_the_indexes_and_links_its_subject(db_url):
     engine = _engine(db_url)
     desk = rp.Reports(engine, rp.fake_fetch)

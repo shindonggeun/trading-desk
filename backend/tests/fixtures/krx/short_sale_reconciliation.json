@@ -22,6 +22,7 @@
     "ratio_pct": 1.18
   },
   "balance_input": {
+    "ticker": "005930.KS",
     "as_of": "2026-11-20",
     "scope": "reportable_net_short",
     "unit": "percent",

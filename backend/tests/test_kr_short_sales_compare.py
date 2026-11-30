@@ -78,6 +78,25 @@ def test_published_zero_compares_but_zero_denominator_and_unpublished_balance_do
     assert result["trade"]["comparison"] == "adapter_unavailable"
 
 
+def test_failed_kis_response_cannot_match_even_with_turnover_rows(sample):
+    sample["kis_response"]["rt_cd"] = "1"
+    result = asyncio.run(compare(sample))
+    assert result["trade"]["adapter_status"] == "source_error"
+    assert result["trade"]["comparison"] == "adapter_unavailable"
+    assert result["balance"]["comparison"] == "match"
+
+
+@pytest.mark.parametrize(("ticker", "expected"), [
+    (None, "ticker_unconfirmed"), ("000660.KS", "ticker_mismatch"),
+])
+def test_balance_input_must_be_bound_to_the_same_ticker(sample, ticker, expected):
+    sample["balance_input"]["ticker"] = ticker
+    result = asyncio.run(compare(sample))
+    assert result["trade"]["comparison"] == "match"
+    assert result["balance"]["comparison"] == expected
+    assert result["balance"]["adapter_latest"] is None
+
+
 def test_capture_requires_a_time_zone(sample, tmp_path, capsys):
     sample["observed_at"] = "2026-11-24T21:00:00"
     path = tmp_path / "invalid.json"

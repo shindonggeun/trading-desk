@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,42 @@ def test_later_cutoff_uses_new_bar_without_backfilling_late_reference(document):
     assert first["arms"]["desk"]["status"] == "ambiguous"
     assert first["arms"]["desk"]["bars"] == 2
     assert first["arms"]["baseline"]["status"] == "reference_unavailable_at_alert"
+
+
+def test_late_bar_capture_cannot_mark_an_alert_stale_before_the_cutoff(document):
+    alert = next(row for row in document["alerts"] if row["message_id"] == "sample-a")
+    anchor, following = document["bars"][:2]
+    alert["observed_at"] = following["end"]
+    document.update(alerts=[alert], bars=[anchor], as_of=following["end"])
+    without_late_capture = build_report(document)["table"][0]
+    assert without_late_capture["status"] == "matched"
+
+    wrong_frame = {**following, "available_at": following["end"],
+                   "series": {**document["series"], "timeframe": "60m"}}
+    document["bars"].extend([wrong_frame, following])
+    report = build_report(document)
+    assert report["table"][0] == without_late_capture
+    assert {"input": "bars[1]", "code": "series_mismatch"} in report["validation"]
+
+    document["as_of"] = following["available_at"]
+    assert build_report(document)["table"][0]["status"] == "stale_alert"
+
+
+def test_delayed_overlapping_bar_does_not_block_the_first_full_post_alert_bar(document):
+    alert = next(row for row in document["alerts"] if row["message_id"] == "sample-a")
+    alert["observed_at"] = "2026-11-17T00:00:00Z"
+    anchor, overlap, following = document["bars"][:3]
+    overlap["available_at"] = "2026-11-19T22:02:00Z"
+    following.update(low=98, high=106)
+    document.update(alerts=[alert], bars=[anchor, overlap, following], as_of=following["available_at"], horizon=1)
+
+    result = build_report(document)["table"][0]
+    assert result["status"] == "matched"
+    assert result["arms"]["external"] == {
+        "status": "target_first", "bars": 1,
+        "bar_at": datetime.fromisoformat(following["at"]),
+        "bar_source": following["source"],
+    }
 
 
 def test_duplicate_message_and_event_rows_are_reported(document):

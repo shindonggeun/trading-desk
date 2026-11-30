@@ -495,9 +495,9 @@ class Zones:
         return done
 
     def one(self, ticker: str, price: float | None = None, source: str | None = None,
-            at: str | None = None) -> dict:
+            at: str | None = None, *, bars: list[dict] | None = None) -> dict:
         """The zone, its ladder cut at ``price`` (#310; the weekly close without one)."""
-        z = assess(self.bars(ticker), leveraged=self._leveraged(ticker))
+        z = assess(self.bars(ticker) if bars is None else bars, leveraged=self._leveraged(ticker))
         if z is None:
             return {"ticker": ticker, "supported": False,
                     "error": f"주봉이 {MIN_WEEKS}주보다 적어 장기 바닥을 판단할 수 없습니다"}

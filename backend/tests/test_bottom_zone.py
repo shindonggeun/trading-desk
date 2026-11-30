@@ -1,6 +1,8 @@
 """#240: the long-term bottom zone ("인생 타점") on synthetic weekly bars."""
 
+import asyncio
 import itertools
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from datetime import timedelta as td
 from types import SimpleNamespace
@@ -291,3 +293,54 @@ def test_the_prewarm_reads_the_dashboards_zones_before_they_expire():
     assert asked.count("^KS11") == 2
     zones.bars("^NDX")                                                     # a page's own ask uses the cache
     assert asked.count("^NDX") == 1
+
+
+def test_batch_starts_weekly_history_while_price_is_in_flight(db_url, monkeypatch):
+    from desk import api
+    from desk.auth import Auth
+    from desk.db import make_engine
+    from desk.prices import PriceSource, Quote
+    from desk.settings import Settings
+    from tests.test_api import OWNER, PASSWORD
+
+    calls = Counter()
+    weekly_started = {}
+
+    def candles(ticker, interval, count):
+        calls[ticker, interval] += 1
+        active_loop, event = weekly_started[ticker]
+        active_loop.call_soon_threadsafe(event.set)
+        return [SimpleNamespace(**row) for row in _bars(_crash())]
+
+    async def quote(self, ticker):
+        calls[ticker, "quote"] += 1
+        await weekly_started[ticker][1].wait()
+        return Quote(ticker, 92.0, "USD", "toss", "2026-11-12T08:42:00+00:00")
+
+    async def daily_fallback(self, ticker, interval, count):
+        return {"bars": _bars([85.0])}
+
+    monkeypatch.setattr(PriceSource, "quote", quote)
+    monkeypatch.setattr(PriceSource, "candles", daily_fallback)
+    zones = bz.Zones(candles=candles, leveraged=lambda t: False)
+    settings = Settings(database_url=db_url, fake_runs=True, fake_delay=0)
+    app = api.create_app(settings, bottoms=zones)
+    engine = make_engine(db_url)
+    Auth(engine, td(hours=1), td(hours=1)).create_user(OWNER, PASSWORD)
+    engine.dispose()
+
+    async def setup_events():
+        loop = asyncio.get_running_loop()
+        for ticker in ("NVDA", "AAPL"):
+            weekly_started[ticker] = (loop, asyncio.Event())
+
+    with TestClient(app, base_url="https://testserver") as client:
+        client.portal.call(setup_events)
+        assert client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204
+        for _ in range(2):
+            response = client.get("/api/batch/bottom-zone", params={"tickers": "NVDA,AAPL"})
+            assert response.status_code == 200
+            assert all(row["price_source"] == "toss" and row["price_now"] == 92.0
+                       for row in response.json()["items"].values())
+
+    assert calls == {("NVDA", "1w"): 1, ("AAPL", "1w"): 1, ("NVDA", "quote"): 2, ("AAPL", "quote"): 2}

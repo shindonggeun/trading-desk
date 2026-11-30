@@ -2548,9 +2548,15 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             ticker = clean_ticker(ticker)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        price, source, at = await _price_now(ticker)
         try:
-            return await asyncio.to_thread(bottoms.one, ticker, price, source, at)
+            # The weekly history and the price that cuts its ladder come from independent reads.
+            quote, bars = await asyncio.gather(_price_now(ticker), asyncio.to_thread(bottoms.bars, ticker),
+                                               return_exceptions=True)
+            if isinstance(quote, BaseException):
+                raise quote
+            if isinstance(bars, BaseException):
+                raise bars
+            return await asyncio.to_thread(bottoms.one, ticker, *quote, bars=bars)
         except Exception as exc:  # noqa: BLE001 - Yahoo down
             log.warning("bottom zone for %s failed: %s", ticker, exc)
             raise HTTPException(503, f"no bottom zone for {ticker}") from None

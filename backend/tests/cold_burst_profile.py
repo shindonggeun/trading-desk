@@ -10,7 +10,8 @@ default) is the dashboard's: the market board's batch bars (``1d`` 63 and ``5m``
 symbols, MarketBoard.tsx BARS) and its tiles' levels (batch levels, the swing horizon's ``1d`` 200 and ``1w``
 156), the favorites' sparks (batch ``5m`` 78) and the quote board (/api/estimates) for 24 US tickers in the US
 regular session - five requests. ``stress``: those 24 tickers' daily bars on both sides of the broker's 200
-(1d 120 and 240), their 5m 78 and the quote board. Three states, ``--samples`` each:
+(1d 120 and 240), their 5m 78 and the quote board. ``bottom-zone`` isolates the cold weekly and quote reads for 12
+favorites, with the same fake source delays. Three states, ``--samples`` each:
 
 - cold: every cache empty (a restart, or the first look of the day);
 - expired: the bundle once, then the caches' clock ``--late-sec`` on (150 s: past the bars' TTL and the
@@ -45,7 +46,7 @@ from unittest.mock import patch
 
 import httpx
 
-from desk import api, db, estimate, sessions, shared_cache, sr
+from desk import api, bottom_zone, db, estimate, sessions, shared_cache, sr
 from desk.auth import Auth
 from desk.broker.base import Bar
 from desk.broker.mock import MockBroker
@@ -74,6 +75,9 @@ BUNDLES = {   # name -> path -> (route, params)
         "favs_1d_240": ("/api/batch/candles", {"tickers": ",".join(FAVORITES), "interval": "1d", "count": 240}),
         "favs_5m_78": ("/api/batch/candles", {"tickers": ",".join(FAVORITES), "interval": "5m", "count": 78}),
         "estimates": ("/api/estimates", {"tickers": ",".join(FAVORITES)}),
+    },
+    "bottom-zone": {
+        "bottom_zone": ("/api/batch/bottom-zone", {"tickers": ",".join(FAVORITES[:12])}),
     },
 }
 STATES = ("cold", "expired", "warm")
@@ -196,6 +200,8 @@ def _check(paths: dict, name: str, response: httpx.Response) -> None:
         bad = [i["ticker"] for i in body["items"] if i.get("state") != "live" or i.get("close") is None]
     elif name == "board_levels":
         bad = [t for t, i in body["items"].items() if "error" in i]
+    elif name == "bottom_zone":
+        bad = [t for t, i in body["items"].items() if not i.get("supported")]
     else:
         count = paths[name][1]["count"]
         bad = [t for t, i in body["items"].items() if "error" in i or len(i.get("bars") or []) != count]
@@ -283,7 +289,8 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                   "board_parallel": api.BOARD_PARALLEL}
         temp = patches.enter_context(TemporaryDirectory(prefix="desk-cold-burst-"))
         settings = _settings(Path(temp) / "desk.db")
-        app = api.create_app(settings, prices=source, estimator=estimator)
+        bottoms = bottom_zone.Zones(candles=origin.yahoo_candles, clock=clock) if bundle == "bottom-zone" else None
+        app = api.create_app(settings, prices=source, estimator=estimator, bottoms=bottoms)
         password = secrets.token_urlsafe(24)
         stack = AsyncExitStack()
         try:
@@ -306,6 +313,8 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                 estimate._CLOSES.clear()
                 estimate._CLOSES_FAILED.clear()
                 sr._CACHE.clear()
+                if bottoms is not None:
+                    bottoms._rows.clear()
 
             reset()
             await _bundle(client, paths, http)              # the runtime's own first use, outside every state
@@ -372,10 +381,11 @@ def _table(report: dict) -> str:
         lines.append(f"{name:<14}" + "".join(f"{c:>24}" for c in cells))
     batch = [n for n, (route, _) in BUNDLES[report["bundle"]].items() if route.startswith("/api/batch/")]
     worst = {s: max(report["states"][s]["paths"][n]["p95_ms"] for n in batch) for s in STATES}
-    board = {s: report["states"][s]["paths"]["estimates"]["p95_ms"] for s in STATES}
+    board = {s: report["states"][s]["paths"].get("estimates", {}).get("p95_ms") for s in STATES}
     lines.append(f"{'batch p95 max':<14}" + "".join(f"{worst[s]:>24}" for s in STATES))
     for label, limit in TARGETS:
-        cells = [f"batch {'yes' if worst[s] <= limit else 'NO'} / board {'yes' if board[s] <= limit else 'NO'}"
+        cells = [f"batch {'yes' if worst[s] <= limit else 'NO'}"
+                 + (f" / board {'yes' if board[s] <= limit else 'NO'}" if board[s] is not None else "")
                  for s in STATES]
         lines.append(f"{label + f' <={limit / 1000:g}s':<14}" + "".join(f"{c:>24}" for c in cells))
     lines.append(f"{'bundle p95':<14}" + "".join(f"{report['states'][s]['bundle_p95_ms']:>24}" for s in STATES))

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { alertHref, alertKey, useTodayAlerts } from "../alertsFeed";
 import { api, type FlowAlert, type MarketAlert, type PushKinds } from "../api";
+import { flowAlertRoute } from "../krFlowLinks";
 
 /** #362 앱 안 토스트 — 장중에 수급 전향 목록(/api/alerts/flow)을 폴링해 새로 온 것만 화면 위에 띄운다.
  * 푸시가 꺼진 기기 · 지원하지 않는 브라우저에서도 앱을 열어 두면 볼 수 있게. */
@@ -157,7 +158,7 @@ export default function FlowAlertToast() {
             if (wanted.length) {
               const until = Date.now() + SHOW_MS;
               setShown((s) => [...wanted.map((a): Shown => ({ key: keyOf(a), text: a.text.split("\n")[0],
-                tone: a.kind === "buy_turn" ? "buy" : "sell", until })), ...s].slice(0, MAX_SHOWN));
+                tone: a.kind === "buy_turn" ? "buy" : "sell", href: flowAlertRoute(a.market), until })), ...s].slice(0, MAX_SHOWN));
             }
           }
         } catch {

@@ -82,7 +82,8 @@ def test_a_market_toggle_or_the_master_switch_keeps_that_push_off(db_url):
     to = [(c[0].rsplit("/", 1)[1], json.loads(c[1])["market"]) for c in sent.calls]
     assert to == [("abc", "futures"), ("nokospi", "futures"), ("abc", "kospi")]
     payload = json.loads(sent.calls[0][1])
-    assert payload["url"] == flow_alerts.ALERT_URL and payload["kind"] == "sell_turn" and payload["tag"] == "flow-futures"
+    assert payload["url"] == "/#/?flow=intraday&flowMarket=futures"
+    assert payload["kind"] == "sell_turn" and payload["tag"] == "flow-futures"
     assert store.of_user(1)[0]["kinds"] == {k: True for k in push.KINDS}
     # the same account sending the same endpoint again overwrites its kinds (a toggle in settings)
     store.subscribe(1, SUB["endpoint"], SUB["keys"], "폰", {"flow_futures": False})

@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { krwShort, price } from "../format";
-import { shortSaleFlowTicker } from "../krFlowLinks";
+import { flowAlertMarket, shortSaleFlowTicker, type FlowAlertTarget } from "../krFlowLinks";
 import { isMarketFlowMenuRoute } from "../nav";
 import type { FlowInterval, FlowMarket, FlowRecord, FlowSide, InstitutionKind, Investor } from "../types";
 import FuturesFlowView from "./FuturesFlowView";
@@ -277,6 +277,7 @@ function TrendChart({ records, on, interval }: { records: FlowRecord[]; on: Reco
 export default function MarketFlowPanel() {
   const [prefs, setPrefs] = useState(loadPrefs);
   const [linkedShort, setLinkedShort] = useState(() => shortSaleFlowTicker(window.location.hash));
+  const [linkedAlert, setLinkedAlert] = useState<FlowAlertTarget | null>(null);
   const [data, setData] = useState<MarketFlowWithExpected | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const liveRef = useRef(true); // 최신 기록이 아직 바뀔 수 있나(잠정)
@@ -289,11 +290,16 @@ export default function MarketFlowPanel() {
 
   // #362 알림 클릭(#/?flow=intraday): "오늘 장중" 탭을 열고 이 카드로 스크롤한다
   const card = useRef<HTMLElement>(null);
+  const clearLinkedAlert = useCallback((target: FlowAlertTarget) => {
+    setLinkedAlert((current) => current === target ? null : current);
+  }, []);
   useEffect(() => {
     const open = () => {
       const route = window.location.hash;
       const ticker = shortSaleFlowTicker(route);
+      const market = flowAlertMarket(route);
       setLinkedShort(ticker);
+      setLinkedAlert(market ? { market } : null);
       if (ticker) {
         window.requestAnimationFrame(() => card.current?.querySelector("#kr-short-sale")?.scrollIntoView({ block: "start" }));
         return;
@@ -301,7 +307,9 @@ export default function MarketFlowPanel() {
       if (!/[?&]flow=intraday(?:&|$)/.test(route)) return;
       update({ market: "INTRADAY" });
       if (!isMarketFlowMenuRoute(route)) window.history.replaceState(null, "", "#/"); // 기존 알림은 한 번만 연다
-      window.requestAnimationFrame(() => card.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      if (market !== "futures") {
+        window.requestAnimationFrame(() => card.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      }
     };
     open();
     window.addEventListener("hashchange", open);
@@ -380,7 +388,7 @@ export default function MarketFlowPanel() {
         <div className="seg" role="group" aria-label="시장">
           {TABS.map((m) => (
             <button key={m.key} type="button" className={m.key === prefs.market ? "on" : ""} aria-pressed={m.key === prefs.market}
-              onClick={() => update({ market: m.key })}>{m.label}</button>
+              onClick={() => { setLinkedAlert(null); update({ market: m.key }); }}>{m.label}</button>
           ))}
           <a className="flow-options-link" href="#/flow-board/us">미장 옵션</a>
         </div>
@@ -388,7 +396,11 @@ export default function MarketFlowPanel() {
       <FlowWarnBand />
       {prefs.market === "FUNDING" ? (
         <Suspense fallback={<p className="muted small">불러오는 중…</p>}><FundingRatePanel loadFunding={api.fundingRate} /></Suspense>
-      ) : prefs.market === "INTRADAY" ? <Suspense fallback={<p className="muted small">불러오는 중…</p>}><IntradayFlowView /></Suspense> : !spotMarket ? <FuturesFlowView /> : <>
+      ) : prefs.market === "INTRADAY" ? (
+        <Suspense fallback={<p className="muted small">불러오는 중…</p>}>
+          <IntradayFlowView alertTarget={linkedAlert} onAlertHandled={clearLinkedAlert} />
+        </Suspense>
+      ) : !spotMarket ? <FuturesFlowView /> : <>
       <div className="flow-sub">
         <div className="flow-index">
           {data?.index ? <><strong>{price(data.index.price)}</strong> <span className="muted small">{marketLabel}</span></> : <span className="muted small">{marketLabel}</span>}

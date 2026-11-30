@@ -24,7 +24,7 @@ KST = ZoneInfo("Asia/Seoul")
 
 MARKETS = {"futures": "선물", "kospi": "코스피 현물", "kosdaq": "코스닥 현물"}
 KINDS = {"buy_turn": "순매수 전향", "sell_turn": "순매도 전향"}
-ALERT_URL = "/#/market"           # the page a tapped notification opens (the FE service worker reads ``url``)
+ALERT_URL = "/#/?flow=intraday&flowMarket={market}"  # the market chart a tapped notification opens
 
 
 def text(turn: dict) -> str:
@@ -79,7 +79,8 @@ class FlowAlerts:
                 "pushed": True, "tone": tone}, "desk", at)
             (self.send_notice or notify.send)(self.pusher, "flow", f"flow_{turn['market']}", f"tone_{tone}", payload={   # #579 the one exit
                 "title": "외국인 수급 전향", "body": row["text"], "tag": f"flow-{turn['market']}",
-                "url": ALERT_URL, "market": turn["market"], "kind": turn["kind"], "tone": tone})
+                "url": ALERT_URL.format(market=turn["market"]),
+                "market": turn["market"], "kind": turn["kind"], "tone": tone})
         return out
 
     def after_snapshot(self, intraday, day: date | None = None) -> list[dict]:

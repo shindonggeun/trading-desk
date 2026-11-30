@@ -55,6 +55,52 @@ NQ=F 급락 · 장중 고점 대비 밀림을 텔레그램 · 웹 푸시로 보�
 - 야후 확인 알림은 `판정 야후 5분봉 · 지연 약 10분` 이다.
 - `GET /api/status` 의 job 마다 `note` 가 있다. `nq_fast` · `nq_watch` 는 마지막 판정의 `{at, source, price_at, delay_sec}` 를 담는다(`nq_fast` 는 알림 수 `alerts` 도).
 
+## 2분 인수 기준 오프라인 대조
+
+가격 움직임 뒤 120초 안에 **수신 단말이 알림을 처음 수신했는지** 확인한다. 원천 가격의 나이인
+`delay_sec`, 서버가 알림을 저장한 시각, 텔레그램의 발송 요청 응답만으로는 이 시간을 확인할 수 없다.
+CME NQ 움직임의 시각과 같은 사건을 가리키는 원천·서버·수신 증거를 각각 확보해야 한다.
+
+`backend`에서 정규화한 UTF-8 JSON을 지정한다. 표준 출력의 JSON은 입력 순서대로 각 시도를 반환한다.
+
+```bash
+python -m desk.nq_latency_audit tests/fixtures/nq_latency_audit.json
+python -m pytest -q tests/test_nq_latency_audit.py tests/test_nq_fast.py tests/test_nq_watch.py tests/test_live_bars.py
+```
+
+기존 테스트는 급락 판정, 1분봉 확정·실시간 가격의 신선도, 주말 개폐장, 5분 확인의 중복 억제를 검증한다.
+위 명령의 [합성 예시](../backend/tests/fixtures/nq_latency_audit.json)는 시각 대조와 가짜 수신을 추가로 확인한다.
+실측 입력은 승인 후 저장소 밖의 로컬 파일 경로로 실행한다.
+
+| 입력 필드 | 의미 |
+| --- | --- |
+| `schema_version`, `kind`, `evidence`, `events` | 버전 1, `synthetic` 또는 `approved`, 근거 보관본의 비식별 키, 시도 목록. `approved`는 입력자의 승인·근거 확인 선언이다. |
+| `event_id`, `source` | 같은 움직임을 잇는 비식별 ID, `qqq`·`binance`·`yahoo` 중 하나 |
+| `movement_at` | 승인된 CME NQ 원천에서 해당 움직임이 일어난 시각. QQQ 체결이나 바이낸스 마크 시각을 대입하면 안 된다. |
+| `source_at`, `observed_at` | 판정에 사용한 원천 가격 시각, 서비스가 그 값을 처음 관측한 시각. 확정봉 경로의 원천 시각은 봉 끝이다. |
+| `judged_at`, `received_at` | 서비스 판정 시각, 같은 알림을 수신 단말에서 처음 확인한 시각 |
+| `bar` | 실시간 가격은 `null`, 확정봉은 `start_at`·`confirmed_at`. 야후는 5분봉 증거가 필요하다. 1분 확정봉 검증에서 종료와 처음 확인은 별도다. |
+
+시각은 UTC 오프셋을 포함한 ISO 문자열이다. 모르는 시각은 `null`로 둔다. 같은 사건 ID의 움직임
+시각은 시간대 표기가 달라도 같은 순간이어야 한다. 시각 순서와 봉 확인을 통과하고 원천 신선도
+한계(1분 판정 90초, 야후 25분)에 들어온 관측 중 가장 이른 수신을 선택한다. 늦게 도착한 같은 사건의
+수신은 `duplicate_receipt`로 표시하며 다른 지연 사례로 세지 않는다. 중복 행의 `first_receipt_row`는
+입력 순서의 1부터 시작하는 최초 유효 수신 행 번호다.
+
+| 합성 경계 | 결과 |
+| --- | --- |
+| NQ 움직임에서 수신까지 119초 또는 정확히 120초 | `within_window` |
+| 120초를 1마이크로초 넘김, 또는 정상적으로 늦게 확인된 야후 봉 | `late` |
+| 일요일 재개 때 받은 금요일 봉 | `stale_source` |
+| 일요일 재개 첫 1분봉의 종료·확인 전 | `unconfirmed_bar`, `weekend_reopen_first_bar: true` |
+| NQ 움직임·원천·수신 등 필수 시각 누락 | `missing_evidence`와 누락 필드 |
+| 뒤바뀐 시각 순서, 확정봉 종료 불일치, 모델상 CME 장외 | 각각 `invalid_timeline`, `bar_source_time_mismatch`, `outside_cme_session` |
+
+유효한 시도에는 움직임→수신, 원천→관측, 관측→판정, 판정→수신의 초 단위 간격을 기록한다.
+CME 개폐장 검사는 기존 정규 주간 모델을 사용한다. 휴일·단축장 또는 시각 동기화의 실제 근거는
+승인 자료에서 별도로 확인해야 한다. 합성 실행은 운영 채널 발송이나 회선 연결을 하지 않는다.
+실제 운영의 2분 충족 여부는 승인된 NQ 원천·서버·수신 증거가 함께 확보될 때까지 미완이다.
+
 ## 백테스트 (2026-11-20, 공개 데이터)
 
 - 기간: 야후 NQ=F 1분봉이 있는 2026-10-25 ~ 11-19, 약 26일. 앞 이틀은 기준선 이력으로만 썼다.

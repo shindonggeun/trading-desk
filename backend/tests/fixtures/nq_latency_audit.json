@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "kind": "synthetic",
+  "evidence": "fixture-separate-clocks",
+  "events": [
+    {
+      "event_id": "boundary",
+      "source": "yahoo",
+      "movement_at": "2026-11-17T15:00:05Z",
+      "source_at": "2026-11-17T15:05:00Z",
+      "observed_at": "2026-11-17T15:15:00Z",
+      "judged_at": "2026-11-17T15:15:20Z",
+      "received_at": "2026-11-17T15:15:30Z",
+      "bar": {"start_at": "2026-11-17T15:00:00Z", "confirmed_at": "2026-11-17T15:15:00Z"}
+    },
+    {
+      "event_id": "boundary",
+      "source": "qqq",
+      "movement_at": "2026-11-18T00:00:05+09:00",
+      "source_at": "2026-11-17T15:00:20Z",
+      "observed_at": "2026-11-17T15:00:25Z",
+      "judged_at": "2026-11-17T15:00:40Z",
+      "received_at": "2026-11-17T15:02:05Z",
+      "bar": null
+    },
+    {
+      "event_id": "over",
+      "source": "qqq",
+      "movement_at": "2026-11-17T15:05:05Z",
+      "source_at": "2026-11-17T15:05:20Z",
+      "observed_at": "2026-11-17T15:05:25Z",
+      "judged_at": "2026-11-17T15:05:40Z",
+      "received_at": "2026-11-17T15:07:05.000001Z",
+      "bar": null
+    },
+    {
+      "event_id": "delayed-check",
+      "source": "yahoo",
+      "movement_at": "2026-11-17T16:00:05Z",
+      "source_at": "2026-11-17T16:05:00Z",
+      "observed_at": "2026-11-17T16:15:00Z",
+      "judged_at": "2026-11-17T16:15:20Z",
+      "received_at": "2026-11-17T16:15:30Z",
+      "bar": {"start_at": "2026-11-17T16:00:00Z", "confirmed_at": "2026-11-17T16:15:00Z"}
+    },
+    {
+      "event_id": "stale-friday",
+      "source": "yahoo",
+      "movement_at": "2026-11-20T21:55:01Z",
+      "source_at": "2026-11-20T22:00:00Z",
+      "observed_at": "2026-11-22T23:00:02Z",
+      "judged_at": "2026-11-22T23:00:20Z",
+      "received_at": null,
+      "bar": {"start_at": "2026-11-20T21:55:00Z", "confirmed_at": "2026-11-22T23:00:02Z"}
+    },
+    {
+      "event_id": "reopen",
+      "source": "binance",
+      "movement_at": "2026-11-22T23:00:05Z",
+      "source_at": "2026-11-22T23:01:00Z",
+      "observed_at": "2026-11-22T23:00:40Z",
+      "judged_at": "2026-11-22T23:00:45Z",
+      "received_at": null,
+      "bar": {"start_at": "2026-11-22T23:00:00Z", "confirmed_at": null}
+    },
+    {
+      "event_id": "reopen",
+      "source": "binance",
+      "movement_at": "2026-11-22T23:00:05Z",
+      "source_at": "2026-11-22T23:01:00Z",
+      "observed_at": "2026-11-22T23:01:08Z",
+      "judged_at": "2026-11-22T23:01:20Z",
+      "received_at": "2026-11-22T23:02:04Z",
+      "bar": {"start_at": "2026-11-22T23:00:00Z", "confirmed_at": "2026-11-22T23:01:06Z"}
+    },
+    {
+      "event_id": "proxy-only",
+      "source": "qqq",
+      "movement_at": null,
+      "source_at": "2026-11-17T15:20:20Z",
+      "observed_at": "2026-11-17T15:20:25Z",
+      "judged_at": "2026-11-17T15:20:40Z",
+      "received_at": "2026-11-17T15:21:05Z",
+      "bar": null
+    },
+    {
+      "event_id": "no-receipt",
+      "source": "qqq",
+      "movement_at": "2026-11-17T15:30:05Z",
+      "source_at": "2026-11-17T15:30:20Z",
+      "observed_at": "2026-11-17T15:30:25Z",
+      "judged_at": "2026-11-17T15:30:40Z",
+      "received_at": null,
+      "bar": null
+    }
+  ]
+}

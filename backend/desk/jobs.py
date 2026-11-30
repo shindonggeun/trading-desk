@@ -58,16 +58,18 @@ class Job:
     looped: bool = False          # run through run_forever (else a spawned task with its own loop)
     ended: str | None = None
     note: dict | None = None      # #674 what the last pass judged on (a job's own words, e.g. its source)
-    _failed: bool = field(default=False, repr=False)
+    _failed_in_pass: bool = field(default=False, init=False, repr=False)
+    _last_outcome_failed: bool = field(default=False, init=False, repr=False)
 
     def ok(self, at: datetime) -> None:
         self.last_ok = at
+        self._last_outcome_failed = False
 
     def fail(self, at: datetime, exc: BaseException | str) -> None:
         self.errors += 1
         self.last_error = _error_text(exc)
         self.last_error_at = at
-        self._failed = True
+        self._failed_in_pass = self._last_outcome_failed = True
 
 
 class Jobs:
@@ -100,14 +102,14 @@ class Jobs:
         job.enabled = True
         job.runs += 1
         job.last_run = self.clock()
-        job._failed = False
+        job._failed_in_pass = False
         try:
             yield
         except Exception as exc:
             log.exception(failed)
             job.fail(self.clock(), exc)
         else:
-            if not job._failed:
+            if not job._failed_in_pass:
                 job.ok(self.clock())
 
     # --- running
@@ -122,7 +124,7 @@ class Jobs:
             job.runs += 1
             job.last_run = at
             job.running = True
-            job._failed = False
+            job._failed_in_pass = False
             try:
                 delay = await step()
             except asyncio.CancelledError:
@@ -132,7 +134,7 @@ class Jobs:
                 job.fail(self.clock(), exc)
                 delay = retry() if callable(retry) else retry
             else:
-                if not job._failed:
+                if not job._failed_in_pass:
                     job.ok(self.clock())
             finally:
                 job.running = False
@@ -187,7 +189,7 @@ class Jobs:
             return "stopped"
         if not job.looped and job.parent is None:
             return "running"
-        if job.last_error_at and (job.last_ok is None or job.last_error_at >= job.last_ok):
+        if job._last_outcome_failed:
             return "error"
         if job.last_ok is None:
             return "starting"

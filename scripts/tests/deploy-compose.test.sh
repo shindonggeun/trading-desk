@@ -58,6 +58,7 @@ if [ "$1" = compose ]; then
         grep -qx "  ${svcs[0]}:" "$override" || exit 1
         image=$(awk '/image:/ {print $2}' "$override")
       fi
+      if [ -e "$S/rollback-retagged" ]; then image=$FAKE_WRONG_ROLLBACK_IMAGE; fi
       id=$(resolve "$image"); [ -n "$id" ] || exit 1; rc=0
       for svc in "${svcs[@]}"; do
         h=healthy; [ "$(label "$id")" != "${FAKE_BAD_REV:-}" ] || { h=unhealthy; rc=1; }
@@ -92,7 +93,13 @@ case "$1" in
       ls "$1/desk/migrations/versions" > "$S/img/$id.migs"
     fi
     echo "$id" > "$S/tags/$(key "$t")" ;;
-  tag) id=$(resolve "$2"); [ -n "$id" ] || exit 1; echo "$id" > "$S/tags/$(key "$3")" ;;
+  tag)
+    id=$(resolve "$2"); [ -n "$id" ] || exit 1
+    if [ "$3" = "$FAKE_IMAGE" ] && [ "$id" = "$(resolve "${FAKE_IMAGE%:*}:rollback")" ]; then
+      [ "${FAKE_ROLLBACK_TAG_FAIL:-0}" = 0 ] || exit 1
+      if [ -n "${FAKE_WRONG_ROLLBACK_IMAGE:-}" ]; then touch "$S/rollback-retagged"; fi
+    fi
+    echo "$id" > "$S/tags/$(key "$3")" ;;
   run) img=${*: -3:1}; cat "$S/img/$(resolve "$img").migs" ;;
   exec)
     svc=${2#cid-}; read -r id h < "$S/ctr/$svc"
@@ -101,6 +108,10 @@ case "$1" in
       *unfinished*) printf '%b\n' "${FAKE_UNFINISHED:-0}" ;;
       *api/health*|*wget*http://127.0.0.1/*)
         result=0; [ "$(label "$id")" != "${FAKE_PROBE_BAD_REV:-}" ] || result=1
+        if [ "${FAKE_PROBE_FAIL_ONCE:-0}" = 1 ] && [ ! -e "$S/probe-failed" ]; then
+          touch "$S/probe-failed"
+          result=1
+        fi
         printf "probe %s %s %s\n" "$svc" "$(digest "$id")" "$result" >> "$S/transitions"
         exit "$result" ;;
       *) exit 0 ;;
@@ -333,6 +344,25 @@ check "웹 교체, HTTP 실패, 같은 서비스 복구와 재확인 순서" \
 check "웹 HTTP 실패와 직전 커밋 복구를 차례로 기록한다" \
   $'확인 실패: web-prod 상태 확인(health) 응답이 없다\n== 직전 이미지로 되돌렸다(web1). 실패한 이미지는 trading-desk-web:web2 로 남아 있다' \
   "$(grep -E '확인 실패: web-prod|직전 이미지로 되돌렸다' "$TMP/out")"
+
+# A same-revision rebuild gets a new image ID. The failed probe only occurs on
+# the new deployment's first check, so a later healthy probe cannot prove rollback.
+WEB_STATE="$TMP/web-retag-failure"
+rc=$(deploy_web web1)
+[ "$rc" = 0 ] || { cat "$TMP/out" >&2; exit 1; }
+: > "$WEB_STATE/calls"
+rc=$(FAKE_PROBE_FAIL_ONCE=1 FAKE_ROLLBACK_TAG_FAIL=1 deploy_web web1)
+check "복구 태그 설정 실패는 종료 1이며 웹을 다시 띄우지 않는다" "1 1" \
+  "$rc $(grep -c '^docker compose .* up ' "$WEB_STATE/calls")"
+
+WEB_STATE="$TMP/web-wrong-rollback-image"
+rc=$(deploy_web web1)
+[ "$rc" = 0 ] || { cat "$TMP/out" >&2; exit 1; }
+previous_web_image=$(cat "$WEB_STATE/tags/trading-desk-web_prod")
+rc=$(FAKE_PROBE_FAIL_ONCE=1 FAKE_WRONG_ROLLBACK_IMAGE=trading-desk-web:web1 deploy_web web1)
+read -r web_running _ < "$WEB_STATE/ctr/web-prod"
+check "복구 후 같은 커밋의 다른 이미지가 정상이어도 종료 1을 반환한다" "1 different" \
+  "$rc $([ "$web_running" = "$previous_web_image" ] && echo restored || echo different)"
 
 # ---- 실제 compose 파일(#688): 진짜 docker compose 가 있을 때(CI)만. 스위치에 따라 서비스 · api 역할이 맞게 풀리는지
 if [ -n "$REAL_DOCKER" ] && "$REAL_DOCKER" compose version > /dev/null 2>&1; then

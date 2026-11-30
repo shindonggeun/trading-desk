@@ -242,8 +242,8 @@ probe() {  # 컨테이너 안에서 본다 — 백엔드는 호스트 포트를 
   fi
 }
 
-verify() {  # $1 = 기대 커밋(비면 보지 않음), $2 = 1 이면 드릴(일부러 실패)
-  local want=$1 drill=${2:-0} s c got state
+verify() {  # $1 = 기대 커밋, $2 = 드릴, $3 = 기대 이미지 ID (자동 복구에서 확인)
+  local want=$1 drill=${2:-0} image=${3:-} s c got state
   declare -A before=() checked=()
   for s in "${SERVICES[@]}"; do
     c=$(cid "$s")
@@ -264,6 +264,10 @@ verify() {  # $1 = 기대 커밋(비면 보지 않음), $2 = 1 이면 드릴(일
       "running healthy ${before[$s]}"|"running none ${before[$s]}") ;;
       *) echo "확인 실패: $s 상태 $state (재시작 전 ${before[$s]})"; return 1 ;;
     esac
+    if [ -n "$image" ] && [ "$(docker inspect -f '{{.Image}}' "$c")" != "$image" ]; then
+      echo "확인 실패: $s 직전 이미지 ID와 일치하지 않는다"
+      return 1
+    fi
   done
   probe || { echo "확인 실패: ${SERVICE:-$PRIMARY} 상태 확인(health) 응답이 없다"; return 1; }
   if [ "$drill" = 1 ]; then echo "ROLLBACK_DRILL: 확인을 일부러 실패시킨다"; return 1; fi
@@ -285,9 +289,9 @@ rollback() {
     echo "새 마이그레이션이 들어간 배포라 자동으로 되돌리지 않는다 — docs/deploy.md 2절 '되돌림'"
     return 1
   fi
-  echo "== 되돌림: $REPO:rollback(${PREV_REV:-커밋 라벨 없음}) → $IMAGE"
-  docker tag "$REPO:rollback" "$IMAGE"
-  up_all && verify "$PREV_REV" 0
+  echo "== 되돌림: $PREV_IMAGE (${PREV_REV:-커밋 라벨 없음}) → $IMAGE"
+  docker tag "$PREV_IMAGE" "$IMAGE" || { echo "직전 이미지를 $IMAGE 에 지정하지 못했다" >&2; return 1; }
+  up_all && verify "$PREV_REV" 0 "$PREV_IMAGE"
 }
 
 image_id() {

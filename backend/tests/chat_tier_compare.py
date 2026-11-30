@@ -28,7 +28,12 @@ ANSWERS = {
     "entry": "50 부근 지지 확인 후 진입을 검토합니다. 48 이탈 시 가정을 무효화합니다.",
 }
 MODELS = {"quick": "fixture-quick", "deep": "fixture-deep"}
-BASE_CONFIG = {f"{tier}_think_llm": model for tier, model in MODELS.items()}
+BASE_CONFIG = {
+    "quick_think_llm": MODELS["quick"],
+    "deep_think_llm": MODELS["deep"],
+    "quick_think_reasoning_effort": "low",
+    "deep_think_reasoning_effort": "medium",
+}
 USER = "chat-tier-fixture"
 PASSWORD = "local-chat-tier-fixture-only"
 
@@ -58,20 +63,17 @@ def _client(path: Path, tier: str, failure: Exception | None = None):
     # Settings loads .env at import time. Keep product imports and lazy imports scoped
     # to the offline fixture, without reading or changing any environment files.
     with patch("dotenv.load_dotenv", return_value=False):
-        from tradingagents import llm_clients
+        from tradingagents import default_config, llm_clients
 
-        from desk import api, chat
+        from desk import api, report_images
         from desk.auth import Auth
         from desk.db import make_engine
+        from desk.runner import make_fake_runner
         from desk.settings import Settings
-
-        class FixtureChatter(chat.LangChainChatter):
-            def config(self, model: str | None = None) -> dict:
-                return chat.chat_config(BASE_CONFIG, self.tier, model, self.effort)
 
         settings = Settings(
             database_url=f"sqlite:///{path.as_posix()}",
-            role="api", fake_runs=True, fake_delay=0, broker="mock",
+            role="api", fake_runs=False, fake_delay=0, broker="mock",
             toss_client_id="", toss_client_secret="", toss_account_seq="",
             kis_app_key="", kis_app_secret="", kis_ws_url="", kis_rest_url="",
             krx_api_key="", semibot_db_path="", kosdaq_symbols=[],
@@ -83,13 +85,20 @@ def _client(path: Path, tier: str, failure: Exception | None = None):
             otp_key="", public_url="", cors_origins=[], log_level="WARNING",
             vapid_public_key="", vapid_private_key="", vapid_subject="",
             telegram_bot_token="", telegram_chat_id="",
-            chat_model_tier=tier, chat_reasoning_effort="", chat_models=list(MODELS.values()), chat_model="",
+            chat_model_tier=tier, chat_reasoning_effort="high" if tier == "quick" else "",
+            chat_models=list(MODELS.values()), chat_model="",
             rate_limit_cooldown_min=1, max_concurrent_runs=1, reuse_reports_min=0,
         )
 
+        run_config = BASE_CONFIG.copy()
+        expected_chat_config = BASE_CONFIG.copy()
+        if tier == "quick":
+            expected_chat_config["quick_think_reasoning_effort"] = "high"
+
         def fake_client(config, selected_tier, **_kwargs):
-            assert selected_tier == settings.chat_model_tier
-            assert config[f"{selected_tier}_think_llm"] == MODELS[selected_tier]
+            assert selected_tier == tier
+            assert config == expected_chat_config
+            assert run_config == BASE_CONFIG
             return SimpleNamespace(get_llm=lambda: _FakeLlm(selected_tier, failure))
 
         warning = api.log.warning
@@ -101,10 +110,11 @@ def _client(path: Path, tier: str, failure: Exception | None = None):
                 warning(message, *args, **kwargs)
 
         with (
+            patch.object(default_config, "build_default_config", return_value=run_config),
             patch.object(llm_clients, "create_tier_client", fake_client),
             patch.object(api.log, "warning", fixture_warning),
         ):
-            app = api.create_app(settings, chatter=FixtureChatter(tier=settings.chat_model_tier))
+            app = api.create_app(settings, runner=make_fake_runner(0), pictures=report_images.ReportImages(None))
             engine = make_engine(settings.database_url)
             try:
                 Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(USER, PASSWORD)

@@ -7,7 +7,7 @@ from unittest.mock import patch
 from tests.chat_tier_compare import ANSWERS, MODELS, QUESTIONS, _client, _read_reply, _sample
 
 
-def test_standalone_compares_both_tiers_without_loading_dotenv():
+def test_standalone_compares_both_tiers_without_dotenv_or_http_transport():
     # A fresh interpreter catches import-time reads that can be masked by modules
     # already imported by pytest fixtures.
     probe = """
@@ -20,8 +20,13 @@ poisoned_env = dict.fromkeys(
 with (
     patch.dict("os.environ", poisoned_env),
     patch("dotenv.load_dotenv", side_effect=AssertionError("unexpected .env load")),
+    patch("httpx.HTTPTransport.handle_request", side_effect=AssertionError("unexpected outbound HTTP")) as sync,
+    patch("httpx.AsyncHTTPTransport.handle_async_request",
+          side_effect=AssertionError("unexpected outbound HTTP")) as async_http,
 ):
     run_module("tests.chat_tier_compare", run_name="__main__")
+    sync.assert_not_called()
+    async_http.assert_not_called()
 """
     process = subprocess.run([sys.executable, "-B", "-c", probe], cwd=Path(__file__).resolve().parents[1],
                              capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)

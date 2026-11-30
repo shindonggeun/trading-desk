@@ -139,11 +139,12 @@ def test_a_session_krx_already_has_is_scored_on_it_at_once(desk):
 def test_the_features_never_read_krx_bars():
     y = _yahoo(DAY_BEFORE)
     series = dict(SERIES)
-    check = dck.apply(series, {DAY_BEFORE: _row(DAY_BEFORE, y.open * 1.01, y.high * 1.01, y.low, y.close * 0.98)})
+    close = y.close * 0.98
+    check = dck.apply(series, {DAY_BEFORE: _row(DAY_BEFORE, y.open * 1.01, y.high * 1.01, min(y.low, close), close)})
     assert check["days"] == {DAY_BEFORE} and series["^KS11"] is SERIES["^KS11"]
     for market, round_ in (("kr", 1), ("kr", 2), ("us", 1)):
         assert dc.features(market, round_, DAY, series)[0] == dc.features(market, round_, DAY, SERIES)[0]
-    assert dc.label("kr", DAY_BEFORE, series, "cc", _kst(DAY, 7))["close"] == pytest.approx(y.close * 0.98, abs=0.006)
+    assert dc.label("kr", DAY_BEFORE, series, "cc", _kst(DAY, 7))["close"] == pytest.approx(close, abs=0.006)
     no_yahoo = {**SERIES, "^KS11": []}
     dck.apply(no_yahoo, {DAY_BEFORE: _row(DAY_BEFORE, 1, 2, 1, 2)})
     with pytest.raises(dc.NoData):                    # Yahoo down: no call, as before - not a call a day late
@@ -158,6 +159,22 @@ def test_a_day_without_krx_prices_or_with_a_zero_yahoo_open_does_not_break_anyth
     zero = [b if dc.session_day("^KS11", b) != DAY else type(b)(**{**vars(b), "open": 0.0}) for b in SERIES["^KS11"]]
     _m, check = dck.merge(zero, {DAY: _row(DAY, y.open, y.high, y.low, y.close)})
     assert check["diffs"][0]["pct"]["open"] is None
+
+
+def test_training_excludes_closed_and_invalid_krx_rows():
+    holiday = date(2024, 6, 6)  # Memorial Day: the synthetic Yahoo series uses weekdays, so omit it here.
+    series = {**SERIES, dck.SYMBOL: [
+        bar for bar in SERIES[dck.SYMBOL] if dc.session_day(dck.SYMBOL, bar) != holiday
+    ]}
+    official = _row(DAY_BEFORE, 2700, 2720, 2690, 2710)
+    incomplete = {**_row(DAY, 2700, 2720, 2690, 2710), "CLSPRC_IDX": "NaN"}
+    check = dck.apply(series, {DAY_BEFORE: official, DAY: incomplete, holiday: _row(holiday, 1, 2, 1, 2)})
+    actual = {row["day"]: row for row in dct.rows("kr", 1, series, now=_kst(DAY, 16))}
+
+    assert holiday not in actual
+    assert actual[DAY]["answer"]["close"] == _yahoo(DAY).close
+    assert actual[DAY_BEFORE]["answer"]["close"] == 2710
+    assert check["days"] == {DAY_BEFORE}
 
 
 def test_a_hit_that_flips_keeps_yahoos_answer_whatever_the_gap(desk):

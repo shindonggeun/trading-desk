@@ -64,16 +64,6 @@ def _prices_ok(bar: Bar) -> bool:
             and bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high)
 
 
-def _krx_prices_ok(day: date, row: object) -> bool:
-    if not isinstance(row, dict) or any(isinstance(row.get(key), bool) for key in krx.FIELDS.values()):
-        return False
-    try:
-        bar = krx.bar_of(day, row)
-        return bar is not None and _prices_ok(bar)
-    except (OverflowError, ValueError):
-        return False
-
-
 def _krx_rows(body: dict, findings: list[dict]) -> dict[date, dict]:
     raw = body.get("rows")
     if body.get("api") != krx.API or body.get("code") != krx.NAME or not isinstance(raw, dict):
@@ -94,7 +84,7 @@ def _krx_rows(body: dict, findings: list[dict]) -> dict[date, dict]:
             row.get("BAS_DD", key) not in (key, day.strftime("%Y%m%d")) or row.get("IDX_NM", krx.NAME) != krx.NAME
         ):
             errors["row_basis_mismatch"].append(key)
-        elif not _krx_prices_ok(day, row):
+        elif krx.bar_of(day, row) is None:
             errors["invalid_ohlc"].append(key)
         else:
             rows[day] = row

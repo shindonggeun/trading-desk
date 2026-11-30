@@ -47,3 +47,39 @@ Windows에서 표본 30개, 합성 원천 지연 20ms, 합성 Redis 지연 1ms�
 차트의 공유 오실레이터는 표본당 원천 호출 하나를 줄였다. 시장판은 지지·저항을 공유했지만 로컬 갭 계산이 일봉·주봉을 읽어 원천 호출 수는 같았다. 모든 `api_warm` 사례의 원천 호출과 Redis 왕복은 0이었다. 실행 환경과 스케줄링에 따라 지연 수치는 달라진다.
 
 운영의 p95 100ms 목표와 브로커 호출 수는 실제 트래픽과 실제 Redis가 포함된 별도 운영 측정으로 검증한다.
+
+## 승인 집계의 API 직접 호출 대조 (#689)
+
+#760은 프로세스별 외부 호출 계수를, #911과 #932는 공유값과 원천·확인 시각 경계를, #1026은
+제공자별 호출 종류와 환율·국장 1분봉 수요 수집을 검증했다. 위 합성 벤치는 공유 경로를 재현한다.
+실제 API 직접 호출을 확인할 때는 승인된 집계로 아래 파일을 구성한다.
+
+| 필드 | 내용 |
+| --- | --- |
+| `window` | 같은 KRX 장중 창의 `from`, `to`. 두 경계에 시간대가 있어야 한다. |
+| `before`, `after` | 동일 API 프로세스임을 확인할 수 있는 익명 `instance`와 각 경계의 `status`. `status`에는 `now`, `role`, `outbound`, `outbound_by_kind`, `shared_cache`를 보존한다. |
+| `screen` | 같은 `from`·`to`·`role`·`instance`, 해당 화면 요청 수 `requests`. 관측이 완전할 때만 `complete: true`, 다른 화면·작업의 호출이 섞이지 않았음이 확인될 때만 `isolated: true`. |
+| `log` | 같은 `from`·`to`·`role`·`instance`와 `counts.toss`·`counts.kis`. 성공·실패·재시도 데이터 요청을 포함하고 토큰 발급은 제외하는 기존 계수와 같은 정의를 쓴다. 빠진 로그 없이 집계된 경우에만 `complete: true`이며 0건도 명시한다. |
+| `allowed_fallback` | 별도 승인된 호출이 있을 때만 추가한다. 같은 `from`·`to`·`role`·`instance`, `approval_reference`, 제공자·종류별 `by_kind` 집계가 필요하다. |
+
+같은 프로세스의 경계 응답을 사용하고, 첫 요청을 보내기 전과 마지막 요청·재시도가 정리된 뒤에
+경계를 잡는다. 계측 시각을 반올림하거나 서로 다른 구간을 이어 붙이지 않는다. 재시작·재설정 전후의
+카운터, collector 상태, 오류나 일부 호출만 포함한 로그로 API의 0건을 판단할 수 없다.
+
+`backend`에서 읽기 전용 합성 예제를 실행한다.
+
+```sh
+python -m tests.outbound_evidence --input tests/fixtures/outbound_evidence.json
+python -m pytest -q tests/test_outbound_evidence.py tests/test_outbound.py tests/test_screen_cache_benchmark.py
+```
+
+도구는 같은 장중 창의 API 누적 계수를 차분하고, 종류 합계와 로그 집계가 일치하는지 검사한다.
+화면 요청 수와 API Redis 적중·미적중 차분을 함께 표시한다. 캐시 통계는 프로세스 단위 집계라
+개별 요청의 호출 원인으로 해석하지 않는다. `observed_zero`는 해당 창의 확인된 호출 0건을 뜻한다.
+`approved_fallback_only`는 호출 총수가 남아 있고, 별도 승인 기록과 일치하는 호출만 있었다는 뜻이다.
+보유·콜드·수집 실패 같은 종류만으로 예외 승인을 추정하지 않으며 승인분을 전체 수치에서 숨기지
+않는다. `incomplete`는 집계 조건이 부족하고, `unexplained_calls`는 승인 기록으로 설명되지 않은
+호출이 남은 경우다. 두 상태의 종료 코드는 1이고 입력 구조가 잘못되면 2다.
+
+합성 결과와 단일 장중 창은 운영 전체의 추세나 이슈 종료 근거가 아니다. 입력에는 승인된 수치와
+익명 식별자만 남기고 운영 원시 로그, 요청 URL의 쿼리, 계좌·인증 정보를 포함하지 않는다.

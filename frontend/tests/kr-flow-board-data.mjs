@@ -83,3 +83,30 @@ export const flowFixtures = {
     sources: { turnover: { status: "source_unavailable" }, foreign_flow: { status: "source_unavailable" }, ownership: { status: "available" } },
   },
 };
+
+// API boundary from the #916 cutoff drill: confirmed KRX trades can be present
+// for favorites even when the market-wide turnover ranking is not connected.
+export const kospiWithoutRanking = {
+  ...flowFixtures.kospi,
+  ranking: { ...flowFixtures.kosdaq.ranking },
+  favorites: {
+    status: "partial",
+    items: flowFixtures.kospi.favorites.items.map((item) => {
+      const zeroTrade = item.ticker === samsung;
+      const previousOwnership = { ...ownership(rankDate, zeroTrade ? 50 : 30), source: "kis" };
+      const finalTrade = zeroTrade
+        ? observation(last, 8_000_000_000, 0, 0)
+        : observation(last, 60_000_000_000, 12_000_000_000, 9_000_000_000);
+      finalTrade.turnover.source = "kis";
+      finalTrade.foreign_flow.source = "kis";
+      return {
+        ...item, latest_ownership: previousOwnership,
+        history: [
+          ...item.history.slice(0, -2),
+          { ...item.history.at(-2), ownership: previousOwnership },
+          finalTrade,
+        ],
+      };
+    }),
+  },
+};

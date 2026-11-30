@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { flowFixtures } from "./kr-flow-board-data.mjs";
+import { flowFixtures, kospiWithoutRanking } from "./kr-flow-board-data.mjs";
 
 const [base, playwrightPath, mode] = process.argv.slice(2);
 assert.ok(base && playwrightPath, "supply a Vite origin and Playwright index.mjs");
@@ -15,6 +15,7 @@ try {
     const mobile = width === 390;
     const page = await browser.newPage({ viewport: { width, height: 900 }, hasTouch: mobile, isMobile: mobile });
     const candleRequests = [];
+    let kospiFixture = flowFixtures.kospi;
     if (menu) {
       await page.route("**/api/**", async (route) => {
         const url = new URL(route.request().url());
@@ -22,7 +23,8 @@ try {
         if (url.pathname === "/api/runs") return route.fulfill({ json: { items: [] } });
         if (url.pathname === "/api/market/flow-board/kr") {
           assert.equal(url.searchParams.get("days"), "22");
-          return route.fulfill({ json: flowFixtures[url.searchParams.get("market")] });
+          const market = url.searchParams.get("market");
+          return route.fulfill({ json: market === "kospi" ? kospiFixture : flowFixtures[market] });
         }
         if (url.pathname === "/api/candles") {
           const ticker = url.searchParams.get("ticker"), interval = url.searchParams.get("interval");
@@ -73,10 +75,10 @@ try {
     const details = board.locator(".kr-flow-selection");
     const rankDate = flowFixtures.kospi.ranking.as_of;
     const holdingDate = flowFixtures.kospi.ranking.items[0].latest_ownership.as_of;
-    const detailText = await details.innerText();
-    assert.match(detailText, /47\.5/);
-    assert.ok(detailText.includes(holdingDate));
-    assert.ok((await board.innerText()).includes(rankDate));
+    assert.match(await details.innerText(), /거래대금\s+100,000,000,000원\s+외국인 순매수\s+-600,000,000원/);
+    assert.equal(await details.locator(".kr-flow-ownership-inline b").innerText(), "47.5%");
+    assert.deepEqual(await details.locator(".kr-flow-basis").evaluateAll((lines) =>
+      lines.map((line) => line.querySelector("time")?.dateTime)), [rankDate, holdingDate]);
     const favorite = board.locator(".kr-flow-favorite").filter({ hasText: "삼성전자" });
     assert.match(await favorite.innerText(), /0(?:\.0+)?%/);
     await favorite.getByText("삼성전자 거래일별 수치", { exact: true }).click();
@@ -117,6 +119,34 @@ try {
       await page.goto(`${base}/#/market`);
       await page.waitForURL((url) => url.hash === "#/");
       await page.locator("#market-flow").getByRole("button", { name: "오늘 장중", pressed: true }).waitFor();
+
+      kospiFixture = kospiWithoutRanking;
+      await page.goto(`${base}/#/flow-board/kr`);
+      const ranking = board.locator("section").filter({ has: page.getByRole("heading", { name: "거래대금 Top 50", exact: true }) });
+      await ranking.getByText("원천 미연결", { exact: true }).waitFor();
+      await ranking.getByText("거래대금 순위를 표시할 수 없습니다.", { exact: true }).waitFor();
+      assert.equal(await plot.count(), 0);
+      const confirmed = kospiFixture.latest_session;
+      const holding = kospiFixture.sessions.at(-2);
+      const overview = board.locator(".kr-flow-overview");
+      assert.equal(await overview.locator("time").getAttribute("datetime"), confirmed);
+      for (const [name, participation, imbalance, share] of [
+        ["삼성전자", "0%", "분모 0으로 계산 불가", "50%"], ["SK하이닉스", "17.5%", "+14.29%", "30%"],
+      ]) {
+        const stock = board.locator(".kr-flow-favorite").filter({ has: page.getByRole("heading", { name: new RegExp(`^${name} `) }) });
+        const metrics = stock.locator(".kr-flow-favorite-metric");
+        const participationCard = metrics.filter({ has: page.getByRole("heading", { name: "외국인 참여율", exact: true }) });
+        const ownershipCard = metrics.filter({ has: page.getByRole("heading", { name: "외국인 지분율", exact: true }) });
+        assert.equal(await participationCard.locator(".kr-flow-value").innerText(), participation);
+        assert.equal(await participationCard.locator(".kr-flow-basis time").getAttribute("datetime"), confirmed);
+        assert.equal(await ownershipCard.locator(".kr-flow-value").innerText(), share);
+        assert.equal(await ownershipCard.locator(".kr-flow-basis time").first().getAttribute("datetime"), holding);
+        await stock.getByText(`${name} 거래일별 수치`, { exact: true }).click();
+        const day = (date) => stock.getByRole("row").filter({ has: page.getByRole("rowheader", { name: date, exact: true }) });
+        assert.deepEqual(await day(confirmed).getByRole("cell").allTextContents(), [participation, imbalance, "자료 없음"]);
+        assert.equal(await day(holding).getByRole("cell").last().innerText(), share);
+      }
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     } else {
       await page.goto(`${base}/tests/kr-flow-board.html?holdKospi`);
       await board.getByRole("button", { name: "코스닥", exact: true }).click();

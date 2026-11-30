@@ -45,8 +45,12 @@ if [ "$1" = compose ]; then
     config)
       case "${1:-}" in
         -q) exit 0 ;;
-        --images) echo "$FAKE_IMAGE"; echo "$FAKE_IMAGE" ;;
-        --services) printf '%s\n' $FAKE_SERVICES; [ "$prof" != split ] || printf '%s\n' ${FAKE_SPLIT_SERVICES-collector-prod analyst-prod} ;;
+        --images)
+          echo "$FAKE_IMAGE"; echo "$FAKE_IMAGE"
+          [ "${FAKE_CONFIG_FAIL:-}" != images ] || exit 85 ;;
+        --services)
+          printf '%s\n' $FAKE_SERVICES; [ "$prof" != split ] || printf '%s\n' ${FAKE_SPLIT_SERVICES-collector-prod analyst-prod}
+          [ "${FAKE_CONFIG_FAIL:-}" != services ] || exit 86 ;;
       esac ;;
     ps) svc=${*: -1}; [ -f "$S/ctr/$svc" ] && echo "cid-$svc"; exit 0 ;;
     up)
@@ -119,7 +123,13 @@ case "$1" in
   logs)
     echo "boot ok, db=${FAKE_LOG_SECRET:-none}"
     if [ "${FAKE_TOKEN_ISSUE:-}" = 1 ]; then echo 'toss token issued (collector)'; fi ;;
-  ps) case "$*" in *-aq*) svc=${*: -1}; svc=${svc##*=}; [ ! -f "$S/ctr/$svc" ] || echo "cid-$svc" ;; esac ;;
+  ps)
+    case "$*" in *-aq*)
+      svc=${*: -1}
+      [ "$svc" != "${FAKE_PS_FAIL_FILTER:-}" ] || exit 42
+      svc=${svc##*=}
+      [ ! -f "$S/ctr/$svc" ] || echo "cid-$svc"
+    esac ;;
   rm) shift; for c in "$@"; do case "$c" in cid-*) rm -f "$S/ctr/${c#cid-}" ;; esac; done ;;
   images) for f in "$S"/tags/*; do b=$(basename "$f"); echo "${b%_*}:${b##*_}"; done ;;
   rmi) shift; for t in "$@"; do rm -f "$S/tags/$(key "$t")"; done ;;
@@ -184,6 +194,30 @@ check "나머지는 api 를 다시 만들지 않게 --no-deps 로" 1 "$(grep 'co
 
 rc=$(ENV_FILE="$SPLITF" ROLLBACK_DRILL=1 deploy rev8)
 check "서비스 3개 모두 되돌린다" "2 rev7 rev7 rev7" "$rc $(ctr_rev backend-prod) $(ctr_rev collector-prod) $(ctr_rev analyst-prod)"
+
+precheck_preserves_deployment() {
+  local name=$1 trial rc
+  shift
+  trial=$(mktemp -d "$TMP/precheck.XXXXXX") || exit 1
+  cp -R "$STATE/." "$trial/" || exit 1
+  : > "$trial/calls"
+  rc=$(export STATE="$trial" "$@"; deploy rev9)
+  check "$name 실패는 배포를 중단한다" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
+  diff -qr "$STATE/ctr" "$trial/ctr" >/dev/null
+  check "$name 실패에 기존 컨테이너가 그대로다" 0 "$?"
+  check "$name 실패에 prod와 rollback 태그가 그대로다" \
+    "$(cat "$STATE/tags/trading-desk-backend_prod" "$STATE/tags/trading-desk-backend_rollback")" \
+    "$(cat "$trial/tags/trading-desk-backend_prod" "$trial/tags/trading-desk-backend_rollback")"
+  check "$name 실패는 태그·삭제·재기동 명령 전에 멈춘다" 0 \
+    "$(grep -Ec '^docker (tag |rm -f |compose .* up )' "$trial/calls")"
+}
+
+# Output from a failed Compose command may look valid. Its exit status still matters.
+precheck_preserves_deployment 'Compose 이미지 조회' FAKE_CONFIG_FAIL=images
+precheck_preserves_deployment 'Compose 서비스 조회' FAKE_CONFIG_FAIL=services
+# Both discovery filters must succeed for every role before removing any containers or changing tags.
+precheck_preserves_deployment 'split 해제의 analyst 라벨 조회' FAKE_PS_FAIL_FILTER=label=com.docker.compose.service=analyst-prod
+precheck_preserves_deployment 'split 해제의 analyst 이름 조회' 'FAKE_PS_FAIL_FILTER=name=^/?trading-desk-analyst-prod$'
 
 : > "$STATE/calls"
 rc=$(deploy rev9)
@@ -293,9 +327,15 @@ check "both analyst starts exclude dependencies" 2 "$(grep -c -- '--no-deps --pu
 
 touch "$SRC/backend/desk/migrations/versions/0100_next.py"
 one "$schema_sha" --build-only >/dev/null
+cp -R "$STATE/ctr" "$TMP/schema-ctr" || exit 1
+before_tags=$(cat "$STATE/tags/trading-desk-backend_prod" "$STATE/tags/trading-desk-backend_rollback")
 : > "$STATE/calls"
 rc=$(one "$schema_sha" --service analyst)
 check "스키마가 다르면 API 선행 전 worker를 교체하지 않는다" "1 " "$rc $(up_services)"
+diff -qr "$TMP/schema-ctr" "$STATE/ctr" >/dev/null
+check "스키마 불일치가 기존 컨테이너를 바꾸지 않는다" 0 "$?"
+check "스키마 불일치가 prod와 rollback 태그를 바꾸지 않는다" "$before_tags" \
+  "$(cat "$STATE/tags/trading-desk-backend_prod" "$STATE/tags/trading-desk-backend_rollback")"
 rc=$(one "$schema_sha" --service api)
 check "새 스키마는 API에서 먼저 적용한다" "0 backend-prod $schema_sha $stable_sha $stable_sha" \
   "$rc $(up_services) $(current_revs)"

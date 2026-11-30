@@ -29,6 +29,7 @@ export default function MorningBriefCard({ date: wanted, open = false, onDateCha
   const [state, setState] = useState<"loading" | "ok" | "none" | "failed">("loading");
   const [list, setList] = useState<MorningBriefItem[]>([]);
   const [expanded, setExpanded] = useState(open);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -42,7 +43,7 @@ export default function MorningBriefCard({ date: wanted, open = false, onDateCha
         else setState("failed");
       });
     return () => { alive = false; };
-  }, [date]);
+  }, [date, retry]);
 
   useEffect(() => {
     let alive = true;
@@ -51,10 +52,12 @@ export default function MorningBriefCard({ date: wanted, open = false, onDateCha
     return () => { alive = false; };
   }, []);
 
-  const picker = list.length > 1 && (
+  const dateMissingFromList = !!date && !list.some((it) => it.date === date);
+  const picker = (list.length > 1 || (dateMissingFromList && list.length > 0)) && (
     <label className="brief-pick small">
       <span className="muted">지난 브리핑</span>
       <select value={date ?? brief?.date ?? ""} onChange={(e) => (onDateChange ?? setSelected)(e.target.value)}>
+        {dateMissingFromList && <option value={date}>{date}</option>}
         {list.map((it) => <option key={it.id} value={it.date}>{it.date}</option>)}
       </select>
     </label>
@@ -67,6 +70,7 @@ export default function MorningBriefCard({ date: wanted, open = false, onDateCha
       // #618 비었을 때는 한 줄 — 넓은 화면 맨 위 줄은 이 표시(morning-brief-empty)로 오늘 방향에 폭을 넘긴다
       <div className="morning-brief morning-brief-empty">
         <p className="muted small">{date ? `${date} 아침 시황이 없어요.` : "아직 아침 시황이 없어요. 평일 오전 7시쯤 만들어져요."}</p>
+        {date && <button type="button" className="link small" onClick={() => setRetry((count) => count + 1)}>다시 확인</button>}
         {picker}
       </div>
     );

@@ -1,0 +1,8 @@
+{
+  "OutBlock_1": [
+    {"BAS_DD": "20261124", "ISU_CD": "005930", "MKT_NM": "KOSPI", "ACC_TRDVAL": "1,200"},
+    {"BAS_DD": "20261124", "ISU_CD": "000660", "MKT_NM": "KOSPI", "ACC_TRDVAL": "1200"},
+    {"BAS_DD": "20261124", "ISU_CD": "035420", "MKT_NM": "KOSPI", "ACC_TRDVAL": "0"},
+    {"BAS_DD": "20261124", "ISU_CD": "035720", "MKT_NM": "KOSPI", "ACC_TRDVAL": "100"}
+  ]
+}

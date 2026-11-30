@@ -151,16 +151,33 @@ KRX 주권 거래대금과 외국인 보유 행을 한 쌍으로 확인할 수 �
 승인된 전종목 일별 JSON 응답을 확보한 뒤 아래 검증을 실행한다. 입력은 `OutBlock_1`이 들어 있는
 공식 일별 주권 시세 응답이며, 페이지 발췌나 상위 종목만 선택한 파일은 시장 전체를 대표할 수 없다.
 
+같은 시장·거래일·주권 범위에 대한 전체 행 수를 파일과 별도로 원천에서 확인한다. 아래 명령의
+`EXPECTED_ROWS`를 그 수로 바꾼다. 행 수가 같아도 종목 구성이 같다는 보장은 없으므로, 대조할 수 있는
+종목 목록이 있으면 종목 코드 집합도 원천과 맞춰 본다.
+
 ```sh
-python -m desk.kr_flow_import --market kospi --date 2026-11-24 --input approved-stock-day.json
+python -m desk.kr_flow_import --market kospi --date 2026-11-24 --input approved-stock-day.json --expected-rows EXPECTED_ROWS
 ```
 
-기본 명령은 DB에 접속하지 않고 행 수만 요약한다. 해당 자료를 서비스에서 사용할 권한을 확인한
-관리자는 명시적으로 `--apply`를 붙여 기존 DB의 현황판 전용 주권 스냅샷 영역에 저장할 수 있다.
-가져오기는 네트워크에서 원천을 수집하지 않는다. 휴장·미마감, 시장·거래일 불일치, 잘못된
-거래대금, 중복·누락 코드는 전체 입력을 거절하며 마지막 정상 스냅샷을 유지한다.
+기본 명령은 로컬 파일만 읽는다. 파일 누락(`source_unavailable`), 빈 스냅샷(`empty_snapshot`),
+시장·거래일 불일치(`wrong_market`, `wrong_trade_date`), 행 수 불일치(`row_count_mismatch`)를 구분한다.
+휴장·미마감, 잘못된 거래대금, 중복·누락 코드도 파일 전체를 거절한다. 기대 행 수를 생략하면
+형식 검증 결과에 `coverage_unverified`를 표시한다. 행 수가 일치하면 0원 종목 수, 동률 거래대금
+그룹 수와 현황판과 같은 상위 50개 순서(거래대금 내림차순, 동률이면 종목 코드 오름차순)를 출력한다.
+명시적으로 저장하는 `--apply`에는 `--expected-rows`가 필요하다. 입력이 거절되면 DB에 연결하지 않는다.
 
-스냅샷이 없으면 순위는 `source_unavailable`이다. 개발 환경에서는 주권 스냅샷, 외국인 수급,
-지분율을 합성하여 날짜·단위와 응답 상태를 검증했다. 한국투자 응답은 원·백만원 단위, 단위 불일치,
-0과 결측, 20:10 전후, 한도 유무를 합성 응답으로 시험했다. 실측 대조 종목은 삼성전자(005930)와
-SK하이닉스(000660)이며 배포 뒤에 확인한다(#1018). 그 전까지 값을 막는 기준은 단위 점검과 확정 규칙이다.
+`backend`에서 합성 픽스처로 같은 검사를 재현할 수 있다.
+
+```sh
+python -m desk.kr_flow_import --market kospi --date 2026-11-24 --input tests/fixtures/krx/stock_ranking_sample.json --expected-rows 4
+python -m pytest -q tests/test_kr_flow_data.py tests/test_kr_flow_board.py tests/test_kr_flow_board_api.py tests/test_kis_stock_flow.py
+```
+
+현황판은 최근 마감 거래일 중 선택 시장의 전용 스냅샷 마커와 유효한 주권 행이 모두 맞는 날을 찾는다.
+해당 마커가 없으면 순위가 `source_unavailable`이며, 마커가 있어도 유효한 순위가 하나도 없으면 `no_data`다.
+이전 마감 거래일의 검증된 스냅샷을 쓰면 `stale`로 기준일을 표시한다.
+
+실측 대조(#1018)는 승인된 삼성전자(005930)·SK하이닉스(000660) 응답이 확보되면 진행한다.
+KRX 주권 파일의 시장·`BAS_DD`·`ACC_TRDVAL`과 한국투자 응답의 종목 코드·거래일·단위·거래 범위·조회 시각을 각각 기록한다.
+거래 범위가 확인된 같은 세션 자료끼리 금액 단위를 맞춘 뒤 참여율을 검산하고, 지분율은 같은 종류주의 상장주식수와
+기준일을 확인한다. 현재 재현 자료는 합성이며 실제 원천 간 단위나 지분율 지연을 확인한 증거로 쓰지 않는다.

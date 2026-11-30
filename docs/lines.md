@@ -248,13 +248,23 @@ SK하이닉스(`000660.KS`)는 KRX, SOXL·KORU는 미국 정규장 기준이다.
 | 시장과 예시 종목 | 지원 시간봉 | 확인한 범위 |
 | --- | --- | --- |
 | CME `NQ=F` | 5분·10분·15분·1시간·2시간·4시간·일봉·주봉 | 8개 모두 원천 요청·정확한 확정 봉. 10분봉은 텔레그램 어댑터까지 |
-| KRX `^KS11`, `005930.KS`, `000660.KS` | 5분·10분·15분·1시간·2시간·4시간·일봉·주봉 | 지원표와 대표 세션 경계. SK하이닉스 10분봉은 텔레그램 어댑터까지 |
-| 미국 `SOXL`, `KORU` | 5분·10분·15분·1시간·2시간·4시간·일봉·주봉 | 지원표와 대표 세션 경계. SOXL 2시간봉은 텔레그램 어댑터까지 |
+| KRX `^KS11`, `005930.KS` | 5분·10분·15분·1시간·2시간·4시간·일봉·주봉 | 각 종목 8개 모두 감시 패스에서 원천 요청과 확정 OHLCV를 확인 |
+| KRX `000660.KS` | 위와 같음 | 지원표와 대표 세션 경계. 10분봉은 텔레그램 어댑터까지 |
+| 미국 `KORU` | 위와 같음 | 8개 모두 감시 패스에서 원천 요청과 확정 OHLCV를 확인. 단축장 4시간봉도 확인 |
+| 미국 `SOXL` | 위와 같음 | 지원표와 대표 세션 경계. 2시간봉은 텔레그램 어댑터까지 |
+| 미지원 예시 `BTC-USD` | 없음 | 8개 모두 `unsupported_market`. 남아 있는 종목별 설정으로 공급자를 호출하지 않음 |
+
+공급 요청은 5분·15분·1시간·일봉을 직접 사용한다. 10분은 5분 두 개, 2·4시간은 같은 세션의
+1시간봉, 주봉은 해당 주의 확정 일봉을 합친다. 종목별 감시는 바로 앞 확정 봉과 해당 봉이 모두 필요하다.
+정규장 마지막 1시간봉이 짧으면 세션의 검증된 종료까지 포함한다. 미국 추수감사절 다음 날의 KORU 4시간봉은
+09:30~13:00 ET의 1시간봉 세 개와 마지막 30분 원천 봉으로 구성했다. 마지막 봉이 없거나 조회 확인이
+너무 이르면 각각 `bar_missing`, `source_delayed`이며, 휴장일과 장외 원천 봉은 합치지 않는다.
+추가 종목은 위 범위를 가짜 공급으로 재현했다. 실공급의 커버리지는 승인된 원천 표본에서 별도 확인한다.
 
 저장소의 `backend`에서 개발 의존성이 설치된 Python으로 실행한다. 기본 테스트 DB는 임시 SQLite다.
 
 ```bash
-python -m pytest -q tests/test_line_watch_bars.py tests/test_line_watch_matrix.py tests/test_line_watch_delivery.py tests/test_line_watch_rules_api.py
+python -m pytest -q tests/test_line_watch_bars.py tests/test_line_watch_supply.py tests/test_line_watch_matrix.py tests/test_line_watch_delivery.py tests/test_line_watch_rules_api.py
 ```
 
 감지기 표본은 기존 합성 채널 두 개를 시간봉마다 같은 OHLC 순서로 재생한다. 각 32개 확정 봉에서

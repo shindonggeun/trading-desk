@@ -96,6 +96,7 @@ def _vintage(metric: Metric, raw: object) -> _Vintage:
     if (market_calendar.local_today("us", observed_at) != session
             or observed_at < market_calendar.session_close("us", session)
             or fetched_at < market_calendar.session_close("us", session, early_close=False)
+            or (revised_at is not None and revised_at <= published_at)
             or not observed_at <= published_at <= (revised_at or published_at) <= fetched_at):
         raise ValueError("observation timestamps must follow the session close and publication order")
 

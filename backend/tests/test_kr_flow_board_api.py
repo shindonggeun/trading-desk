@@ -1,14 +1,27 @@
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
 
-from desk import kr_flow_data, kr_flow_import
+from desk import kis_stock_flow, kr_flow_data, kr_flow_import
 from desk.db import make_engine
 from desk.kr_flow_board import ForeignFlow, Turnover
 from desk.krx import KrxDaily
 from tests.test_favorites import OTHER, _app, _login
+from tests.test_kis_stock_flow import (
+    HYNIX,
+    MON,
+    SEC,
+    TUE,
+    FakeKis,
+    investor,
+    investor_row,
+    kst,
+    price,
+    service,
+)
 
 URL = "/api/market/flow-board/kr"
 NOW = datetime(2026, 11, 24, 10, tzinfo=UTC)
@@ -167,3 +180,72 @@ def test_flow_board_shows_kis_participation_for_the_accounts_own_favorite(db_url
         assert [item["ticker"] for item in two["favorites"]["items"]] == ["000660.KS"]
         assert {p["participation_pct"] for p in two["favorites"]["items"][0]["history"]} == {None}
     assert stock_flow.closed
+
+
+@pytest.mark.parametrize("minute, final", [(9, False), (10, True)], ids=["before-cutoff", "at-cutoff"])
+def test_flow_board_keeps_the_trade_cutoff_and_ownership_date_independent(db_url, monkeypatch, minute, final):
+    at = kst(TUE, 20, minute)
+    kis = FakeKis()
+    kis.per_code[kis_stock_flow.INVESTOR_TR, SEC] = investor(
+        investor_row(TUE, buy_vol=0, buy=0, sell_vol=0, sell=0)
+    )
+    kis.per_code[kis_stock_flow.PRICE_TR, HYNIX] = price(held=300_000_000, exhaustion="30.00")
+    app = _app(db_url, stock_flow=service(kis, at))
+    read, publication = kr_flow_data.read, kr_flow_data.publication
+
+    async def read_at(engine, market, days, favorites, now, **options):
+        return await read(engine, market, days, favorites, at, **options)
+
+    def with_nxt_turnover(engine, market, dates, codes):
+        sources = publication(engine, market, dates, codes)
+        # A competing venue with the same trade-scope label must still be rejected.
+        nxt = Turnover(f"{HYNIX}.KS", "kospi", TUE, "fixture_nxt", 90_000_000_000,
+                       venue="nxt", published_at=kst(TUE, 20, 8), trade_scope="all_sessions")
+        return replace(sources, turnover=[*(sources.turnover or ()), nxt])
+
+    monkeypatch.setattr(kr_flow_data, "read", read_at)
+    monkeypatch.setattr(kr_flow_data, "publication", with_nxt_turnover)
+    with _login(app) as owner:
+        for code in (SEC, HYNIX):
+            assert owner.post("/api/favorites", json={"ticker": f"{code}.KS"}).status_code in (200, 201, 204)
+        response = owner.get(URL, params={"market": "kospi", "days": 2})
+        assert response.status_code == 200
+
+    board = response.json()
+    assert board["ranking"]["status"] == "source_unavailable"
+    assert board["ranking"]["items"] == []
+    assert board["sessions"] == [MON.isoformat(), TUE.isoformat()]
+    investor_requests = [params for _, tr, params in kis.calls if tr == kis_stock_flow.INVESTOR_TR]
+    assert {(p["FID_INPUT_ISCD"], p["FID_COND_MRKT_DIV_CODE"]) for p in investor_requests} == {
+        (SEC, "J"), (HYNIX, "J"),
+    }
+    items = {item["ticker"]: item for item in board["favorites"]["items"]}
+    for code, ratio in ((SEC, 50.0), (HYNIX, 30.0)):
+        item = items[f"{code}.KS"]
+        ownership = item["latest_ownership"]
+        assert ownership == item["history"][0]["ownership"]
+        assert (ownership["status"], ownership["as_of"], ownership["ratio_pct"]) == ("available", MON.isoformat(), ratio)
+        today = item["history"][1]
+        assert today["date"] == TUE.isoformat()
+        assert today["ownership"]["ratio_pct"] is None
+        assert today["ownership"]["as_of"] is None
+
+    samsung, hynix = (items[f"{code}.KS"]["history"][1] for code in (SEC, HYNIX))
+    for today, expected in ((samsung, (0, 0, 0)), (hynix, (12_000_000_000, 9_000_000_000, 3_000_000_000))):
+        flow = today["foreign_flow"]
+        assert (flow["as_of"], flow["source"], flow["venue"], flow["unit"]) == (TUE.isoformat(), "kis", "krx", "KRW")
+        assert flow["status"] == ("available" if final else "not_published")
+        assert (flow["buy_krw"], flow["sell_krw"], flow["net_krw"]) == (expected if final else (None, None, None))
+
+    if final:
+        assert samsung["participation_pct"] == 0
+        assert samsung["participation_status"] == "available"
+        assert (hynix["turnover"]["source"], hynix["turnover"]["venue"]) == ("kis", "krx")
+        assert hynix["participation_pct"] == pytest.approx(17.5)
+    else:
+        assert samsung["participation_pct"] is None
+        assert samsung["participation_status"] == "not_published"
+        assert (hynix["turnover"]["venue"], hynix["turnover"]["status"]) == ("nxt", "scope_mismatch")
+        assert hynix["turnover"]["value_krw"] is None
+        assert hynix["participation_status"] == "scope_mismatch"
+        assert hynix["participation_pct"] is None

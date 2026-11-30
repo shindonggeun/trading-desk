@@ -4,6 +4,7 @@
 #
 #   VAULT_BASE=<주소> VAULT_PATH=kv/trading-desk/backend/prod/env ENV_FILE=<출력 파일> COMPOSE_FILES="<compose.yml> ..." \
 #   VAULT_ROLE_ID=<...> VAULT_SECRET_ID=<...> [VAULT_AUTH_PATH=approle] scripts/jenkins/vault-env.sh
+#   --check: 같은 읽기와 검증을 하며 ENV_FILE 없이 실행할 수 있다. 토큰 폐기까지 성공해야 통과한다.
 #
 # - 값은 표준 출력 · 로그 · 명령 인자에 나오지 않는다. set +x 이고 AppRole 자격과 토큰은 표준입력으로 curl 에 넘긴다. 키 이름 · 개수만 찍는다.
 # - compose 파일이 ${KEY...} 로 쓰는 키만 쓴다. ${KEY:?} 필수 키가 없거나 비면 멈춘다.
@@ -15,7 +16,13 @@ set +x
 set -euo pipefail
 umask 077
 
-: "${VAULT_BASE:?VAULT_BASE (Jenkins 전역 env VAULT_ADDR)}" "${VAULT_PATH:?VAULT_PATH}" "${ENV_FILE:?ENV_FILE}"
+CHECK_ONLY=0
+case "$#:${1:-}" in
+  0:) : "${ENV_FILE:?ENV_FILE}" ;;
+  1:--check) CHECK_ONLY=1 ;;
+  *) echo "사용법: $0 [--check]" >&2; exit 2 ;;
+esac
+: "${VAULT_BASE:?VAULT_BASE (Jenkins 전역 env VAULT_ADDR)}" "${VAULT_PATH:?VAULT_PATH}"
 : "${COMPOSE_FILES:?COMPOSE_FILES}" "${VAULT_ROLE_ID:?VAULT_ROLE_ID}" "${VAULT_SECRET_ID:?VAULT_SECRET_ID}"
 AUTH_PATH="${VAULT_AUTH_PATH:-approle}"
 VAULT_BASE="${VAULT_BASE%/}"
@@ -23,17 +30,30 @@ case "$VAULT_BASE" in https://*) ;; *) echo "VAULT_BASE 는 https:// 여야 한�
 case "$VAULT_PATH" in */*/*) ;; *) echo "VAULT_PATH 는 <mount>/<경로> 여야 한다: $VAULT_PATH" >&2; exit 1 ;; esac
 API_PATH="${VAULT_PATH%%/*}/data/${VAULT_PATH#*/}"   # KV v2: kv/a/b → kv/data/a/b
 
-# 임시 파일은 env 파일과 같은 폴더(작업 공간의 .deploy-secrets) 아래에 둔다 — 셸이 강제로 끝나 trap 이 못 돌아도
-# 파이프라인이 단계 시작 · finally 에서 그 폴더를 통째로 지운다(/tmp 에 남지 않게)
-mkdir -p "$(dirname "$ENV_FILE")"
-WORK="$(mktemp -d -p "$(dirname "$ENV_FILE")")"
+# 배포 시 파이프라인이 단계 시작 · finally 에서 정리하는 .deploy-secrets 아래에 임시 파일을 둔다.
+# 검증만 할 때는 검증 호스트의 TMPDIR 아래에 비공개 작업 폴더를 만든다.
+if [ "$CHECK_ONLY" = 1 ]; then
+  WORK="$(mktemp -d)"
+else
+  mkdir -p "$(dirname "$ENV_FILE")"
+  WORK="$(mktemp -d -p "$(dirname "$ENV_FILE")")"
+fi
 TOKEN=
 cleanup() {
+  local rc=$? status
   if [ -n "$TOKEN" ]; then
-    printf 'X-Vault-Token: %s\n' "$TOKEN" \
-      | curl -sS -o /dev/null --connect-timeout 5 --max-time 10 --header @- -X POST "$VAULT_BASE/v1/auth/token/revoke-self" || true
+    if ! status="$(printf 'X-Vault-Token: %s\n' "$TOKEN" \
+         | curl -q -sS -o /dev/null --write-out '%{http_code}' --connect-timeout 5 --max-time 10 \
+             --header @- -X POST "$VAULT_BASE/v1/auth/token/revoke-self")" || [[ "$status" != 2[0-9][0-9] ]]; then
+      echo "Vault 로그인 토큰 폐기를 확인하지 못했다" >&2
+      if [ "$CHECK_ONLY" = 1 ] && [ "$rc" = 0 ]; then rc=1; fi
+    fi
   fi
   rm -rf "$WORK"
+  if [ "$CHECK_ONLY" = 1 ] && [ "$rc" = 0 ]; then
+    echo "Vault $VAULT_PATH 읽기 · compose 필수 키 · 토큰 폐기 확인"
+  fi
+  exit "$rc"
 }
 trap cleanup EXIT
 
@@ -45,7 +65,7 @@ grep -hvE '^[[:space:]]*#' $COMPOSE_FILES | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*
 [ -s "$WORK/used" ] || { echo "compose 파일에서 \${KEY} 를 하나도 찾지 못했다: $COMPOSE_FILES" >&2; exit 1; }
 
 if ! jq -n '{role_id: env.VAULT_ROLE_ID, secret_id: env.VAULT_SECRET_ID}' \
-     | curl -sS --fail --connect-timeout 10 --max-time 30 -X POST --data @- \
+     | curl -q -sS --fail --connect-timeout 10 --max-time 30 -X POST --data @- \
          "$VAULT_BASE/v1/auth/$AUTH_PATH/login" > "$WORK/login.json"; then
   echo "Vault 로그인 실패($VAULT_BASE, auth/$AUTH_PATH) — 배포하지 않는다. 운영 컨테이너는 그대로다" >&2
   exit 1
@@ -55,7 +75,7 @@ rm -f "$WORK/login.json"
 [ -n "$TOKEN" ] || { echo "Vault 로그인 응답에 토큰이 없다 — 배포하지 않는다" >&2; exit 1; }
 
 if ! printf 'X-Vault-Token: %s\n' "$TOKEN" \
-     | curl -sS --fail --connect-timeout 10 --max-time 30 --header @- "$VAULT_BASE/v1/$API_PATH" > "$WORK/secret.json"; then
+     | curl -q -sS --fail --connect-timeout 10 --max-time 30 --header @- "$VAULT_BASE/v1/$API_PATH" > "$WORK/secret.json"; then
   echo "Vault 에서 $VAULT_PATH 를 읽지 못했다(없음 · 권한) — 배포하지 않는다. 운영 컨테이너는 그대로다" >&2
   exit 1
 fi
@@ -75,6 +95,8 @@ fi
 jq -r '.data.data | to_entries[] | select(.value != "") | .key' "$WORK/secret.json" | sort -u > "$WORK/present"
 missing="$(comm -23 "$WORK/required" "$WORK/present" | tr '\n' ' ')"
 [ -z "${missing// }" ] || { echo "Vault $VAULT_PATH 에 필수 키가 없거나 비었다: $missing" >&2; exit 1; }
+
+if [ "$CHECK_ONLY" = 1 ]; then exit 0; fi
 
 mkdir -p "$(dirname "$ENV_FILE")"
 jq -r --rawfile used "$WORK/used" '

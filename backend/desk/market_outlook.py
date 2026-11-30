@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Literal
 
 from . import day_call, market_calendar
+from .market_outlook_observations import Direction, ObservationArchive, ObservationSeries
 from .single_flight import Flights
 
 log = logging.getLogger(__name__)
@@ -24,13 +25,12 @@ DRAWDOWN_LIMIT = -5.0
 SOURCE_TIMEOUT = 2.0
 
 Status = Literal["available", "stale", "missing", "error", "disabled"]
-Direction = Literal["positive", "negative", "neutral"]
 State = Literal["downtrend", "rebound_candidate", "recovery_watch", "undetermined"]
 
 
 @dataclass(frozen=True)
 class Observation:
-    """추후 실제 시장 폭·신용 스프레드 원천이 제공할 관측과 개선 방향."""
+    """시장 폭·신용 스프레드 원천이 제공하는 관측과 개선 방향."""
 
     value: float
     source: str
@@ -199,6 +199,13 @@ def _measure_evidence(id_: str, unit: str, item: Observation | _Evidence | None,
                      item.source, _iso(at), _iso(fetched), _age(now, at), val, item.direction)
 
 
+def _archived_observation(series: ObservationSeries, now: datetime) -> Observation | None:
+    row = series.latest(now)
+    if row is None or row.value is None or row.direction is None:
+        return None
+    return Observation(row.value, series.source, row.observed_at, row.direction, row.fetched_at)
+
+
 def _pct(value: float, base: float) -> float:
     return (value - base) / base * 100
 
@@ -280,13 +287,15 @@ def _regime(index: _Daily, vix: _Daily, breadth: _Evidence, credit: _Evidence, n
 class MarketOutlook:
     def __init__(self, *, candles: Candles | None = None, filing: Callable[[], dict] | None = None,
                  views: Callable[[date], list[dict]] | None = None, breadth: Measure | None = None,
-                 credit: Measure | None = None, clock: Callable[[], datetime] = _utcnow,
+                 credit: Measure | None = None, observations: ObservationArchive | None = None,
+                 clock: Callable[[], datetime] = _utcnow,
                  timeout: float = SOURCE_TIMEOUT) -> None:
         self._candles = candles
         self._filing = filing
         self._views = views
         self._breadth = breadth
         self._credit = credit
+        self._observations = observations
         self._clock = clock
         self._timeout = timeout
         self._flights = Flights()
@@ -352,6 +361,11 @@ class MarketOutlook:
         )
         now = self._clock().astimezone(UTC)
         index, vix = _daily(INDEX, index_snapshot, now), _daily(VIX, vix_snapshot, now)
+        if self._observations is not None:
+            if self._breadth is None and self._observations.breadth is not None:
+                breadth_observation = _archived_observation(self._observations.breadth, now)
+            if self._credit is None and self._observations.credit_spread is not None:
+                credit_observation = _archived_observation(self._observations.credit_spread, now)
         breadth = _measure_evidence("breadth", "%", breadth_observation, now)
         credit = _measure_evidence("credit_spread", "bps", credit_observation, now)
         views, views_status = self._read_views(now)

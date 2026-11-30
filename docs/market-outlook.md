@@ -70,4 +70,64 @@
   `missing/invalid_observation`이다. 발표 지연을 고려해 지수의 최근 완료 거래일과 바로
   전 개장일의 값까지 허용하고 더 오래된 값에는 `stale/publication_lag`를 표시한다.
 
+### 승인 관측 파일로 재현하기
+
+파일은 UTF-8 JSON이고 `version: 1`을 사용한다. `breadth`와 `credit_spread` 중 제공하는
+시리즈마다 출처 이름과 `observations` 배열을 넣는다. 시장 폭의 단위는 % (0–100),
+신용 스프레드의 단위는 bp다. `direction`에는 승인 자료가 정의한 장세 개선·악화·중립을
+각각 `positive`, `negative`, `neutral`로 넣는다. 비교 방향을 확인할 수 없는 결측
+관측에는 `value`와 `direction`을 함께 `null`로 둔다.
+
+다음은 2026-11-27 미국 단축장에 대한 합성 시장 폭 파일이다. 신용 스프레드에는 같은 행
+형식을 쓴다.
+
+```json
+{
+  "version": 1,
+  "breadth": {
+    "source": "synthetic",
+    "observations": [
+      {
+        "session": "2026-11-27",
+        "observed_at": "2026-11-27T13:00:00-05:00",
+        "published_at": "2026-11-27T13:10:00-05:00",
+        "fetched_at": "2026-11-27T16:00:00-05:00",
+        "value": 38,
+        "direction": "negative"
+      },
+      {
+        "session": "2026-11-27",
+        "observed_at": "2026-11-27T13:00:00-05:00",
+        "published_at": "2026-11-27T13:10:00-05:00",
+        "revised_at": "2026-11-30T09:00:00-05:00",
+        "fetched_at": "2026-11-30T09:05:00-05:00",
+        "value": 58,
+        "direction": "positive"
+      }
+    ]
+  }
+}
+```
+
+- 각 거래일은 미국 시장 달력 기준이다. 관측은 해당 거래일의 실제 마감 이후이고, 최초
+  공표·정정·수집 시각은 이 순서로 이어져야 한다. 시각에는 UTC 오프셋을 명시한다.
+  수집 시각에는 기존 장세 판정의 보수적 16:00 ET 마감 기준도 적용한다.
+- `fetched_at`은 해당 버전을 실제 확보한 시각이다. 파일을 복사하거나 검증한 시각으로
+  대신하면 과거 조회에 쓸 수 없다. 정정 버전은 원래 공표 시각과 정정 시각을 함께 보관한다.
+- `as_of`까지 확보한 행 중 가장 최근 거래일을 선택한 뒤 그날의 최신 정정을 적용한다.
+  예시에서 11월 30일 09:00 ET에 공표한 정정은 수집 시각인 09:05 ET부터 조회된다.
+  명시 결측이 선택되면 이전 값으로 채우지 않는다.
+
+백엔드 가상환경에서 아래 명령을 실행하면 합성 파일의 입력 검증과 장세 판정을 함께
+재현할 수 있다.
+
+```text
+cd backend
+python -m pytest -q tests/test_market_outlook_observations.py tests/test_market_outlook.py tests/test_market_outlook_api.py
+```
+
+로컬에서 승인 파일을 시험할 때는 `ObservationArchive.load(Path(...))`로 읽고
+`MarketOutlook(observations=archive, ...)`에 주입한다. 파일 스키마 검증은 데이터 사용·게시
+승인을 대신하지 않는다. 운영 API의 승인 파일 경로가 확정되기 전까지 해당 지표는
+`disabled/source_unconfigured`로 유지한다.
 발언·13F와 장세 판정은 서로 다른 데이터 흐름이며 시장 상태는 지표 기반의 관찰 구분이다.

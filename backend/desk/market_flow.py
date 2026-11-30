@@ -299,7 +299,11 @@ class MarketFlow:
     def _watch(self, market: str, record: dict, now: datetime) -> str | None:
         """#673 when today's figures were last seen to change (the fetch before the change, KST ISO), and
         an INFO line on each change of the figures or of ``updatedAt``."""
-        figures = tuple(sorted((k, v["net"]) for k, v in (record.get("investors") or {}).items()))
+        # Equal buy and sell increases still change the published figures while net stays flat.
+        figures = tuple(
+            tuple(sorted((name, side["buy"], side["sell"]) for name, side in (record.get(section) or {}).items()))
+            for section in ("investors", "institution_breakdown")
+        )
         day, updated = record.get("date"), record.get("updated_at")
         source = record.get("source") or "toss"
         market_key = f"{market}:{source}"                # a source switch is not a change of the figures

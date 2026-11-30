@@ -2,9 +2,10 @@
 import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 
+import fakeredis
 import pytest
 
-from desk import kis_spot_flow
+from desk import kis_spot_flow, market_bus, shared_cache
 from desk.broker import MockBroker
 from desk.broker.base import FlowRecord
 from desk.futures_flow import KisError
@@ -318,6 +319,86 @@ def test_kis_figures_moving_set_the_source_time_and_toss_is_still_watched(caplog
     lines = [r.getMessage() for r in caplog.records]
     assert any(m.startswith("kis flow KOSPI: updatedAt - figures changed") for m in lines)
     assert any(m.startswith("toss flow KOSPI: updatedAt 10:00:30") for m in lines)   # #673 cadence still logged
+
+
+@pytest.mark.parametrize(("side", "prefix", "buy", "sell"), [
+    ("investors", "prsn", 3_400_000, 3_100_000),
+    ("institution_breakdown", "scrt", 500_000, 520_000),
+])
+def test_market_source_time_tracks_gross_changes_across_fallback_and_shared_reads(
+    monkeypatch, side, prefix, buy, sell,
+):
+    kospi, kosdaq = FakeKis(), FakeKis()
+    toss = {
+        "KOSPI": TossBroker(updated="2026-11-05T09:01:00+09:00"),
+        "KOSDAQ": TossBroker(updated="2026-11-05T09:31:00+09:00"),
+    }
+    calls = []
+    events = []
+
+    class RoutedKis:
+        async def get(self, path, tr_id, params):
+            codes = params["FID_INPUT_ISCD"], params["FID_INPUT_ISCD_2"]
+            calls.append(codes)
+            provider = {("KSP", "0001"): kospi, ("KSQ", "1001"): kosdaq}[codes]
+            return await provider.get(path, tr_id, params)
+
+    class RoutedToss(TossBroker):
+        async def investor_flow(self, market, interval, count, until=None):
+            return await toss[market].investor_flow(market, interval, count, until)
+
+    monkeypatch.setattr(market_bus, "publish", lambda *args: events.append(args))
+    now = [_at(10, 0)]
+    collector = MarketFlow(RoutedToss(), now=lambda: now[0], kis=RoutedKis())
+
+    def observation(page):
+        return page["market"], page["records"][0].get("source"), page["freshness"]["source_updated_at"]
+
+    async def scenario():
+        redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+        shared_cache.use(None, redis)
+        try:
+            first = await collector.get("KOSPI", "1d", 1, fresh=True)
+            assert observation(first) == ("KOSPI", "kis", None)
+            now[0] = _at(10, 1)
+            assert observation(await collector.get("KOSDAQ", "1d", 1, fresh=True)) == ("KOSDAQ", "kis", None)
+
+            now[0] = _at(10, 2)
+            kospi.answer = {"output": [{**_row(), **_cols(prefix, buy + 100_000, sell + 100_000)}]}
+            moved = await collector.get("KOSPI", "1d", 1, fresh=True)
+            assert [v["net"] for v in moved["records"][0][side].values()] == [
+                v["net"] for v in first["records"][0][side].values()
+            ]
+            assert observation(moved) == ("KOSPI", "kis", _at(10, 0).isoformat())
+
+            now[0] = _at(10, 3)
+            kosdaq.answer = _answer(30_000_000)
+            fallback = await collector.get("KOSDAQ", "1d", 1, fresh=True)
+            assert observation(fallback) == ("KOSDAQ", None, _at(9, 31).isoformat())
+            kospi.fail = True
+            held = await collector.get("KOSPI", "1d", 1, fresh=True)
+            assert held["records"][0]["held"] is True
+            assert observation(held) == observation(moved)
+
+            reader = MarketFlow(RoutedToss(), now=lambda: now[0], kis=RoutedKis())
+            assert observation(await reader.get("KOSDAQ", "1d", 1)) == observation(fallback)
+            assert observation(await reader.get("KOSPI", "1d", 1)) == observation(held)
+            now[0] = _at(10, 4)
+            kosdaq.answer = {"output": [{**_row(), **_cols(prefix, buy + 200_000, sell + 200_000)}]}
+            recovered = await collector.get("KOSDAQ", "1d", 1, fresh=True)
+            assert observation(recovered) == ("KOSDAQ", "kis", _at(10, 1).isoformat())
+            assert calls == [("KSP", "0001"), ("KSQ", "1001")] * 3
+            assert (toss["KOSPI"].calls, toss["KOSDAQ"].calls) == (3, 3)
+            assert [(key, observation(page), feed, at) for _, key, page, feed, at in events[-3:]] == [
+                ("KOSDAQ:1d", observation(fallback), "toss_investors", _at(9, 31).isoformat()),
+                ("KOSPI:1d", observation(held), "kis_spot_investors", _at(10, 0).isoformat()),
+                ("KOSDAQ:1d", observation(recovered), "kis_spot_investors", _at(10, 1).isoformat()),
+            ]
+        finally:
+            await shared_cache.aclose()
+            shared_cache.use(None, None)
+
+    asyncio.run(scenario())
 
 
 def test_the_desk_loggers_info_lines_reach_one_handler():

@@ -1,0 +1,39 @@
+{
+  "market": "KOSPI",
+  "scope": "krx_regular_stock",
+  "captures": [
+    {
+      "received_at": "2026-11-30T10:00:00+09:00",
+      "request": {"tr_id": "FHPTJ04030000", "FID_INPUT_ISCD": "KSP", "FID_INPUT_ISCD_2": "0001"},
+      "response": {"rt_cd": "0", "output": [{
+        "prsn_shnu_tr_pbmn": "12", "prsn_seln_tr_pbmn": "10",
+        "frgn_shnu_tr_pbmn": "0", "frgn_seln_tr_pbmn": "0",
+        "orgn_shnu_tr_pbmn": "8", "orgn_seln_tr_pbmn": "9",
+        "etc_corp_shnu_tr_pbmn": "0", "etc_corp_seln_tr_pbmn": "1"
+      }]}
+    },
+    {
+      "received_at": "2026-11-30T10:01:30+09:00",
+      "request": {"tr_id": "FHPTJ04030000", "FID_INPUT_ISCD": "KSP", "FID_INPUT_ISCD_2": "0001"},
+      "response": {"rt_cd": "0", "output": [{
+        "prsn_shnu_tr_pbmn": "13", "prsn_seln_tr_pbmn": "10",
+        "frgn_shnu_tr_pbmn": "0", "frgn_seln_tr_pbmn": "0",
+        "orgn_shnu_tr_pbmn": "8", "orgn_seln_tr_pbmn": "10",
+        "etc_corp_shnu_tr_pbmn": "0", "etc_corp_seln_tr_pbmn": "1"
+      }]}
+    }
+  ],
+  "reference": {
+    "market": "KOSPI",
+    "scope": "krx_regular_stock",
+    "captured_at": "2026-11-30T10:01:35+09:00",
+    "source_updated_at": "2026-11-30T09:59:30+09:00",
+    "unit": "million_KRW",
+    "investors": {
+      "individual": {"buy": 13, "sell": 10},
+      "foreigner": {"buy": 0, "sell": 0},
+      "institution": {"buy": 8, "sell": 10},
+      "other_corporation": {"buy": 0, "sell": 1}
+    }
+  }
+}

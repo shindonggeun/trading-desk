@@ -95,6 +95,36 @@ ssh -t homelab-backend-server docker exec -it trading-desk-backend-prod python -
 - KRX OPEN API(#601)는 전 영업일 마감 값이 익영업일 08시쯤 올라온다. 장중 지연 표기와는 다른 이야기라서, 응답에 날짜를 붙인다.
 - 화면 이름표(수급 패널 · 작은 창 한 줄)는 FE 후속 이슈로 한다.
 
+### 승인된 현물 수급 표본 대조 (#676)
+
+#810에서 두 시장의 요청 코드, 백만원 환산과 #711 비활성화 동작을 합성 응답으로 확인했다.
+아래 도구는 승인된 고정 응답이 준비되면 같은 시장·시각·범위의 독립 기준과 대조한다. `backend`에서
+합성 파일로 실행할 수 있다.
+
+```sh
+python -m tests.kis_spot_flow_evidence --input tests/fixtures/kis_spot_flow_evidence.json
+python -m pytest -q tests/test_kis_spot_flow_evidence.py tests/test_kis_spot_flow.py tests/test_market_flow.py
+```
+
+- `market`은 `KOSPI` 또는 `KOSDAQ`, `scope`는 승인 증거에서 확인한
+  `krx_regular_stock`이다. `captures`는 같은 장중 거래일의 순서대로 넣는다.
+  각 항목의 `received_at`, `request`(TR과 시장 코드 두 항목), `response`(`rt_cd`, `output`)를 보존한다.
+  응답에 시장 식별자가 없을 수 있으므로 요청 코드 확인만으로 원천 시장이 맞다고 판단할 수 없다.
+- `reference`에는 마지막 수신과 같은 분, 같은 누적 상태를 확인한 독립 표본의
+  `captured_at`, `market`, `scope`, `unit`(`KRW` 또는 `million_KRW`), `investors`를 넣는다.
+  개인·외국인·기관·기타법인의 매수·매도 대금을 모두 정수로 기록한다. NXT 또는 ETF·ETN을 포함한
+  더 넓은 범위는 #711의 조건이 달라 동등 비교에서 제외한다.
+- 원천이 갱신한 시각을 별도 승인 증거에서 확인한 경우에만 `reference.source_updated_at`을
+  넣는다. 수신 시각이나 관측 변화 시각을 옮겨 적지 않는다. 도구는 원천 시각과 기존 카드의
+  변화 관측 시각을 따로 표시하고 각각 60초·120초 경계를 확인한다. 원천 시각이 없는 경우
+  응답의 실제 원천 지연은 판단할 수 없다. 같은 값의 재수신도 변화 시각을 갱신하지 않는다.
+
+도구는 기존 어댑터로 원 단위 금액을 만들고, 합계가 같아도 투자자별 값이 다르면 불일치로 표시한다.
+명시적인 전체 0은 어댑터가 행을 내지 않는 경우로, 필드 누락과 따로 표시한다. 금액과 두 시각의
+조건을 맞추면 종료 코드 0, 차이 또는 비교 불가가 있으면 1, 입력 구조 오류는 2다.
+승인된 실표본은 아직 이 검증에 사용하지 않았다. 합성 결과로 운영 카드의 KIS 원천이나 1~2분 기준을
+확정할 수 없다. 실제 파일은 로컬에 보관하고 키·토큰이나 원시 응답을 저장소에 올리지 않는다.
+
 ## 프로그램매매 전환 알림 (#743)
 
 승인된 운영 자료가 있으면 [저장 이벤트와 최초 수신 대조](program-alert-receipt-evidence.md)를 사용한다.

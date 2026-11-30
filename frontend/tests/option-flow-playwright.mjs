@@ -39,6 +39,29 @@ const normal = {
 };
 const reason = "옵션 투자자별 동향을 받지 못했습니다";
 const closedOptions = { ...normal.options, as_of: closeAt };
+const crossCases = [
+  {
+    name: "flat OI / call amount leads",
+    interest: 123456, interestChange: 0, interestText: "123,456계약 (0계약)", interestTone: "muted",
+    call: { net_contracts: -25, net_value_mn: 400 }, put: { net_contracts: 17, net_value_mn: -200 },
+    difference: -600, cells: ["+4억-25계약", "-2억+17계약"], tones: ["up", "down"],
+    lean: /외국인 풋 − 콜 -6억\s+· 콜 쪽 순매수가 더 많아요/,
+  },
+  {
+    name: "falling OI / zero option flow",
+    interest: 122000, interestChange: -1456, interestText: "122,000계약 (-1,456계약)", interestTone: "muted down",
+    call: { net_contracts: 0, net_value_mn: 0 }, put: { net_contracts: 0, net_value_mn: 0 },
+    difference: 0, cells: ["0원0계약", "0원0계약"], tones: ["", ""],
+    lean: /외국인 풋 − 콜 0원\s+· 콜 · 풋이 비슷합니다/,
+  },
+  {
+    name: "missing OI / put amount leads",
+    interest: null, interestChange: null, interestText: "— (—)", interestTone: "muted",
+    call: { net_contracts: 12, net_value_mn: -300 }, put: { net_contracts: null, net_value_mn: 0 },
+    difference: 300, cells: ["-3억+12계약", "0원—"], tones: ["down", ""],
+    lean: /외국인 풋 − 콜 \+3억\s+· 풋 쪽 순매수가 더 많아요/,
+  },
+];
 
 async function texts(row) {
   return row.getByRole("cell").allTextContents();
@@ -46,7 +69,7 @@ async function texts(row) {
 
 async function fits(card) {
   const overflow = await card.evaluate((container) =>
-    [container, ...container.querySelectorAll(".opt, .opt table, .opt th, .opt td")]
+    [container, ...container.querySelectorAll(".fut-grid, .opt, .opt table, .opt th, .opt td")]
       .filter((element) => element.scrollWidth > element.clientWidth + 1)
       .map((element) => element.textContent));
   assert.deepEqual(overflow, []);
@@ -71,6 +94,7 @@ try {
 
     const section = page.locator('[data-section="flow"]');
     const card = page.locator("#market-flow");
+    const interest = card.locator(".fut-grid > div").filter({ has: page.getByText("미결제약정", { exact: true }) }).locator("dd");
     const pane = card.getByRole("region", { name: "코스피200 옵션 투자자별 순매수" });
     const table = pane.getByRole("table", { name: /^옵션 순매수/ });
     const deltas = pane.getByRole("table", { name: /^풋 − 콜 변화/ });
@@ -87,12 +111,14 @@ try {
     }
 
     await show(normal, true);
-    assert.match(await card.innerText(), /미결제약정\s+123,456계약\s+\(\+1,270계약\)/);
+    assert.equal((await interest.innerText()).replace(/\s+/g, " "), "123,456계약 (+1,270계약)");
+    assert.equal(await interest.locator("span").getAttribute("class"), "muted up");
     assert.match(await pane.innerText(), /외국인 풋 − 콜 \+9억\s+· 장중 \+1억\s+· 풋 쪽 순매수가 더 많아요/);
     assert.match(await table.innerText(), /2026-11-30 10:30 기준/);
     const foreign = table.getByRole("row", { name: /^외국인/ });
     assert.deepEqual(await texts(foreign), ["-3억-12계약", "+6억+1,234계약"]);
     assert.deepEqual(await foreign.locator("td strong").evaluateAll((nodes) => nodes.map((n) => n.className)), ["down", "up"]);
+    assert.deepEqual(await texts(table.getByRole("row", { name: /^기관/ })), ["——", "0원0계약"]);
     assert.equal(await deltas.locator("caption time").getAttribute("datetime"), comparison.trade_date);
     assert.equal(await deltas.locator("thead time").first().getAttribute("datetime"), openAt);
     assert.equal(await deltas.locator("thead time").last().getAttribute("datetime"), previousAt);
@@ -107,6 +133,31 @@ try {
     }
     await pane.getByText(/팔아도 순매수가 음수/).waitFor();
     await fits(card);
+
+    for (const sample of crossCases) {
+      await show({
+        ...normal,
+        price: { ...normal.price, open_interest: sample.interest, open_interest_change: sample.interestChange },
+        options: {
+          ...options, call: { ...options.call, foreign: sample.call }, put: { ...options.put, foreign: sample.put },
+          foreign_put_minus_call_mn: sample.difference,
+        },
+      });
+      const label = `${width}px ${sample.name}`;
+      assert.equal((await interest.innerText()).replace(/\s+/g, " "), sample.interestText, label);
+      // React can leave trailing whitespace in the class when the tone is neutral.
+      assert.equal((await interest.locator("span").getAttribute("class"))?.trim(), sample.interestTone, label);
+      assert.deepEqual(await texts(foreign), sample.cells, label);
+      assert.deepEqual(await foreign.locator("td strong").evaluateAll((nodes) => nodes.map((n) => n.className)), sample.tones, label);
+      assert.match(await pane.innerText(), sample.lean, label);
+    }
+    const explanation = pane.getByText(/팔아도 순매수가 음수/);
+    await help.focus();
+    await page.keyboard.press("Enter");
+    await explanation.waitFor({ state: "visible" });
+    await fits(card);
+    await page.keyboard.press("Space");
+    await explanation.waitFor({ state: "hidden" });
 
     await show({ ...normal, fetched_at: "2026-11-30T10:35:00+09:00", options_error: reason });
     assert.match(await pane.innerText(), /10:30 마지막 정상값/);
@@ -140,7 +191,7 @@ try {
     assert.equal(await pane.count(), 0);
     assert.deepEqual(errors, []);
     await page.close();
-    console.log(`${width}px · 선물 옵션 정상/결측/지연/장 경계와 레이아웃 통과`);
+    console.log(`${width}px · 미결제약정·옵션 부호/0/결측, 지연·장 경계, 키보드·레이아웃 통과`);
   }
 } finally {
   await browser.close();

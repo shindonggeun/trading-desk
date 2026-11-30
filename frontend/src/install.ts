@@ -14,6 +14,7 @@ type InstallPrompt = Event & {
 export type InstallState =
   | "installed"   // 독립 실행 중이거나 방금 설치했다
   | "available"   // 브라우저가 설치 창을 띄울 수 있다
+  | "prompting"   // 같은 문서의 설치 진입점이 응답을 기다리는 중
   | "ios"         // iOS Safari — 공유 → 홈 화면에 추가
   | "ios-other"   // iOS 의 다른 브라우저 · 앱 안 브라우저 — Safari 로 열어야 한다
   | "manual";     // 설치 이벤트가 없다(아직 조건 미충족 · Firefox 등) — 브라우저 메뉴로
@@ -27,6 +28,7 @@ export function isIOSSafari(): boolean {
 
 let deferred: InstallPrompt | null = null;
 let installed = false;
+let prompting = false;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listener) => listener());
 
@@ -46,6 +48,7 @@ export function captureInstallPrompt(): void {
 
 export function installState(): InstallState {
   if (installed || isStandalone()) return "installed";
+  if (prompting) return "prompting";
   if (deferred) return "available";
   if (isIOS()) return isIOSSafari() ? "ios" : "ios-other";
   return "manual";
@@ -69,17 +72,20 @@ export function useInstallState(): InstallState {
   return state;
 }
 
-/** 설치 창을 띄운다. 설치했으면 true. 한 번 쓴 이벤트는 다시 못 쓴다. */
+/** 설치 창을 띄운다. 사용자가 수락하면 true. 한 번 쓴 이벤트는 다시 못 쓴다. */
 export async function promptInstall(): Promise<boolean> {
   const event = deferred;
-  if (!event) return false;
+  if (!event || prompting || installed || isStandalone()) return false;
   deferred = null;
+  prompting = true;
+  notify();
   try {
     await event.prompt();
     const { outcome } = await event.userChoice;
     return outcome === "accepted";
   } finally {
-    notify();                        // 실패해도 다 쓴 이벤트의 버튼은 내린다
+    prompting = false;
+    notify();
   }
 }
 

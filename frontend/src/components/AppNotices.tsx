@@ -52,7 +52,7 @@ export default function AppNotices() {
           <div className="install-hint-row">
             <span>홈 화면에 데스크를 앱으로 설치할 수 있습니다.</span>
             <span className="install-hint-actions">
-              <button type="button" onClick={() => promptInstall().then((ok) => ok && close()).catch(() => {})}>설치</button>
+              <button type="button" onClick={() => promptInstall().catch(() => {})}>설치</button>
               <button type="button" className="link" onClick={close}>닫기</button>
             </span>
           </div>

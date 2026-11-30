@@ -309,6 +309,7 @@ export default function LineWatchSettings() {
 
   const canEdit = watch?.can_edit ?? false;
   const personalSupported = watch?.rules !== undefined && !!watch?.allowed.support && !!watch.allowed.sides?.length;
+  const hasDraft = draft !== null;
   const rules = draft ?? watch?.rules;
   const personal = personalSupported && Array.isArray(rules);
   const currentRules = Array.isArray(rules) ? rules : [];
@@ -439,9 +440,16 @@ export default function LineWatchSettings() {
       <p className="muted">판정한 봉에서 평행 채널이나 추세선에 닿거나, 종가로 선을 넘으면 알려 드려요. 차트 선과 참고 등급을 켠 수신 채널로 받아볼 수 있어요.</p>
       <fieldset className="line-watch-form" disabled={busy}>
         <label className="line-watch-on">
-          <input type="checkbox" checked={watch.enabled} onChange={() => void save({ enabled: !watch.enabled }, watch.enabled ? "선 알림을 껐어요." : "선 알림을 켰어요.")} />
+          <input type="checkbox" checked={watch.enabled} disabled={hasDraft && !watch.enabled}
+            onChange={() => void save({ enabled: !watch.enabled }, watch.enabled ? "선 알림을 껐어요." : "선 알림을 켰어요.")} />
           <strong>선 알림 받기</strong><span className="muted small">{watch.enabled ? "켜짐" : "꺼짐"}</span>
         </label>
+        {hasDraft && (
+          <p className="muted small" role="status">
+            현재 적용 설정: {watch.rules === null ? "공통 설정" : "종목별 규칙"} · {watch.enabled ? "켜짐" : "꺼짐"}
+            {!watch.enabled && " · 알림을 켜려면 규칙을 먼저 저장해 주세요."}
+          </p>
+        )}
         {personal ? (
           <div className="line-watch-personal">
             <div className="line-watch-actions">
@@ -498,10 +506,10 @@ export default function LineWatchSettings() {
               </button>
             )}
             <div className="line-watch-actions">
-              <button type="button" disabled={draft === null} onClick={() => void save({ rules: currentRules }, "종목별 규칙을 저장했어요.")}>
+              <button type="button" disabled={!hasDraft} onClick={() => void save({ rules: currentRules }, "종목별 규칙을 저장했어요.")}>
                 종목별 규칙 저장
               </button>
-              {draft !== null && <span className="muted small">저장할 변경이 있어요.</span>}
+              {hasDraft && <span className="muted small">저장할 변경이 있어요.</span>}
             </div>
           </div>
         ) : <>

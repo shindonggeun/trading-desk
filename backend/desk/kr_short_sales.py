@@ -97,6 +97,7 @@ def parse_kis_trades(body: dict) -> list[TradeRow]:
     if not isinstance(rows, list):
         raise TypeError("KIS short sales: no output2 list")
     trades: dict[date, TradeRow] = {}
+    conflicting_days: set[date] = set()
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -116,9 +117,20 @@ def parse_kis_trades(body: dict) -> list[TradeRow]:
                     quoted > 0 and not 1 / _KIS_RATIO_FACTOR <= ours / quoted <= _KIS_RATIO_FACTOR):
                 log.warning("KIS short sales %s: share %.4f%% vs KIS %s%%, dropped", day, ours, quoted)
                 short = total = None
+        if day in conflicting_days:
+            continue
+        candidate = TradeRow(day, short, total)
         kept = trades.get(day)
-        if kept is None or kept.short_value_krw is None:
-            trades[day] = TradeRow(day, short, total)
+        if kept is None:
+            trades[day] = candidate
+            continue
+        candidate_rank, kept_rank = _kis_trade_rank(candidate), _kis_trade_rank(kept)
+        if candidate_rank > kept_rank:
+            trades[day] = candidate
+        elif candidate_rank == kept_rank == 2 and kept != candidate:
+            # KIS does not identify revision order among rows for the same trading day.
+            conflicting_days.add(day)
+            trades[day] = TradeRow(day, None, None)
     return list(trades.values())
 
 
@@ -171,6 +183,13 @@ def _trade_point(row: TradeRow) -> dict:
     if type(short) is not int or type(total) is not int or not 0 <= short <= total:
         return _point(row.as_of)
     return _point(row.as_of, short / total * 100, "available")
+
+
+def _kis_trade_rank(row: TradeRow) -> int:
+    """Rank complete amounts first and keep a known zero denominator as a fallback."""
+    if row.total_value_krw == 0:
+        return 2 if row.short_value_krw == 0 else 1
+    return 2 if _trade_point(row)["status"] == "available" else 0
 
 
 def _balance_point(row: BalanceRow) -> dict:

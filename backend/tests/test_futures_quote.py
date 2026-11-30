@@ -396,10 +396,57 @@ def test_the_api_answers_from_the_collectors_values_without_calling_kis(redis):
     both, five, night = asyncio.run(go())
     assert asked.calls == [] and len(collected.calls) == 2 + 3          # two quotes, three minute pages
     assert both["sessions"]["night"]["as_of"] == five["as_of"] == night["as_of"] == "2026-11-16T22:23:00+09:00"
+    assert both["fetched_at"] == night["fetched_at"] == night["as_of"]
+    assert both["source_updated_at"] is night["source_updated_at"] is None
+    assert "fetched_at" not in five and "source_updated_at" not in five
     assert (both["current"], both["price"], both["sessions"]["day"]["price"]) == ("night", 782.75, 789.35)
     assert five["interval"] == "5m" and len(five["bars"]) == 53            # 18:00 .. 22:20, cut in the api
     assert five["bars"][0]["t"].startswith("2026-11-16T18:00")
     assert sc.stats()["writes"] == 3 and sc.stats()["skipped"] == 0         # every value round-trips JSON
+
+
+@pytest.mark.parametrize("from_bars, bar_at", [
+    (False, None), (True, "2026-11-17T06:00:00+09:00"), (True, None),
+])
+def test_legacy_redis_quote_recovers_only_times_with_evidence(redis, from_bars, bar_at):
+    asked = FakeRest(fail=True)
+    api = fq.FuturesQuote(asked, now=lambda: at("2026-11-17", "06:40"), is_open=is_open)
+    as_of = "2026-11-17T06:30:00+09:00" if from_bars else "2026-11-17T05:59:30+09:00"
+    legacy = {"supported": True, "error": None, "stale": False, "source": "kis", "session": "night",
+              "session_date": "2026-11-16", "market": "closed", "as_of": as_of, "price": 782.75}
+    if from_bars:
+        legacy["from_bars"] = True
+    if bar_at is not None:
+        legacy["bar_at"] = bar_at
+
+    async def go():
+        key = "quote:night:2026-11-16"
+        await sc.aput(fq.SHARED_NS, key, {"value": legacy, "ttl": fq.CACHE_CLOSED_SEC}, fq.CACHE_CLOSED_SEC)
+        demand.configure("api")
+        return await api.quote("night")
+
+    assert asyncio.run(go()) == {**legacy, "fetched_at": None if from_bars else as_of, "source_updated_at": bar_at}
+    assert asked.calls == [] and sc.stats()["writes"] == 1
+
+
+def test_the_collectors_bar_stand_in_shares_the_bar_time_without_a_fetch_time(redis):
+    collector = fq.FuturesQuote(ClosedEmpty(), now=lambda: at("2026-11-17", "06:30"), is_open=is_open)
+    asked = FakeRest(fail=True)
+    api = fq.FuturesQuote(asked, now=lambda: at("2026-11-17", "06:40"), is_open=is_open)
+
+    async def go():
+        key = "quote:night:2026-11-16"
+        demand.configure("collector")
+        await collector.serve(key)
+        shared, _, _ = await sc.aget(fq.SHARED_NS, key)
+        demand.configure("api")
+        return shared["value"], await api.quote("night")
+
+    shared, got = asyncio.run(go())
+    assert asked.calls == [] and got == shared
+    assert got["from_bars"] is True and got["fetched_at"] is None
+    assert got["source_updated_at"] == got["bar_at"] == "2026-11-17T06:00:00+09:00"
+    assert got["as_of"] == "2026-11-17T06:30:00+09:00"
 
 
 def test_every_read_in_the_api_marks_its_key_a_shared_answer_too(redis):
@@ -461,6 +508,8 @@ def test_a_failed_fetch_is_not_shared_and_the_last_good_one_stays(redis):
     own, shared = asyncio.run(go())
     assert own["stale"] is True and len(rest.calls) == 3
     assert shared["stale"] is False and shared["price"] == 782.75 and asked.calls == []
+    assert own["fetched_at"] == shared["fetched_at"] == shared["as_of"]
+    assert own["source_updated_at"] is shared["source_updated_at"] is None
     assert sc.stats()["writes"] == 1
 
 
@@ -511,6 +560,8 @@ def test_the_held_close_reaches_the_api_and_stays_held_there(redis):
     assert (night["price"], night["change_pct"], night["held_at"]) == (782.75, -0.84, "2026-11-17T05:59:30+09:00")
     assert len(_cm(asked)) == 1 and again["held"] is True and again["price"] == 782.75
     assert again["held_at"] == "2026-11-17T05:59:30+09:00" and not again.get("from_bars")
+    assert night["fetched_at"] == again["fetched_at"] == again["held_at"]
+    assert night["source_updated_at"] is again["source_updated_at"] is None
 
 
 def test_the_apis_own_stand_in_gives_way_to_the_collectors_close_within_a_minute(redis):
@@ -537,6 +588,9 @@ def test_the_apis_own_stand_in_gives_way_to_the_collectors_close_within_a_minute
 
     cold, early, late = asyncio.run(go())
     assert cold["from_bars"] is True and early["from_bars"] is True     # its own answer, inside FALLBACK_SEC
+    assert cold["source_updated_at"] == early["source_updated_at"] == cold["bar_at"] == "2026-11-17T06:00:00+09:00"
+    assert cold["fetched_at"] is early["fetched_at"] is None
+    assert cold["as_of"] == "2026-11-17T06:30:00+09:00"
     assert late["held"] is True and late["price"] == 782.75 and "from_bars" not in late
     assert sc.stats()["writes"] == 1                                     # the api's own answers are not shared
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { WatchboardGroup, WatchboardResponse } from "../marketWatchboard";
 import MarketWatchboardPanel from "./MarketWatchboardPanel";
 
@@ -10,7 +10,7 @@ type LoadResult = {
   error: string | null;
 };
 
-export default function MarketWatchboardScreen({ load }: { load: LoadWatchboard }) {
+export default function MarketWatchboardScreen({ load, diagnosis }: { load: LoadWatchboard; diagnosis?: ReactNode }) {
   const [group, setGroup] = useState<WatchboardGroup>("semiconductors");
   const [result, setResult] = useState<LoadResult | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -33,6 +33,7 @@ export default function MarketWatchboardScreen({ load }: { load: LoadWatchboard 
   const active = result?.group === group ? result : null;
   return (
     <MarketWatchboardPanel
+      diagnosis={diagnosis}
       group={group}
       onGroupChange={(next) => {
         if (next !== group) {

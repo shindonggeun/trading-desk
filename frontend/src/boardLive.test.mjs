@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { pending, remember, replayOver } from "./liveReplay.ts";
 
 // boardLive.ts 는 Vite 처럼 확장자 없이 import 한다("./ticker") — node 시험에서는 .ts 를 붙여 찾는다
 registerHooks({
@@ -80,6 +81,52 @@ test("실시간 quote 는 정규장 칸에만 — 추정 칸은 그대로", () =
   assert.equal(applyQuote(board, q("AAPL", 99)), undefined);
   const spec = boardLive(["NVDA", "AAPL"]);
   assert.equal(spec.apply(board, q("AAPL", 99)), undefined);
+});
+
+test("USD/KRW는 같은 가격의 새 시각을 보존하고 뒤늦은 이전 시세를 거른다", () => {
+  const spec = boardLive(["KRW=X"]);
+  const quote = (price, at) => msg("KRW=X", { price, fetched_at: at }, "yahoo");
+  const board = { items: [live("KRW=X", 1450, { quote_source: "yahoo" })] };
+  const newer = spec.apply(board, quote(1450, "2026-11-28T03:00:20Z"));
+  assert.equal(newer.items[0].fetched_at, "2026-11-28T03:00:20Z");
+  assert.equal(spec.apply(newer, quote(1440, "2026-11-28T03:00:10Z")), undefined);
+});
+
+test("끊기기 전에 받은 추정이 더 오래된 REST 시세에 덮이지 않는다", () => {
+  const spec = boardLive(["SOXL"]);
+  const known = estMsg("SOXL", 105, "2026-11-28T03:00:20Z");
+  const older = { items: [est("SOXL", 101, "2026-11-28T03:00:10Z")] };
+  const newer = { items: [est("SOXL", 110, "2026-11-28T03:00:30Z")] };
+  assert.equal(replayOver(older, [known], spec.apply, spec.stamps, true).items[0].price, 105);
+  assert.equal(replayOver(newer, [known], spec.apply, spec.stamps, true), newer);
+});
+
+test("늦거나 반복된 추정으로 REST 복귀가 지연되지 않는다", () => {
+  let now = T0;
+  const spec = boardLive(["SOXL"], () => now);
+  const board = { items: [est("SOXL", 105, "2026-11-28T03:00:00Z")] };
+  spec.received(board, estMsg("SOXL", 105, "2026-11-28T03:00:00Z"));
+  assert.equal(spec.pauseWhen(board), true);
+  now += ESTIMATE_QUIET_MS;
+  spec.received(board, estMsg("SOXL", 105, "2026-11-28T03:00:00Z"));
+  spec.received(board, estMsg("SOXL", 103, "2026-11-28T02:59:59Z"));
+  assert.equal(spec.pauseWhen(board), false);
+});
+
+test("REST 재조정은 늦은 추정 대신 최근 추정을, 실시간·추정은 각 칸에 맞게 사용한다", () => {
+  const spec = boardLive(["SOXL"]);
+  const latest = estMsg("SOXL", 105, "2026-11-28T03:00:20Z");
+  const late = estMsg("SOXL", 104, "2026-11-28T03:00:10Z");
+  const actual = msg("SOXL", { price: 120, fetched_at: "2026-11-28T03:00:25Z" }, "toss");
+  const history = [latest, late, actual].reduce((stored, frame, index) => {
+    const sample = spec.replaySample(frame);
+    return remember(stored, "board:SOXL", sample.key, frame, true, 100 + index, sample.at);
+  }, []);
+  const { before } = pending(history, "board:SOXL", 1000, true);
+  const estimated = { items: [est("SOXL", 101, "2026-11-28T03:00:00Z")] };
+  const regular = { items: [live("SOXL", 101)] };
+  assert.equal(replayOver(estimated, before, spec.apply, spec.stamps, true).items[0].price, 105);
+  assert.equal(replayOver(regular, before, spec.apply, spec.stamps, true).items[0].price, 120);
 });
 
 test("쉬기: 모든 칸이 정규장이거나 최근에 스트림 추정을 받은 칸일 때만", () => {

@@ -34,6 +34,9 @@ export const trading = (it: BoardItem) => it.state === "live" && it.session === 
 const takesEstimate = (it: BoardItem) => it.state === "estimate" || it.state === "unavailable";
 export const isEstimateMessage = (m: Pick<StreamMessage, "source">) => m.source === ESTIMATE_SOURCE;
 const mine = (m: StreamMessage, it: BoardItem) => askedOf([m.key], it.ticker) === m.key;
+const quoteAt = (m: StreamMessage) => (m.payload as StreamQuote | null)?.fetched_at ?? m.observed_at;
+const itemTime = (it: BoardItem) => Date.parse(it.fetched_at ?? "");
+const validPrice = (price: number | null | undefined): price is number => price != null && Number.isFinite(price);
 const pct = (price: number, close: number | null | undefined) =>
   close ? Math.round((price / close - 1) * 10_000) / 100 : null;
 
@@ -50,13 +53,17 @@ export function moveSplit(split: ChangeSplit, price: number, at: string): Change
 /** 실시간 quote — 정규장 칸의 가격만 */
 export function applyQuote(prev: Board, m: StreamMessage): Board | undefined {
   const q = m.payload as StreamQuote | null;
-  if (!q || q.price == null || !Number.isFinite(q.price)) return undefined;
+  if (!q || !validPrice(q.price)) return undefined;
+  const at = quoteAt(m);
+  const time = Date.parse(at);
+  if (!Number.isFinite(time)) return undefined;
   let hit = false;
   const items = prev.items.map((it) => {
-    if (!trading(it) || !mine(m, it) || it.price === q.price) return it;
+    if (!trading(it) || !mine(m, it) || time < itemTime(it)) return it;
+    if (it.price === q.price && time === itemTime(it)) return it;
     hit = true;
     return { ...it, price: q.price!, change_pct: pct(q.price!, it.close) ?? it.change_pct,
-             quote_source: q.source ?? it.quote_source, fetched_at: q.fetched_at ?? m.observed_at };
+             quote_source: q.source ?? it.quote_source, fetched_at: at };
   });
   return hit ? { ...prev, items } : undefined;
 }
@@ -64,15 +71,16 @@ export function applyQuote(prev: Board, m: StreamMessage): Board | undefined {
 /** #999 추정 메시지 — 추정 · 추정 불가 칸을 그 줄로 갈아 끼운다. 이미 가진 것보다 옛 계산은 얹지 않는다 */
 export function applyEstimate(prev: Board, m: StreamMessage): Board | undefined {
   const e = m.payload as EstimatePayload | null;
-  if (!e || e.price == null || !Number.isFinite(e.price)) return undefined;
-  const at = e.fetched_at ?? m.observed_at;
+  if (!e || !validPrice(e.price)) return undefined;
+  const at = quoteAt(m);
+  const time = Date.parse(at);
+  if (!Number.isFinite(time)) return undefined;
   let hit = false;
   const items = prev.items.map((it) => {
     if (!takesEstimate(it) || !mine(m, it)) return it;
     if (it.state === "estimate") {
       if (it.price === e.price && it.fetched_at === at) return it;
-      const was = it.fetched_at ? Date.parse(it.fetched_at) : NaN;
-      if (!Number.isNaN(was) && Date.parse(at) < was) return it;
+      if (time < itemTime(it)) return it;
     }
     hit = true;
     const close = e.close !== undefined ? e.close : it.close;
@@ -96,11 +104,11 @@ export function applyEstimate(prev: Board, m: StreamMessage): Board | undefined 
 
 /** 시세 묶음의 스트림 규칙. 구독자마다 하나(useMemo) — 칸별로 추정 메시지를 마지막으로 받은 시각을 들고 있다 */
 export function boardLive(tickers: string[], now: () => number = Date.now): LiveSpec<Board> {
-  const heard = new Map<string, number>();   // 물은 티커 → 추정 메시지를 받은 시각(ms, 이 탭의 시계)
+  const heard = new Map<string, { sample: number; received: number }>();
   const fresh = (it: BoardItem) => {
     const t = askedOf(tickers, it.ticker);
-    const at = heard.get(t);
-    return at !== undefined && now() - at < ESTIMATE_QUIET_MS;
+    const last = heard.get(t);
+    return last !== undefined && now() - last.received < ESTIMATE_QUIET_MS;
   };
   return {
     channel: "quote",
@@ -109,13 +117,24 @@ export function boardLive(tickers: string[], now: () => number = Date.now): Live
     pauseWhen: (d) => !!d && d.items.length > 0 && d.items.every((it) => trading(it) || (it.state === "estimate" && fresh(it))),
     received: (d, m) => {
       if (!isEstimateMessage(m)) return false;
-      heard.set(m.key, now());
+      const price = (m.payload as EstimatePayload | null)?.price;
+      const sample = Date.parse(quoteAt(m));
+      if (!validPrice(price) || !Number.isFinite(sample)) return false;
+      const item = d?.items.find((it) => mine(m, it));
+      if (item?.state === "estimate" && sample < itemTime(item)) return false;
+      const last = heard.get(m.key);
+      if (!last || sample > last.sample) heard.set(m.key, { sample, received: now() });
       // 정규장 칸에 추정이 왔다 = 그 시장이 막 닫혔다 — 칸의 상태(live → estimate)는 서버가 정하니 REST 로 맞춘다
-      return !!d && d.items.some((it) => trading(it) && mine(m, it));
+      return !!item && trading(item);
     },
     reconcileMs: BOARD_RECONCILE_MS,
-    // #690 지연 실측 — 정규장 칸만(추정 칸은 서버가 계산한 값이라 원천 지연이 아니다)
-    stamps: (d) => d.items.filter(trading).map((it) => ({ key: it.ticker, id: it.price, at: it.fetched_at })),
+    replaySample: (m) => ({
+      key: `${m.key}:${isEstimateMessage(m) ? "estimate" : "quote"}`,
+      at: validPrice((m.payload as StreamQuote | null)?.price) ? Date.parse(quoteAt(m)) : NaN,
+    }),
+    // 추정 시각도 REST 재조정에 쓰되 #690 원천 지연 실측에는 정규장 값만 넣는다.
+    stamps: (d) => d.items.filter((it) => trading(it) || it.state === "estimate")
+      .map((it) => ({ key: it.ticker, id: trading(it) ? it.price : null, at: it.fetched_at })),
   };
 }
 

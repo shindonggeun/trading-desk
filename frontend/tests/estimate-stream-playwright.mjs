@@ -92,13 +92,16 @@ async function eventually(probe, label) {
 
 async function verify(browser, width, scenario) {
   const sessionFixture = sessionFixtures[scenario];
-  const ticker = sessionFixture?.ticker ?? (scenario === "nxt" ? "005930.KS" : "SOXL");
+  const fx = scenario === "fx-order";
+  const favorite = scenario === "favorites";
+  const ticker = sessionFixture?.ticker ?? (fx ? "KRW=X" : scenario === "nxt" ? "005930.KS" : "SOXL");
   const boundary = sessionFixture ? Date.parse(sessionFixture.boundary) : null;
   const at = boundary === null ? timestamp(scenario === "nxt" ? "18" : "21") : boundary - 60_000;
   const mobile = width === 390;
   const initial = estimate(ticker, 42, at - 60_000);
   const rest = {
     nxt: () => nxt(ticker, at - 60_000),
+    "fx-order": () => ({ ...usLive(ticker, 1450, at, "regular", "yahoo", DAY), close: 1440, source: null }),
     "kr-after": () => ({ ...nxt(ticker, at - 60_000), source: initial.source }),
     "us-regular": () => usLive(ticker, 41, at, "regular", "kis", "2026-11-27"),
     "us-overnight": () => usLive(ticker, 43, at, "overnight", "toss", DAY),
@@ -125,8 +128,14 @@ async function verify(browser, width, scenario) {
       if (eventName === "quote" || eventName === "heartbeat") events.add(eventId);
     });
     await cdp.send("Network.enable");
-    await page.goto(`${server.origin}/#/live`);
-    const tile = page.locator(".qb-tile").filter({ has: page.getByText(ticker, { exact: true }) });
+    await page.goto(`${server.origin}/#/${favorite ? "" : "live"}`);
+    if (favorite) {
+      const section = page.locator('[data-section="favorites"]');
+      await section.scrollIntoViewIfNeeded();
+      const toggle = section.locator(".dash-toggle");
+      if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+    }
+    const tile = page.locator(favorite ? ".fav-tile" : ".qb-tile").filter({ has: page.getByText(ticker, { exact: true }) });
     const price = tile.locator(".qb-price");
     const displays = async (value) => {
       if (!await price.count()) return false;
@@ -150,12 +159,26 @@ async function verify(browser, width, scenario) {
       for (const [res] of streams) frame(res, event, { ...data, event_id: id }, id);
       await eventually(() => events.has(id), `Chrome received SSE ${event}/${id}`);
     };
-    const publish = (price) => emit("quote", {
-      kind: "quote", key: ticker, source: "binance-estimate", source_at: iso(now), observed_at: iso(now),
-      payload: { ...estimate(ticker, price, now), close_at: `${DAY}T06:30:00Z` },
+    const publish = (price, sampleAt = now) => emit("quote", {
+      kind: "quote", key: ticker, source: "binance-estimate", source_at: iso(sampleAt), observed_at: iso(now),
+      payload: { ...estimate(ticker, price, sampleAt), close_at: `${DAY}T06:30:00Z` },
     });
 
-    if (boundary !== null) {
+    if (fx) {
+      const publishFx = (price, quotedAt) => emit("quote", {
+        kind: "quote", key: ticker, source: "yahoo", source_at: iso(quotedAt), observed_at: iso(now),
+        payload: { ticker, price, source: "yahoo", fetched_at: iso(quotedAt) },
+      });
+      await advance(2_000);
+      const firstAt = now;
+      await publishFx(1452, firstAt);
+      await shows(1452);
+      await advance(2_000);
+      await publishFx(1452, now);
+      await publishFx(1449, firstAt + 1_000);
+      await advance(250);
+      assert.ok(await displays(1452), "A late USD/KRW quote must not replace the latest value");
+    } else if (boundary !== null) {
       const publishLive = (price, source, quotedAt = now) => emit("quote", {
         kind: "quote", key: ticker, source, source_at: iso(quotedAt), observed_at: iso(now),
         payload: { ticker, price, currency: source === "nxt" ? "KRW" : "USD", source, fetched_at: iso(quotedAt) },
@@ -230,23 +253,39 @@ async function verify(browser, width, scenario) {
       await publish(44);
       await shows(44);
       const badge = page.getByRole("region", { name: "시세판" }).locator(".live-badge");
-      await eventually(async () => (await badge.textContent())?.includes("실시간"), "estimate tile is stream-covered");
+      if (!favorite) {
+        await eventually(async () => (await badge.textContent())?.includes("실시간"), "estimate tile is stream-covered");
+      }
       assert.match(await tile.getAttribute("class"), /qb-est/);
       const restBefore = state.restKeys.length;
       await advance(10_000);
       await publish(45);
       await shows(45);
       assert.equal(state.restKeys.length, restBefore, "Fresh estimate stream should suppress REST");
-      state.rest = estimate(ticker, 51, now + 1);
       const [connection] = state.sockets.keys();
-      if (scenario === "disconnect") {
+      if (scenario === "disconnect" || favorite) {
+        const recentAt = now;
+        await advance(500);
+        await publish(43, recentAt - 2_000);
+        assert.ok(await displays(45), "A late estimate must not replace the latest value");
+        state.rest = estimate(ticker, 40, recentAt - 3_000);
+        const disconnectedRest = page.waitForResponse((r) => {
+          const url = new URL(r.url());
+          return url.pathname === ESTIMATES && url.searchParams.get("tickers") === ticker;
+        });
         state.disconnected = true;
         for (const res of state.sockets.keys()) res.end();
         await advance(10_500);
         await eventually(() => state.sockets.size === 0, "The original quote connection was closed");
+        await disconnectedRest;
+        assert.ok(await displays(45), "An older REST response must not replace the estimate after disconnect");
+        state.rest = estimate(ticker, 51, now + 1);
+        await advance(11_000);
       } else {
+        state.rest = estimate(ticker, 51, now + 1);
+        const recentAt = now;
         await advance(15_000);
-        await emit("heartbeat", { degraded: [] });
+        await publish(43, recentAt - 2_000);
         await advance(14_000);
         await emit("heartbeat", { degraded: [] });
         assert.equal(state.restKeys.length, restBefore, "Estimate under 30 seconds old should still cover the tile");
@@ -258,7 +297,7 @@ async function verify(browser, width, scenario) {
       }
       assert.ok(state.restKeys.length > restBefore, "REST should resume for the same ticker");
     }
-    assert.ok(state.restKeys.every((keys) => keys.length === 1 && keys[0] === ticker));
+    if (!favorite) assert.ok(state.restKeys.every((keys) => keys.length === 1 && keys[0] === ticker));
     assert.equal(await page.evaluate(() => innerWidth), width);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Page overflow");
     assert.deepEqual(errors, []);
@@ -276,7 +315,7 @@ try {
   for (const width of [390, 1440]) {
     const browser = await chromium.launch({ channel: "chrome" });
     try {
-      for (const scenario of ["disconnect", "missing", "nxt", ...Object.keys(sessionFixtures)]) {
+      for (const scenario of ["disconnect", "missing", "favorites", "fx-order", "nxt", ...Object.keys(sessionFixtures)]) {
         await verify(browser, width, scenario);
       }
     } finally {

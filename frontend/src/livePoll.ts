@@ -25,6 +25,8 @@ export type LiveSpec<T> = {
   /** 받은 값의 키 · 동일성 · 시각(시세는 가격 · fetched_at, 수급 · 선물은 fetched_at). #690 지연 실측(marketLatency.ts)과
    *  #866 늦은 REST 응답 위에 스트림 값을 다시 얹을 때 더 오래된 메시지를 거르는 데 쓴다. 없으면 시각 비교 없이 얹는다 */
   stamps?: (data: T) => LatencyStamp[];
+  /** REST 재조정에 사용할 같은 종류의 최신 표본. 지정하지 않으면 마지막 도착 메시지를 기억한다. */
+  replaySample?: (m: StreamMessage) => { key: string; at: number };
   /** #1000 메시지가 도착할 때마다(다시 얹기와 별개 — 한 번씩) 지금 값과 함께. true 면 REST 를 바로 한 번 맞춘다
    *  (ms 에 한 번까지 — 예: 정규장 칸에 추정이 오면 장이 닫힌 것이라 칸 상태를 서버에서 다시 읽는다) */
   received?: (data: T | undefined, m: StreamMessage) => boolean;
@@ -88,7 +90,8 @@ export function useLivePoll<T>(
       wokeAt.current = Date.now();
       poll.refresh(true);
     }
-    applied.current = remember(applied.current, key, m.key, m, !!l.stamps, Date.now());
+    const sample = l.replaySample?.(m);
+    applied.current = remember(applied.current, key, sample?.key ?? m.key, m, !!l.stamps, Date.now(), sample?.at);
     pushPollData<T>(key, (prev) => l.apply(prev, m));
   }, !!key && !!live && (live.keys === null || live.keys.length > 0));
   // 스트림 상태가 바뀔 때마다 REST 를 바로 한 번 — 끊기면(degraded) 그 패널만 폴링으로, 다시 살아나면(ready · 회복)

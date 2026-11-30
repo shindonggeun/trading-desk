@@ -134,7 +134,7 @@ from .broker_issuer_lock import BrokerIssuerLock
 from .consensus import fake_summariser, llm_summariser
 from .db import account_owner_binding, make_engine, migrate, now, require_schema_at_head
 from .db import runs as run_rows
-from .estimate import CANDLE_INTERVALS, BinanceEstimator, naver_overtime, trading_soon
+from .estimate import CANDLE_INTERVALS, BinanceEstimator, EstimateStages, naver_overtime, trading_soon
 from .estimate import SHARED_NS as ESTIMATE_NS
 from .estimate import STREAM_SOURCE as ESTIMATE_SOURCE
 from .favorites import Conflict, Favorites, TooMany
@@ -3766,41 +3766,59 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             raise HTTPException(422, str(exc)) from None
         request.state.timing_note = {"n": len(names)}                   # #858 the slow-request line: no tickers
         gate = asyncio.Semaphore(BOARD_PARALLEL)
+        quotes = asyncio.Semaphore(BOARD_PARALLEL)
+        stages = EstimateStages(asyncio.Semaphore(BOARD_PARALLEL), gate)
+        pipeline = asyncio.Semaphore(2 * BOARD_PARALLEL)  # at most one cohort in each estimate stage
         await _first_trades(names)
 
+        async def read_estimate(ticker: str, us_off_hours: bool, staged: bool = False):
+            ahead = None
+
+            async def read_quote_ahead():
+                async with quotes:
+                    await _quote_ahead(ticker)
+
+            async with gate if staged else nullcontext():
+                if us_off_hours and _off_hours_trade(ticker) is None and await _has_contract(ticker):
+                    # Read the fallback quote beside the estimate only for a supported contract.
+                    ahead = asyncio.create_task(read_quote_ahead())
+                    ahead_tasks.add(ahead)
+                    ahead.add_done_callback(ahead_tasks.discard)
+            est = None
+            try:
+                est = await (estimator.estimate(ticker, stages=stages) if staged else estimator.estimate(ticker))
+                return est, None
+            except Exception as exc:         # noqa: BLE001 - one instrument never fails the board
+                log.warning("board estimate for %s failed: %s", ticker, exc)
+                return None, type(exc).__name__
+            finally:
+                if est is None and ahead is not None:
+                    ahead.cancel()          # no close to compare it against
+
         async def one(ticker: str) -> dict:
-            out = await board_row(ticker)
+            async with gate:
+                session = await sessions.session(calendar, ticker)
+            us = kis_stream.market_of(ticker) == "US"
+            us_off_hours = us and session in ("pre", "post", "overnight")
+            prepared = None
+            if us and session != "regular" and isinstance(estimator, BinanceEstimator):
+                async with pipeline:
+                    prepared = await read_estimate(ticker, us_off_hours, staged=True)
+            out = await board_row(ticker, session, us_off_hours, prepared)
             async with gate:
                 return await with_change_split(estimator, out)
 
-        async def board_row(ticker: str) -> dict:
+        async def board_row(ticker: str, session: str, us_off_hours: bool, prepared) -> dict:
             async with gate:
-                # #250: one session answer; while anything trades the board shows a real price
-                session = await sessions.session(calendar, ticker)
                 est, err, quote, asked = None, None, None, False
                 if session == "regular":
                     # #858 the price is the live quote; the estimator gives only the last close (the change's
                     # base), read alongside it - the contract's marks (Binance) are not asked
                     live.watch(prices, ticker)       # the board's tickers ride the KIS stream too
-                    est, quote = await asyncio.gather(_board_close(ticker), _board_quote(ticker))
+                    est, quote = await asyncio.gather(_board_close(ticker), board_quote(ticker))
                     asked = True
                 if quote is None:                    # off hours, or no quote: the estimate stands in
-                    ahead = None
-                    if (session in ("pre", "post", "overnight") and kis_stream.market_of(ticker) == "US"
-                            and _off_hours_trade(ticker) is None and await _has_contract(ticker)):
-                        # #858 the broker quote the row may take below (#250), read alongside the estimate:
-                        # desk.prices shares the read, so the call below finds it (no contract, no estimate:
-                        # that row never asked for a quote and still does not)
-                        ahead = asyncio.ensure_future(_quote_ahead(ticker))
-                        ahead_tasks.add(ahead)
-                        ahead.add_done_callback(ahead_tasks.discard)
-                    try:
-                        est = await estimator.estimate(ticker)
-                    except Exception as exc:  # noqa: BLE001 - Binance or Yahoo down for this one
-                        est, err = None, type(exc).__name__
-                        log.warning("board estimate for %s failed: %s", ticker, exc)
-                    if est is None and ahead is not None:
-                        ahead.cancel()               # no close to weigh it against: not read when not begun
+                    est, err = prepared if prepared is not None else await read_estimate(ticker, us_off_hours)
                     if est and est.market_state == "open":
                         session = "regular"          # the estimator's own calendar (special days) agrees
                 close = est.last_close if est else None
@@ -3829,7 +3847,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 if session == "regular":
                     if not asked:
                         live.watch(prices, ticker)
-                        if (q := await _board_quote(ticker)) is not None:
+                        if (q := await board_quote(ticker)) is not None:
                             return live_row(q.price, q.source, q.fetched_at)
                 elif session in ("pre", "post") and kis_stream.market_of(ticker) == "KR":
                     # #250: any KRX stock trading on NXT / after hours - not only those with a contract
@@ -3850,12 +3868,18 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     # moved off the close (a quote equal to the close is the close, not an off-hours trade)
                     if (tick := _off_hours_trade(ticker)) is not None:
                         return live_row(tick.price, "kis", tick.received_at)
-                    if (q := await _toss_off_hours(ticker, close)) is not None:
+                    async with quotes:
+                        q = await _toss_off_hours(ticker, close)
+                    if q is not None:
                         return live_row(q.price, "toss", q.fetched_at)
                 if est:
                     return estimate_row(ticker, session, est)
                 return {**row, "state": "unavailable", "price": None, "change_pct": None, "error": err,
                         "quote_source": None, "fetched_at": None}
+
+        async def board_quote(ticker: str):
+            async with quotes:
+                return await _board_quote(ticker)
 
         return {"items": await asyncio.gather(*(one(t) for t in names))}
 

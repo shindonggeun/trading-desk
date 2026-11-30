@@ -136,6 +136,38 @@ python -m tests.sector_prewarm_profile --runs 1 --rebuild-origin empty
 최대 원천 호출, 실패와 캐시 카운터를 대조할 때 `lock_ms`는 겹치는 대기 시간을 포함한다.
 이 세션에는 승인된 운영 읽기 경로 또는 #905 이후 운영 표본이 없어 운영 2초 기준은 미확인이다.
 
+### 승인된 prewarm 수치의 오프라인 대조 (#864)
+
+승인된 수치만 별도 로컬 JSON에 담는다. 파일마다 수집한 API 인스턴스와 빌드 지문을 고정하고,
+`build`에 커밋 SHA를 적는다. `passes`의 각 항목은 아래 필드를 쓴다.
+
+| 필드 | 작성 기준 |
+| --- | --- |
+| `phase` | 기동 시각과 대조해 첫 패스가 확인되면 `restart_first`, 같은 인스턴스의 평상시 패스는 `steady`, 구분할 근거가 없으면 `unknown`. |
+| `prewarm` | 동일 패스의 `at`(시간대 포함), `jobs.sectors`와 `queued.sectors`. 서로 다른 `at`만 넣는다. 큐 값이 기록되지 않았으면 생략한다. 로그의 `(q…)`는 50ms 이상일 때만 나오므로 표시가 없는 값을 0으로 채우지 않는다. |
+| `rebuilds` | 같은 패스에 속한다고 확인한 시장별 재빌드 수치. `market`(`kr`·`us`), `complete`, `lock_ms`, `bars_ms`, `view_ms`, `origin_max_ms`와 확보한 실패 카운터만 넣는다. |
+| `rebuild_capture_complete` | 같은 패스의 모든 재빌드 기록을 확보했음이 확인될 때만 `true`. 뷰가 적중하면 재빌드 행이 없을 수 있다. |
+
+`backend`에서 합성 예제를 재현한다.
+
+```sh
+python -m tests.sector_prewarm_evidence --input tests/fixtures/sector_prewarm_evidence.json
+python -m pytest -q tests/test_sector_prewarm_evidence.py tests/test_sector_prewarm_observability.py tests/test_prewarm.py tests/test_day_sectors.py
+```
+
+2,000ms 기준은 큐를 포함한 `jobs.sectors` 전체에 적용한다. 현재 섹터 잡은 두 시장을 한
+`prewarm.off` 호출에서 순차 처리하므로 `jobs.sectors - queued.sectors`가 큐 이후의 경과 시간이다.
+전체만 기준을 넘으면 큐가 기준 초과에 기여한 경우, 뺀 값도 넘으면 작업 자체도 기준 초과다. 큐 값이
+없으면 전체 판정은 유지하되 원인 구분은 보류한다. 누락과 작업 오류는 통과 건수에 넣지 않는다.
+
+큐 이후 경과에는 작업 호출의 부대 시간과 내부 잠금 대기, 봉 처리 및 뷰 계산이 들어간다.
+`bars_ms`는 캐시 및 원천 처리를 함께 포함하고, `origin_max_ms`는 가장 긴 단일 원천 호출이다.
+시장별 잠금과 병렬 원천 시간을 합산해 전체 원인을 단정하지 않는다. 재빌드 기록 수집이 완전해도
+시장별 `complete: false`는 해당 계산에 불완전한 입력이 있었다는 의미다.
+
+이슈에 남은 2026-11-30 재기동 첫 패스는 6,457ms 중 큐가 2,384ms로, 큐를 빼도 4,073ms였다.
+같은 패스의 재빌드 단계 수치와 평상시 연속 표본이 확보되면 계산·원천 지연과 2초 기준을 추가 대조한다.
+
 ## 백테스트 (2026-11-18, 야후 수정 종가 일봉)
 
 | 시장 | 기간(세션) | 모델 상위 3 적중 | 모델 하위 3 적중 | 모델 순위 상관 | 모델 상위 3 평균 초과 | 기준선 상위 3 적중 | 기준선 하위 3 적중 | 기준선 순위 상관 | 기준선 상위 3 평균 초과 |

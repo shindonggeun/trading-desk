@@ -1,0 +1,23 @@
+# 로컬 Chrome 수급 푸시 인수 검증 (#362)
+
+## 실행
+
+`frontend`에서 빌드한 뒤 설치된 Chrome과 Playwright로 검증한다. Playwright의 `index.mjs` 절대 경로를 전달한다. 필요하면 마지막 인수에 기본값 `15462` 대신 다른 루프백 포트를 지정한다.
+
+```powershell
+npm ci
+npm run build
+node tests/push-acceptance-playwright.mjs 'C:/path/to/playwright/index.mjs'
+```
+
+테스트는 앱의 프록시 설정을 읽지 않는 전용 Vite 미리보기를 열고, 루프백 안에서 합성 API 응답을 제공한다. 새 Chrome 컨텍스트에서 알림 권한을 부여하고 `PushManager`의 구독이 비어 있는지 확인한다. 테스트 페이로드는 CDP를 통해 제품 서비스 워커에 전달한다. 종료 시 브라우저와 미리보기를 함께 닫는다. [CDP ServiceWorker.deliverPushMessage](https://chromedevtools.github.io/devtools-protocol/tot/ServiceWorker/#method-deliverPushMessage)
+
+## 판정 범위
+
+| 단계 | 확인 방법 |
+| --- | --- |
+| 푸시 수신과 알림 생성 | CDP가 보낸 테스트 이벤트를 제품 `sw.js`가 처리한다. Chrome `getNotifications()`에서 제목·본문·태그·아이콘·이동 주소를 확인한다. 시험용 Chrome 프로세스에 `--disable-features=NativeNotifications`를 적용해 브라우저 쪽 알림 저장소를 사용한다. |
+| 클릭 처리와 화면 이동 | 방금 생성한 알림으로 서비스 워커에 합성 `notificationclick`을 보낸다. 테스트는 `waitUntil()`에 등록된 작업을 기다리고, 합성 이벤트에 없는 활성화 권한 때문에 `focus()` 성공을 대신한다. 제품 코드의 클라이언트 검색, 브라우저 탐색과 알림 닫기를 실행하고 기존 탭의 장중 수급 API 응답과 차트 렌더링을 확인한다. |
+| 기기 검증 | Windows 알림 센터의 표시와 실제 클릭, Android Chrome과 iOS 홈 화면 앱의 수신·클릭, 실제 구독·발송 경로는 기기에서 별도로 관측한다. |
+
+이 검사는 수급 해시를 직접 여는 #457의 화면 전환 검사에 앞단의 푸시 처리와 알림 생성 검증을 더한다.

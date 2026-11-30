@@ -360,6 +360,78 @@ def test_the_cached_result_follows_the_runs_table(db_url):
     engine.dispose()
 
 
+def test_a_won_only_summary_skips_fx_until_a_dollar_run_enters_its_scope(db_url):
+    from desk.db import make_engine, migrate
+    from desk.db import runs as runs_t
+
+    migrate(db_url)
+    engine = make_engine(db_url)
+    calls = []
+
+    def rates():
+        calls.append(True)
+        return RATES
+
+    def add(run):
+        with engine.begin() as conn:
+            conn.execute(runs_t.insert().values(**run, trade_date="2026-10-01", status="done",
+                                                outcome_status=run["outcome"]["status"]))
+
+    won = _run("won", ticker="035720.kq")
+    dollar = _run("dollar", ticker="SOXL", entry=100, stop=95, target=110)
+    try:
+        add(won)
+        add({**dollar, "id": "out-of-scope"})
+        desk = paper.Paper(engine, rates, scope=runs_t.c.id != "out-of-scope")
+        assert desk.summary()["trades"]["closed"] == 1
+        assert calls == []
+
+        add(dollar)
+        summary = desk.summary()
+        expected = paper.simulate([won, dollar], paper.DEFAULTS, RATES, NOW)["summary"]
+        assert summary["trades"]["closed"] == 2 and summary["realized_pnl"] == expected["realized_pnl"]
+        trades = desk.trades()["items"]
+        assert {t["run_id"] for t in trades} == {"won", "dollar"}
+        assert next(t["fx"] for t in trades if t["run_id"] == "dollar") == {"entry": 1400.0, "exit": 1500.0}
+        assert calls == [True]
+    finally:
+        engine.dispose()
+
+
+def test_a_dollar_run_added_between_the_stamp_and_plan_read_gets_fx(db_url, monkeypatch):
+    from desk.db import make_engine, migrate
+    from desk.db import runs as runs_t
+
+    migrate(db_url)
+    engine = make_engine(db_url)
+
+    def add(run):
+        with engine.begin() as conn:
+            conn.execute(runs_t.insert().values(**run, trade_date="2026-10-01", status="done",
+                                                outcome_status=run["outcome"]["status"]))
+
+    try:
+        add(_run("won"))
+        desk = paper.Paper(engine, lambda: RATES)
+        read_plans = desk._runs
+
+        def add_dollar_then_read():
+            add(_run("dollar", ticker="SOXL", entry=100, stop=95, target=110))
+            return read_plans()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(desk, "_runs", add_dollar_then_read)
+            immediate = desk.result(NOW)
+
+        assert _trade(immediate, "dollar")["fx"] == {"entry": 1400.0, "exit": 1500.0}
+        assert immediate["summary"]["trades"]["closed"] == 2
+        assert desk._cache is None
+        settled = desk.result(NOW)
+        assert settled == immediate and desk.result(NOW) is settled
+    finally:
+        engine.dispose()
+
+
 def test_the_start_date_is_bounded():
     with pytest.raises(ValueError):
         paper.validate({"start_date": "0001-01-01"}, paper.DEFAULTS)

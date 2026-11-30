@@ -35,7 +35,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.sql import ColumnElement
 
@@ -538,10 +538,12 @@ class Paper:
     # the result ------------------------------------------------------------
     def _stamp(self) -> tuple:
         """What the result depends on in the runs table, read without the plans: a scored, added, finished
-        or deleted run changes it."""
+        or deleted run changes it. Only an empty or entirely KRW scope can skip the FX fetch."""
+        ticker = func.upper(runs_t.c.ticker)
+        domestic = ticker.like("%.KS") | ticker.like("%.KQ")  # market_of's KR suffixes
         q = select(func.count(), func.max(runs_t.c.scored_at), func.max(runs_t.c.finished_at),
                    func.min(runs_t.c.created_at), func.max(runs_t.c.created_at),
-                   func.sum(func.length(runs_t.c.id))).where(*self._source)
+                   func.sum(func.length(runs_t.c.id)), func.max(case((domestic, 0), else_=1))).where(*self._source)
         with self.engine.connect() as conn:
             return tuple(conn.execute(q).one())
 
@@ -555,7 +557,7 @@ class Paper:
     def _key(self, now: datetime) -> tuple[tuple, dict, tuple, dict[str, float]]:
         settings = self.settings()
         stamp = self._stamp()
-        rates = self.rates()
+        rates = self.rates() if stamp[-1] else {}
         key = (settings["version"], stamp, len(rates), max(rates) if rates else None, _kst_day(now))
         return key, settings, stamp, rates
 
@@ -569,13 +571,19 @@ class Paper:
             key, settings, stamp, rates = self._key(now)
             if self._cache and self._cache[0] == key:
                 return self._cache[1]
-            got = simulate(self._runs(), settings, rates, now, self.name_of)
+            runs = self._runs()
+            # A dollar run can arrive between the stamp and the plans query.
+            needs_uncached_fx = not stamp[-1] and any(market_of(run["ticker"]) == "US" for run in runs)
+            if needs_uncached_fx:
+                rates = self.rates()
+            got = simulate(runs, settings, rates, now, self.name_of)
             scored = stamp[1]
             if scored is not None and scored.tzinfo is None:
                 scored = scored.replace(tzinfo=UTC)
             out = {"meta": {"as_of": _iso(now), "scored_at": _iso(scored) if scored else None,
                             "settings_version": settings["version"]}, **got}
-            self._cache = (key, out)
+            if not needs_uncached_fx:
+                self._cache = (key, out)
             return out
 
     def summary(self) -> dict:

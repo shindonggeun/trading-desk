@@ -1,12 +1,13 @@
-// node tests/estimate-stream-playwright.mjs <playwright/index.mjs> [loopback-port]
+// node tests/estimate-stream-playwright.mjs <playwright/index.mjs> [loopback-port] [reconnect-favorites]
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { fixtureJson, startFixturePreview } from "./fixture-preview.mjs";
 
-const [playwrightPath, portArg] = process.argv.slice(2);
+const [playwrightPath, portArg, only] = process.argv.slice(2);
 assert.ok(playwrightPath, "Supply the local Playwright index.mjs path");
+assert.ok(!only || only === "reconnect-favorites", "The optional scenario is reconnect-favorites");
 const { chromium } = await import(pathToFileURL(resolve(playwrightPath)));
 const ESTIMATES = "/api/estimates";
 const STREAM = "/api/stream/market";
@@ -20,8 +21,8 @@ const sessionFixtures = {
 };
 
 function estimate(ticker, price, at) {
-  const close = ticker === "SOXL" ? 40 : 68_000;
-  const source = ticker === "SOXL"
+  const close = ticker === "SOXL" ? 40 : ticker === "KORU" ? 48 : 68_000;
+  const source = ticker === "SOXL" || ticker === "KORU"
     ? { kind: "leveraged", contract: "TESTUSDT", basis: "테스트", multiple: 3 }
     : { kind: "binance_perp_mark", contract: "TESTKRUSDT", basis: null, multiple: 1 };
   return {
@@ -61,11 +62,13 @@ function frame(res, event, data, id) {
 let state;
 const server = await startFixturePreview(Number(portArg ?? 15463), (req, res, url) => {
   if (!state || req.method !== "GET") return;
-  if (url.pathname === "/api/favorites") return fixtureJson(res, [{ ticker: state.ticker, name: state.ticker }]);
+  if (url.pathname === "/api/favorites") {
+    return fixtureJson(res, (state.favorites ?? [state.ticker]).map((ticker) => ({ ticker, name: ticker })));
+  }
   if (url.pathname === ESTIMATES) {
     const keys = (url.searchParams.get("tickers") ?? "").split(",");
     state.restKeys.push(keys);
-    return fixtureJson(res, { items: keys.includes(state.ticker) ? [state.rest] : [] });
+    return fixtureJson(res, { items: (state.restRows ?? [state.rest]).filter((item) => keys.includes(item.ticker)) });
   }
   if (url.pathname !== STREAM) return;
   if (state.disconnected) return fixtureJson(res, { detail: "synthetic stream offline" }, 503);
@@ -73,11 +76,12 @@ const server = await startFixturePreview(Number(portArg ?? 15463), (req, res, ur
   const channels = (url.searchParams.get("channels") ?? "").split(",");
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" });
   res.flushHeaders();
+  const tickers = (url.searchParams.get("tickers") ?? "").split(",");
   if (channels.includes("quote")) {
-    sockets.set(res, (url.searchParams.get("tickers") ?? "").split(","));
+    sockets.set(res, tickers);
     res.once("close", () => sockets.delete(res));
   }
-  frame(res, "ready", { degraded: [] });
+  if (!tickers.includes(state.holdReadyFor)) frame(res, "ready", { degraded: [] });
   return true;
 });
 
@@ -93,7 +97,8 @@ async function eventually(probe, label) {
 async function verify(browser, width, scenario) {
   const sessionFixture = sessionFixtures[scenario];
   const fx = scenario === "fx-order";
-  const favorite = scenario === "favorites";
+  const reconnect = scenario === "reconnect-favorites";
+  const favorite = scenario === "favorites" || reconnect;
   const ticker = sessionFixture?.ticker ?? (fx ? "KRW=X" : scenario === "nxt" ? "005930.KS" : "SOXL");
   const boundary = sessionFixture ? Date.parse(sessionFixture.boundary) : null;
   const at = boundary === null ? timestamp(scenario === "nxt" ? "18" : "21") : boundary - 60_000;
@@ -135,14 +140,16 @@ async function verify(browser, width, scenario) {
       const toggle = section.locator(".dash-toggle");
       if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
     }
-    const tile = page.locator(favorite ? ".fav-tile" : ".qb-tile").filter({ has: page.getByText(ticker, { exact: true }) });
-    const price = tile.locator(".qb-price");
-    const displays = async (value) => {
+    const tileFor = (symbol) => page.locator(favorite ? ".fav-tile" : ".qb-tile")
+      .filter({ has: page.getByText(symbol, { exact: true }) });
+    const tile = tileFor(ticker);
+    const displays = async (value, symbol = ticker) => {
+      const price = tileFor(symbol).locator(".qb-price");
       if (!await price.count()) return false;
       const number = (await price.textContent())?.trim().split(/\s/)[0].replaceAll(",", "");
       return Number(number) === value;
     };
-    const shows = (value) => eventually(() => displays(value), `${width}px ${scenario}: ${ticker} displays ${value}`);
+    const shows = (value, symbol = ticker) => eventually(() => displays(value, symbol), `${width}px ${scenario}: ${symbol} displays ${value}`);
     await eventually(async () => {
       // Let the app schedule its initial poll and debounced subscription on the paused clock.
       await page.clock.runFor(100);
@@ -158,13 +165,56 @@ async function verify(browser, width, scenario) {
       assert.ok(streams.length, "No matching real EventSource connection");
       for (const [res] of streams) frame(res, event, { ...data, event_id: id }, id);
       await eventually(() => events.has(id), `Chrome received SSE ${event}/${id}`);
+      return id;
     };
-    const publish = (price, sampleAt = now) => emit("quote", {
-      kind: "quote", key: ticker, source: "binance-estimate", source_at: iso(sampleAt), observed_at: iso(now),
-      payload: { ...estimate(ticker, price, sampleAt), close_at: `${DAY}T06:30:00Z` },
+    const quote = (symbol, price, sampleAt) => ({
+      kind: "quote", key: symbol, source: "binance-estimate", source_at: iso(sampleAt), observed_at: iso(now),
+      payload: { ...estimate(symbol, price, sampleAt), close_at: `${DAY}T06:30:00Z` },
     });
+    const publish = (price, sampleAt = now) => emit("quote", quote(ticker, price, sampleAt));
 
-    if (fx) {
+    if (reconnect) {
+      const retainedAt = now;
+      const retained = quote(ticker, 45, retainedAt);
+      const retainedId = await emit("quote", retained);
+      await shows(45);
+
+      const setVisible = async (visible) => {
+        await page.evaluate((visible) => {
+          Object.defineProperty(document, "visibilityState", { configurable: true, value: visible ? "visible" : "hidden" });
+          Object.defineProperty(document, "hidden", { configurable: true, value: !visible });
+          document.dispatchEvent(new Event("visibilitychange"));
+        }, visible);
+        await advance(350);
+      };
+      await setVisible(false);
+      await eventually(() => state.sockets.size === 0, "Hidden tab closes the original quote connection");
+      await advance(3_100); // Let the cached /api/favorites GET expire before the visible refresh.
+
+      // Another device adds KORU while the tab is hidden. Its replacement batch
+      // starts with older REST prices for SOXL and KORU.
+      const added = "KORU";
+      state.favorites = [ticker, added];
+      state.restRows = [estimate(ticker, 43, retainedAt - 2_000), estimate(added, 50, retainedAt - 2_000)];
+      state.holdReadyFor = added;
+      await setVisible(true);
+      const currentSocket = () => [...state.sockets].find(([, keys]) => keys.includes(ticker) && keys.includes(added))?.[0];
+      await eventually(async () => {
+        await advance(100);
+        return !!currentSocket() && await displays(43) && await displays(50, added);
+      }, "Replacement favorites and its REST prices are displayed");
+
+      // The server uses the same event ID when it replays the retained SOXL
+      // snapshot, alongside KORU's independent first snapshot, before ready.
+      const res = currentSocket();
+      const addedId = `fixture-${++seq}`;
+      frame(res, "quote", { ...retained, event_id: retainedId }, retainedId);
+      frame(res, "quote", { ...quote(added, 52, now), event_id: addedId }, addedId);
+      frame(res, "ready", { degraded: [] });
+      await eventually(() => events.has(addedId), "Chrome received reconnect snapshots");
+      await shows(52, added);
+      await shows(45);
+    } else if (fx) {
       const publishFx = (price, quotedAt) => emit("quote", {
         kind: "quote", key: ticker, source: "yahoo", source_at: iso(quotedAt), observed_at: iso(now),
         payload: { ticker, price, source: "yahoo", fetched_at: iso(quotedAt) },
@@ -315,7 +365,8 @@ try {
   for (const width of [390, 1440]) {
     const browser = await chromium.launch({ channel: "chrome" });
     try {
-      for (const scenario of ["disconnect", "missing", "favorites", "fx-order", "nxt", ...Object.keys(sessionFixtures)]) {
+      for (const scenario of only ? [only]
+        : ["disconnect", "missing", "favorites", "fx-order", "nxt", ...Object.keys(sessionFixtures), "reconnect-favorites"]) {
         await verify(browser, width, scenario);
       }
     } finally {

@@ -20,6 +20,7 @@ minute and notifies on each, so no client of its own). Toss' daily record can si
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 
 KST = timezone(timedelta(hours=9))
 
@@ -53,18 +54,19 @@ def _side(row: dict, prefix: str) -> dict | None:
     buy, sell = futures_flow._num(row.get(f"{prefix}_shnu_tr_pbmn")), futures_flow._num(row.get(f"{prefix}_seln_tr_pbmn"))
     if buy is None or sell is None:
         return None
-    buy, sell = round(buy * MN), round(sell * MN)
+    buy_krw, sell_krw = buy * MN, sell * MN
+    if not (isfinite(buy_krw) and buy_krw >= 0 and isfinite(sell_krw) and sell_krw >= 0):
+        return None
+    buy, sell = round(buy_krw), round(sell_krw)
     return {"buy": buy, "sell": sell, "net": buy - sell}
 
 
 def record(output, today: str) -> dict | None:
     """Today's record from the answer's ``output`` (Toss' shape, KRW), or None when it lacks a main class or
     nothing traded yet."""
-    rows = output if isinstance(output, list) else [output] if isinstance(output, dict) else []
-    rows = [r for r in rows if isinstance(r, dict)]
-    if not rows:
+    row = output[0] if isinstance(output, list) and output else output
+    if not isinstance(row, dict):
         return None
-    row = rows[0]
     investors = {name: s for name, prefix in CLASSES.items() if (s := _side(row, prefix)) is not None}
     if any(name not in investors for name in REQUIRED) or not any(s["buy"] for s in investors.values()):
         return None

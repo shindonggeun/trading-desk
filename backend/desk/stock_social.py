@@ -198,14 +198,14 @@ def _themes(now: datetime, persisted: dict) -> tuple[list[tuple[datetime, dict]]
     return rows, partial
 
 
-def _observed(row: object, fetched: datetime, now: datetime) -> tuple | None:
+def _observed(row: object, checked_at: datetime, now: datetime) -> tuple | None:
     if not isinstance(row, dict):
         return None
     link = _link(row.get("url"))
     stamp = _at(row.get("seen"))
     title = _clean_title(row.get("title"))
     if (not link or dart_rss.receipt_number(link[0]) or stamp is None or not title
-            or stamp > min(now, fetched + timedelta(minutes=15))):
+            or stamp > min(now, checked_at + timedelta(seconds=macro_news.CLOCK_SKEW_SEC))):
         return None
     return stamp, title, link
 
@@ -260,16 +260,19 @@ def _news(ticker: str, since: datetime, now: datetime, persisted: dict) -> tuple
     rows, partial = _themes(now, persisted)
     observed, candidates = [], []
     for fetched, row in rows:
-        headlines = [observation for raw in row["headlines"][:MAX_ARTICLES // len(rows)]
-                     if (observation := _observed(raw, fetched, now)) is not None]
-        if "headlines_fetched_at" in row:
-            checked_at = _at(row["headlines_fetched_at"])
-        else:
-            # Legacy snapshots can only establish freshness from a valid headline's seen time.
-            checked_at = min(fetched, max(head[0] for head in headlines)) if headlines else None
+        has_artlist_time = "headlines_fetched_at" in row
+        checked_at = _at(row["headlines_fetched_at"]) if has_artlist_time else fetched
         if checked_at is None or checked_at > fetched:
             partial = True
             continue
+        headlines = [observation for raw in row["headlines"][:MAX_ARTICLES // len(rows)]
+                     if (observation := _observed(raw, checked_at, now)) is not None]
+        if not has_artlist_time:
+            if not headlines:
+                partial = True
+                continue
+            # Legacy snapshots can only establish freshness from a valid headline's seen time.
+            checked_at = min(fetched, max(head[0] for head in headlines))
         observed.append(checked_at)
         candidates.extend(item for head in headlines
                           if (item := _item(ticker, head, checked_at, since, now)) is not None)

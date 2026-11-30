@@ -63,9 +63,40 @@ export default function App() {
   const lineWatchScope = useMemo(() => user ? createLineWatchScope() : null, [user]);
   const [config, setConfig] = useState<DeskConfig | null>(null);
   const [offline, setOffline] = useState(false);
+  const retrySession = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let stale = false;
+    let sessionCheck: "checking" | "unavailable" | "settled" = "checking";
+    let retryOnFailure = false;
+
+    const checkSession = async () => {
+      sessionCheck = "checking";
+      try {
+        const me = await api.me();
+        if (stale || sessionCheck !== "checking") return;
+        sessionCheck = "settled";
+        setOffline(false);
+        setUser(me.username);
+      } catch (err) {
+        if (stale || sessionCheck !== "checking" || err instanceof Unauthorized) return;
+        sessionCheck = "unavailable";
+        setOffline(true);
+        if (retryOnFailure) {
+          retryOnFailure = false;
+          void checkSession();
+        }
+      }
+    };
+    const retry = () => {
+      if (!stale && sessionCheck === "unavailable") void checkSession();
+    };
+    const onOnline = () => {
+      // 네트워크 복귀 이벤트가 기존 요청의 실패보다 먼저 올 수 있다.
+      if (sessionCheck === "checking") retryOnFailure = true;
+      else retry();
+    };
+
     const onSessionChange = (event: StorageEvent) => {
       if (event.key !== SESSION_CHANGE_KEY || !event.newValue) return;
       stale = true;
@@ -74,19 +105,21 @@ export default function App() {
       setUser(undefined);
       window.location.reload();
     };
+    retrySession.current = retry;
     window.addEventListener("storage", onSessionChange);
-    setUnauthorizedHandler(() => { if (!stale) setUser(null); });
-    api
-      .me()
-      .then((me) => { if (!stale) setUser(me.username); })
-      .catch((err) => {
-        if (stale || err instanceof Unauthorized) return;
-        setOffline(true);
-        setUser(null);
-      });
+    window.addEventListener("online", onOnline);
+    setUnauthorizedHandler(() => {
+      if (stale) return;
+      sessionCheck = "settled";
+      setOffline(false);
+      setUser(null);
+    });
+    void checkSession();
     return () => {
       stale = true;
+      retrySession.current = null;
       window.removeEventListener("storage", onSessionChange);
+      window.removeEventListener("online", onOnline);
     };
   }, []);
 
@@ -223,7 +256,13 @@ export default function App() {
       <ChartMemoAccount.Provider value={user ?? null}>
       <SectionBoundary key={JSON.stringify([user, route.split("?")[0]])} fallback={<main className="page-loading"><ChunkFailed /></main>}>
       <Suspense fallback={<main className="page-loading"><p className="empty-state">화면 불러오는 중…</p></main>}>
-      {user === undefined ? null : user === null ? (
+      {user === undefined ? offline && (
+        <main className="card login-card">
+          <h2>연결을 확인해 주세요</h2>
+          <p className="muted small">서버에 연결하면 로그인 상태를 다시 확인할 수 있습니다.</p>
+          <button type="button" onClick={() => retrySession.current?.()}>다시 시도</button>
+        </main>
+      ) : user === null ? (
         <LoginForm onLoggedIn={(name) => {
           setOffline(false);
           setUser(name);

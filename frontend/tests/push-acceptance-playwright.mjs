@@ -2,15 +2,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { preview } from "vite";
+import { fixtureJson, startFixturePreview } from "./fixture-preview.mjs";
 
 const [playwrightPath, portArg] = process.argv.slice(2);
 assert.ok(playwrightPath, "Supply the local Playwright index.mjs path");
 const port = Number(portArg ?? 15462);
-assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535, "Use a local port between 1024 and 65535");
-const origin = `http://127.0.0.1:${port}`;
 
 const date = "2026-11-30";
 const times = ["09:05", "09:10"].map((time) => `${date}T${time}:00+09:00`);
@@ -28,29 +26,11 @@ const payload = {
 const { chromium } = await import(pathToFileURL(resolve(playwrightPath)));
 
 const requests = [];
-const fixtures = {
-  "/api/auth/me": { username: "fixture", otp_enabled: false },
-  "/api/runs": { items: [] },
-  "/api/market/flow/intraday": intraday,
-};
-const server = await preview({
-  root: fileURLToPath(new URL("../", import.meta.url)),
-  configFile: false, // The app's preview proxy must stay out of the fixture, including SW-originated requests.
-  preview: { host: "127.0.0.1", port, strictPort: true },
-  plugins: [{
-    name: "push-acceptance-fixture",
-    configurePreviewServer(previewServer) {
-      previewServer.middlewares.use((req, res, next) => {
-        const { pathname } = new URL(req.url ?? "/", origin);
-        if (!pathname.startsWith("/api/")) return next();
-        requests.push([req.method, pathname]);
-        const fixture = req.method === "GET" && fixtures[pathname];
-        res.writeHead(fixture ? 200 : 503, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        res.end(JSON.stringify(fixture || { detail: "synthetic fixture" }));
-      });
-    },
-  }],
+const server = await startFixturePreview(port, (req, res, { pathname }) => {
+  requests.push([req.method, pathname]);
+  if (req.method === "GET" && pathname === "/api/market/flow/intraday") return fixtureJson(res, intraday);
 });
+const { origin } = server;
 
 let browser;
 try {
@@ -134,6 +114,6 @@ try {
   try {
     await browser?.close();
   } finally {
-    await new Promise((resolve, reject) => server.httpServer.close((error) => error ? reject(error) : resolve()));
+    await server.close();
   }
 }

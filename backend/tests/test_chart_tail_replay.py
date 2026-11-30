@@ -21,6 +21,8 @@ def _record(case, result, observed_at, reference=None):
         decision = "delayed_source"
     elif not result["live"]:
         decision = "last_trade_only"
+    elif result["state"] == "price_only":
+        decision = "bar_preserved"
     elif trade_at is None:
         decision = "no_trade_reference"
     elif trade_session != result["session"]:
@@ -48,8 +50,9 @@ def _record(case, result, observed_at, reference=None):
     return decision
 
 
-def _quote(ticker, source, last, read_at, fetched_at):
+def _quote(ticker, source, last, trade_at, read_at, fetched_at):
     prices = Prices(source=source, bars=[last], series="toss")
+    prices.q.traded_at = _iso(trade_at)
     prices.q.fetched_at = _iso(read_at)
     desk = LiveBars(prices, Estimator("open"), _session("regular"), now=lambda: fetched_at)
     result = asyncio.run(desk.get(ticker, "5m"))
@@ -71,7 +74,7 @@ def test_live_chart_tail_uses_an_independent_trade_reference_at_the_five_second_
     read_at = trade_at + timedelta(seconds=1)
     fetched_at = trade_at + timedelta(seconds=2)
     base_bar = _bar(bucket)
-    prices, result = _quote(ticker, source, base_bar, read_at, fetched_at)
+    prices, result = _quote(ticker, source, base_bar, trade_at, read_at, fetched_at)
     assert result["state"] == "updated" and result["bar"]["at"] == _iso(bucket)
     assert result["price"] == result["bar"]["close"] == prices.q.price == 101.0
     assert result["delay_sec"] == 1 and base_bar["close"] == 100.5
@@ -87,8 +90,8 @@ def test_live_chart_tail_uses_an_independent_trade_reference_at_the_five_second_
 
 @pytest.mark.parametrize(("turn_at", "seconds_before_bucket", "trade_session", "expected"), [
     ("2026-11-23T10:05:00", 0, "regular", "within_5s"),
-    ("2026-11-23T10:05:00", 1, "regular", "previous_bucket"),
-    ("2026-11-23T09:30:00", 1, "pre", "different_session"),
+    ("2026-11-23T10:05:00", 1, "regular", "bar_preserved"),
+    ("2026-11-23T09:30:00", 1, "pre", "bar_preserved"),
 ])
 def test_chart_rollover_labels_the_reference_bucket_and_session_separately(
     turn_at, seconds_before_bucket, trade_session, expected,
@@ -98,9 +101,13 @@ def test_chart_rollover_labels_the_reference_bucket_and_session_separately(
     trade_at = bucket - timedelta(seconds=seconds_before_bucket)
     read_at = bucket + timedelta(seconds=1)
     fetched_at = bucket + timedelta(seconds=2)
-    prices, result = _quote("SOXL", "kis", prior_bar, read_at, fetched_at)
-    assert result["state"] == "appended" and result["bar"]["at"] == _iso(bucket)
-    assert result["bar"]["close"] == prices.q.price and prior_bar["close"] == 100.5
+    prices, result = _quote("SOXL", "kis", prior_bar, trade_at, read_at, fetched_at)
+    if expected == "within_5s":
+        assert result["state"] == "appended" and result["bar"]["at"] == _iso(bucket)
+        assert result["bar"]["close"] == prices.q.price
+    else:
+        assert result["state"] == "price_only" and result["bar"] == prior_bar
+    assert prior_bar["close"] == 100.5 and result["price"] == prices.q.price
     assert _record("rollover", result, bucket + timedelta(seconds=4), (trade_at, trade_session, 101.0)) == expected
 
 
@@ -109,6 +116,7 @@ def test_samsung_nxt_trade_and_closed_last_price_are_distinct_from_an_estimate()
     prior_bar = _bar(bucket)
     prices = Prices(bars=[prior_bar])
     nxt = Estimator("nxt")
+    nxt.est.anchor_at = _iso(bucket)
     nxt.est.fetched_at = _iso(bucket + timedelta(seconds=2))
     desk = LiveBars(prices, nxt, _session("post"), now=lambda: bucket + timedelta(seconds=3))
     result = asyncio.run(desk.get("005930.KS", "5m"))

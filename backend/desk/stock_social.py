@@ -262,8 +262,14 @@ def _news(ticker: str, since: datetime, now: datetime, persisted: dict) -> tuple
     for fetched, row in rows:
         headlines = [observation for raw in row["headlines"][:MAX_ARTICLES // len(rows)]
                      if (observation := _observed(raw, fetched, now)) is not None]
-        # Outside market hours a newer timeline can carry old headlines without an ArtList request.
-        checked_at = min(fetched, max((head[0] for head in headlines), default=fetched))
+        if "headlines_fetched_at" in row:
+            checked_at = _at(row["headlines_fetched_at"])
+        else:
+            # Legacy snapshots can only establish freshness from a valid headline's seen time.
+            checked_at = min(fetched, max(head[0] for head in headlines)) if headlines else None
+        if checked_at is None or checked_at > fetched:
+            partial = True
+            continue
         observed.append(checked_at)
         candidates.extend(item for head in headlines
                           if (item := _item(ticker, head, checked_at, since, now)) is not None)
@@ -287,7 +293,7 @@ def _news(ticker: str, since: datetime, now: datetime, persisted: dict) -> tuple
             counts[publisher] += 1
             sample.append(row)
     score = None
-    if not rows:
+    if not observed:
         status, reason = "unavailable", "news_source_unavailable"
     elif source["status"] == "stale" or (not sample and any(row["stale"] for row in evidence)):
         status, reason = "stale", "news_snapshot_stale"
@@ -310,7 +316,8 @@ def _news(ticker: str, since: datetime, now: datetime, persisted: dict) -> tuple
         score = round(50 + sum(row["contribution"] for row in sample), 1)
     public = {"status": status, "score": score, "sample_count": len(sample), "publisher_count": len(counts),
               "reason": reason, "updated_at": _time(newest)}
-    evidence.sort(key=lambda r: (r["stale"], -abs(r["contribution"] or 0), -r["_stamp"].timestamp(), r["url"]))
+    evidence.sort(key=lambda r: (r["stale"], r["weight"] is None, -abs(r["contribution"] or 0),
+                                 -r["_stamp"].timestamp(), r["url"]))
     items = [{key: round(val, 3) if key in {"weight", "contribution"} and val is not None else val
               for key, val in row.items() if not key.startswith("_")} for row in evidence[:MAX_HEADLINES_OUT]]
     return public, source, items

@@ -117,7 +117,8 @@ PYTHONIOENCODING=utf-8 .venv/Scripts/python -m desk.cli day-call backtest --mark
 ```
 
   서버에서 바로 돌릴 때는 `--krx-db`. 둘 다 없으면 리포트 `answers.kospi` 가 `yahoo` 다.
-- 운영 채점: 장 마감 30분 뒤 채점할 때 KRX 에 그날이 있으면 KRX 로, 없으면 야후로 채점하고 `outcome.answer_source` 에 적는다. 야후로 채점한 국장 판정은 다음 영업일 08:30 뒤 KRX 가 올라오면 다시 채점하고(최근 14일), 둘이 0.1% 넘게 다르거나 적중이 뒤집히면 야후 정답을 `outcome.yahoo_answer` 에 남긴다. 검증 구간 백필(`day-call backfill`)도 KRX 정답으로 채점하고, 그 기간 중 야후로 채점된 국장 판정을 KRX 로 다시 채점한다.
+- 운영 채점: 장 마감 30분 뒤 채점할 때 채점 시각까지 수집한 KRX 행이 있으면 KRX 로, 없으면 야후로 채점하고 `outcome.answer_source` 에 적는다. 야후로 채점한 국장 판정은 다음 영업일 08:30 뒤 KRX 가 올라오면 다시 채점하고(최근 14일), 둘이 0.1% 넘게 다르거나 적중이 뒤집히면 야후 정답을 `outcome.yahoo_answer` 에 남긴다. 검증 구간 백필(`day-call backfill`)도 KRX 정답으로 채점하고, 그 기간 중 야후로 채점된 국장 판정을 KRX 로 다시 채점한다.
+  채점과 재채점은 DB의 수집 시각(`fetched_at`)까지 확인한다. 이 시각은 수집기가 기록한 시각이다. 기존 내보내기 파일에는 원천의 실제 공표 시각이 없다.
 
 #### #604 국장 표본 비교와 KRX 재현
 

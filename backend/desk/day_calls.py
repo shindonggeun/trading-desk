@@ -195,7 +195,7 @@ class DayCalls:
 
     def _series(self, now: datetime) -> dict:
         """The bars, fetched once for a pass: the scoring right after the calls reuses them."""
-        if self._fetched and now - self._fetched[0] < SHARE_FOR:
+        if self._fetched and timedelta(0) <= now - self._fetched[0] < SHARE_FOR:
             return self._fetched[1]
         series = fetch_series(self.candles)
         self._with_krx(series, now)
@@ -207,7 +207,7 @@ class DayCalls:
         has, so the Korean answers are KRX's open and close. The features keep Yahoo's bars. Without
         rows (no key yet), or when anything here fails, the answers read Yahoo's bars as before."""
         try:
-            rows = day_call_krx.load_db(self.engine, now.date() - timedelta(days=KRX_READ_DAYS))
+            rows = day_call_krx.load_db(self.engine, now.date() - timedelta(days=KRX_READ_DAYS), observed_by=now)
             check = day_call_krx.apply(series, rows)
         except Exception:  # the calls and the scoring go on with Yahoo's bars
             log.warning("day calls: KRX answers not available", exc_info=True)
@@ -279,7 +279,7 @@ class DayCalls:
             return 0                     # a row KRX cannot answer must not fetch Yahoo every tick
         first = now.date() - timedelta(days=days)
         try:
-            krx_days = set(day_call_krx.load_db(self.engine, first))
+            krx_days = set(day_call_krx.load_db(self.engine, first, observed_by=now))
         except Exception:  # noqa: BLE001
             return 0
         if not krx_days:

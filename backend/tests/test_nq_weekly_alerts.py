@@ -1,4 +1,5 @@
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
@@ -14,7 +15,7 @@ from desk import nq_weekly_alerts as alerts
 from desk.account_owner import AccountOwnerStore
 from desk.auth import Auth
 from desk.db import make_engine, migrate, nq_weekly_deliveries, users
-from desk.notify_channels import ChannelRateLimited, ChannelStopped, ChannelUnknown, Telegram
+from desk.notify_channels import ChannelRateLimited, ChannelStopped, ChannelStore, ChannelUnknown, Telegram
 from desk.nq_weekly_ledger import Ledger
 from desk.nq_weekly_signal import DEFAULT_SETTINGS
 from desk.privacy import (
@@ -26,6 +27,8 @@ from desk.privacy import (
     ProcessPolicy,
 )
 from tests.test_favorites import OTHER, _app, _login
+from tests.test_notify_channels import _Http
+from tests.test_nq_weekly_signal import _rows, _source
 
 WEEK = date(2026, 11, 2)
 CONFIRMED = datetime(2026, 11, 8, 23, tzinfo=UTC)
@@ -133,6 +136,76 @@ def test_a_rate_limit_survives_service_restart(state, monkeypatch):
     assert all(row["status"] == "sent" for row in ledger.latest(rule))
     assert "26.00" in telegram.sent[0]["body"] and "123.00" in telegram.sent[0]["body"]
     assert telegram.sent[0]["url"] == "/#/charts?t=NQ%3DF&iv=1w"
+
+
+def test_confirmed_weekly_alert_reaches_telegram_once_after_rate_limit(state, monkeypatch):
+    ledger, rule = state
+    rule = ledger.save(rule.owner, {**ENABLED, "price_conditions": ["bollinger"]}, CONFIRMED - timedelta(days=1))
+    # Place the shared fixture's first oversold edge at the week after WEEK.
+    rows = [{**row, "at": (WEEK + timedelta(weeks=index - 40)).isoformat()}
+            for index, row in enumerate(_rows()[:43])]
+    now, bars = CONFIRMED, rows[:-1]
+
+    async def candles(ticker, interval, count):
+        assert (ticker, interval, count) == ("NQ=F", "1w", alerts.signal.FETCH_WEEKS)
+        return _source(bars, now)
+
+    prices = SimpleNamespace(candles=candles)
+    store = ChannelStore(ledger.engine)
+    http = _Http((429, {"ok": False, "parameters": {"retry_after": 120}}), (200, {"ok": True}))
+    with http.client() as client:
+        telegram = Telegram("synthetic", "test-chat", "https://desk.test", client=client)
+        monkeypatch.setattr(notify, "channel", {"telegram": telegram}.get)
+        svc = alerts.Service(ledger, prices, store, lambda: None, now=lambda: now)
+        store.set_prefs("telegram", enabled=True, kinds={"nq_alert": True, "tone_warning": False})
+        assert svc.channels(rule) == [{"channel": "telegram", "status": "disabled", "needs_reconnect": False}]
+        store.set_prefs("telegram", kinds={"tone_warning": True})
+        assert svc.channels(rule) == [{"channel": "telegram", "status": "ready", "needs_reconnect": False}]
+
+        asyncio.run(svc.step())
+        confirmed = CONFIRMED + timedelta(weeks=1)
+        now, bars = confirmed - timedelta(seconds=1), rows
+        asyncio.run(svc.step())
+        assert ledger.latest(rule) == [] and http.requests == []
+
+        now = confirmed
+        asyncio.run(svc.step())
+        [request] = http.requests
+        assert (request.method, request.url.host, request.url.path) == (
+            "POST", "api.telegram.org", "/botsynthetic/sendMessage",
+        )
+        body = json.loads(request.content)
+        assert body["chat_id"] == "test-chat"
+        text = body["text"].splitlines()
+        assert text[:4] == [
+            "중요 · 나스닥100 선물 주봉 과매도 겹침",
+            "기준 주 2026-11-09 · 확정 NQ=F 주봉",
+            "Wilder RSI(14) 28.37 (기준 ≤ 30)",
+            "지지 1개 충족 (최소 1개) · 볼린저 하단 106.88",
+        ]
+        assert text[-1] == "https://desk.test/#/charts?t=NQ%3DF&iv=1w"
+        [limited] = ledger.latest(rule)
+        retry_at = now + timedelta(seconds=120)
+        assert (limited["channel"], limited["status"], limited["attempts"], limited["retry_at"]) == (
+            "telegram", "rate_limited", 1, retry_at.isoformat(),
+        )
+
+        restarted = alerts.Service(Ledger(ledger.engine, ledger.policy), prices, ChannelStore(ledger.engine),
+                                   lambda: None, now=lambda: now)
+        now = retry_at - timedelta(seconds=1)
+        asyncio.run(restarted.step())
+        assert http.requests == [request] and restarted.ledger.latest(rule) == [limited]
+
+        now = retry_at
+        asyncio.run(restarted.step())
+        assert len(http.requests) == 2 and json.loads(http.requests[-1].content) == body
+        [sent] = restarted.ledger.latest(rule)
+        assert (sent["status"], sent["attempts"], sent["retry_at"]) == ("sent", 2, None)
+
+        after_success = alerts.Service(Ledger(ledger.engine, ledger.policy), prices, ChannelStore(ledger.engine),
+                                       lambda: None, now=lambda: now)
+        asyncio.run(after_success.step())
+        assert len(http.requests) == 2 and after_success.ledger.latest(rule) == [sent]
 
 
 def test_claimed_on_restart_becomes_unknown_without_replaying(state, monkeypatch):

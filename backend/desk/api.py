@@ -154,7 +154,7 @@ from .market_flow import MarketFlow
 from .open_fill import OpenFill
 from .owner_attestation import TossAttestationStore, TossSource
 from .portfolio import Portfolio
-from .prices import INTERVALS, PriceSource, kis_quote, stale_ok
+from .prices import BROKER_MAX_COUNT, INTERVALS, PriceSource, kis_quote, off_broker, stale_ok
 from .privacy import OwnerResources, PolicyChanged, ProcessPolicy
 from .program_latest import ProgramLatest
 from .related import collect as collect_related
@@ -196,6 +196,7 @@ BATCH_PARALLEL_BARS = 8  # bars (candles · estimate-candles) are light and cach
 # the levels hold every Yahoo permit and the quote board waits). (The estimated bars still read their daily
 # closes on the default executor: as before.)
 BATCH_PARALLEL_CANDLES = 12
+BATCH_PARALLEL_TOSS_DAILY = 6  # short daily reads can wait for Toss independently of Yahoo
 # #858 batch items worked on at once for the whole app, over the kinds' own gates: in the dashboard's first-look
 # burst their thread work (Yahoo reads and parsing, levels) took every thread of the loop's default executor (20 at
 # 16 CPUs) and every other route's to_thread queued behind it (a chart, the paper desk: 2-3 s). Measured on a cold
@@ -3490,6 +3491,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     batch_gates = {k: asyncio.Semaphore(BATCH_PARALLEL_CANDLES if k == "candles"
                                         else BATCH_PARALLEL_BARS if k == "estimate-candles" else BATCH_PARALLEL)
                    for k in ("bottom-zone", "candles", "levels", "playbooks", "projection", "gaps", "estimate-candles")}
+    toss_daily_gate = asyncio.Semaphore(BATCH_PARALLEL_TOSS_DAILY)
     screen_gate = asyncio.Semaphore(SCREEN_PARALLEL)     # #858 over the kinds' gates (taken last)
 
     @app.get("/api/batch/{kind}")
@@ -3522,11 +3524,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         request.state.timing_note = {"kind": kind, "n": len(names)}    # #858 the slow-request line: no tickers
         gate = batch_gates[kind]
         screen = nullcontext() if kind == "candles" else screen_gate     # #874 its reads: SOURCE's threads
+        toss_daily = (kind == "candles" and (not interval or interval == "1d") and count <= BROKER_MAX_COUNT
+                      and getattr(getattr(prices, "broker", None), "name", None) == "toss")
 
         stale = BATCH_STALE_SEC if kind == "candles" else 0.0
 
         async def one(ticker: str) -> tuple[str, dict]:
-            async with gate, screen:
+            item_gate = toss_daily_gate if toss_daily and not off_broker(ticker) else gate
+            async with item_gate, screen:
                 try:
                     with stale_ok(stale):
                         return ticker, await fn(ticker)

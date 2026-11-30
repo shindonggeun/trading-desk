@@ -364,8 +364,8 @@ async def fetch_theme(gdelt: Gdelt, theme: Theme, now: datetime, *, headlines_to
     list and keeps the previous pass's headlines; ``keep(theme_id, volume, tones)`` gets the raw
     timelines to record (desk.macro_history) before the optional article list."""
     try:
-        volume = _rows(await gdelt.get(theme.query, "TimelineVolRaw", "7d"), "article")
-        tones = _rows(await gdelt.get(theme.query, "TimelineTone", "72h"), "tone")
+        volume = _rows(await gdelt.get(theme.query, "TimelineVolRaw", f"{macro_history.VOLUME_WINDOW_DAYS}d"), "article")
+        tones = _rows(await gdelt.get(theme.query, "TimelineTone", f"{macro_history.TONE_WINDOW_HOURS}h"), "tone")
         if keep is not None:
             try:
                 await asyncio.to_thread(keep, theme.id, volume, tones)     # #859 file writes, off the loop
@@ -565,7 +565,7 @@ class Cache:
 
                     def keep(tid, volume, tones):
                         nonlocal timelines_kept
-                        macro_history.record(history, tid, volume, tones)
+                        macro_history.record(history, tid, volume, tones, at=now or datetime.now(UTC))
                         timelines_kept = True
 
                     try:

@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -17,31 +17,35 @@ def _hours(start: datetime, n: int, value):
     return [{"date": (start + timedelta(hours=i)).strftime("%Y%m%dT%H%M%SZ"), "value": value(i)} for i in range(n)]
 
 
-def test_hours_fold_into_days_and_the_cut_oldest_day_is_left_out():
-    vol = _hours(datetime(2026, 11, 14, 20, tzinfo=UTC), 30, lambda i: 10)    # 14th: 4 h (cut), 15th: 24 h, 16th: 2 h
+def test_hours_fold_into_days_and_use_each_requests_utc_cutoff():
+    volume_edge = [{"date": "20261110T230000Z", "value": 100}]
+    vol = volume_edge + _hours(datetime(2026, 11, 14, 20, tzinfo=UTC), 30, lambda i: 10)
     tone = _hours(datetime(2026, 11, 14, 20, tzinfo=UTC), 30, lambda i: -2.0 if i < 16 else -4.0)
-    v, t = mh.daily(vol, tone)
-    assert v == {"2026-11-15": 240.0, "2026-11-16": 20.0}
+    at = datetime(2026, 11, 18, 5, tzinfo=timezone(timedelta(hours=9)))  # Nov 17 at 20:00 UTC
+    v, t = mh.daily(vol, tone, at=at)
+    assert v == {"2026-11-14": 40.0, "2026-11-15": 240.0, "2026-11-16": 20.0}
     # 15th: 12 h at -2 and 12 h at -4, weighted by the equal counts -> -3
     assert t == {"2026-11-15": -3.0, "2026-11-16": -4.0}
-    assert mh.daily([], []) == ({}, {})
+    assert mh.daily([], [], at=at) == ({}, {})
 
 
 def test_tone_is_weighted_by_the_hours_article_counts():
     start = datetime(2026, 11, 15, tzinfo=UTC)
     vol = [{"date": "20261114T230000Z", "value": 1}] + _hours(start, 2, lambda i: [30, 10][i])
     tone = [{"date": "20261114T230000Z", "value": 0}] + _hours(start, 2, lambda i: [-1.0, -5.0][i])
-    assert mh.daily(vol, tone)[1] == {"2026-11-15": -2.0}          # (30x-1 + 10x-5) / 40
+    assert mh.daily(vol, tone, at=NOW)[1] == {"2026-11-15": -2.0}          # (30x-1 + 10x-5) / 40
 
 
 def test_record_upserts_by_day_in_the_files_news_history_reads(tmp_path):
-    vol = _hours(datetime(2026, 12, 30, 22, tzinfo=UTC), 28, lambda i: 5)   # 30th (cut) .. 31st .. Jan 1st
-    tone = _hours(datetime(2026, 12, 30, 22, tzinfo=UTC), 28, lambda i: 1.5)
-    assert mh.record(tmp_path, "fed", vol, tone) == 4
+    points_start = datetime(2026, 12, 31, tzinfo=UTC)
+    vol = _hours(points_start, 26, lambda i: 5)
+    tone = _hours(points_start, 26, lambda i: 1.5)
+    assert mh.record(tmp_path, "fed", vol, tone, at=datetime(2027, 1, 2, 2, tzinfo=UTC)) == 4
     assert json.loads((tmp_path / "fed.vol.2026.json").read_text()) == {"2026-12-31": 120.0}
     assert json.loads((tmp_path / "fed.vol.2027.json").read_text()) == {"2027-01-01": 10.0}
-    # a later pass overwrites the same day and keeps the others
-    mh.record(tmp_path, "fed", _hours(datetime(2026, 12, 31, 23, tzinfo=UTC), 25, lambda i: 2), [])
+    # The later pass corrects Jan 1 without overwriting Dec 31 with a single cutoff-day hour.
+    later = _hours(datetime(2026, 12, 31, 23, tzinfo=UTC), 25, lambda i: 2)
+    mh.record(tmp_path, "fed", later, [], at=datetime(2027, 1, 7, 23, tzinfo=UTC))
     assert json.loads((tmp_path / "fed.vol.2027.json").read_text()) == {"2027-01-01": 48.0}
     assert json.loads((tmp_path / "fed.vol.2026.json").read_text()) == {"2026-12-31": 120.0}
     loaded = news_history.load(tmp_path, first_year=2026)
@@ -51,7 +55,7 @@ def test_record_upserts_by_day_in_the_files_news_history_reads(tmp_path):
 
 def test_export_copies_the_files(tmp_path):
     src = tmp_path / "src"
-    mh.record(src, "fed", _hours(datetime(2026, 11, 14, tzinfo=UTC), 48, lambda i: 1), [])
+    mh.record(src, "fed", _hours(datetime(2026, 11, 14, tzinfo=UTC), 48, lambda i: 1), [], at=NOW)
     assert mh.export(src, tmp_path / "out") == 1 and (tmp_path / "out" / "fed.vol.2026.json").exists()
 
 
@@ -156,7 +160,7 @@ def test_the_export_command_copies_from_the_live_history_dir(tmp_path, monkeypat
     from desk import cli
 
     monkeypatch.setattr(m, "CACHE_FILE", tmp_path / "cache" / "macro_news.json")
-    mh.record(m.CACHE.history_dir(), "fed", _hours(datetime(2026, 11, 14, tzinfo=UTC), 48, lambda i: 1), [])
+    mh.record(m.CACHE.history_dir(), "fed", _hours(datetime(2026, 11, 14, tzinfo=UTC), 48, lambda i: 1), [], at=NOW)
     assert cli.main(["news-history", "export", "--dir", str(tmp_path / "out")]) == 0
     assert (tmp_path / "out" / "fed.vol.2026.json").exists() and "1 file(s)" in capsys.readouterr().out
     assert cli.main(["news-history", "export", "--dir", str(tmp_path / "o2"), "--src", str(tmp_path / "none")]) == 1

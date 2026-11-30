@@ -16,9 +16,10 @@ START = datetime.fromisoformat(f"{DAY}T00:10:00+00:00")
 class Provider:
     """Per-pass request allowance, with exact timeline responses after every cooldown."""
 
-    def __init__(self, allowance, retry_after=None):
+    def __init__(self, allowance, retry_after=None, *, sparse=False):
         self.allowance = allowance
         self.retry_after = retry_after
+        self.sparse = sparse
         self.calls = []
 
     def __call__(self, request):
@@ -28,10 +29,9 @@ class Provider:
             return httpx.Response(429, headers=headers)
         mode = self.calls[-1][1]
         series, value = ("Article Count", 8) if mode == "TimelineVolRaw" else ("Average Tone", -2)
-        return httpx.Response(200, json={"timeline": [{"series": series, "data": [
-            {"date": "20261120T230000Z", "value": value},
-            {"date": "20261121T000000Z", "value": value},
-        ]}]})
+        dates = ["20261121T000000Z"] if self.sparse else ["20261120T230000Z", "20261121T000000Z"]
+        data = [{"date": stamp, "value": value} for stamp in dates]
+        return httpx.Response(200, json={"timeline": [{"series": series, "data": data}]})
 
     async def refresh(self, cache, now, rss):
         async with httpx.AsyncClient(transport=httpx.MockTransport(self)) as client:
@@ -57,12 +57,13 @@ def _coverage(root):
     }
 
 
-def test_two_accepted_requests_per_pass_fill_eight_themes_without_overwriting(tmp_path):
+@pytest.mark.parametrize("sparse", [False, True])
+def test_two_accepted_requests_per_pass_fill_eight_themes_without_overwriting(tmp_path, sparse):
     path = tmp_path / "cache.json"
     cache = macro_news.Cache(cache_file=path)
     keys = [theme.id for theme in macro_news.THEMES]
     macro_history.record_daily(cache.history_dir(), keys[0], {"2026-11-19": 40}, {"2026-11-19": 0.5})
-    first = Provider(2, "7200")
+    first = Provider(2, "7200", sparse=sparse)
     asyncio.run(first.refresh(cache, START, _rss))
     assert first.calls == [
         (macro_news.THEMES[0].query, "TimelineVolRaw"),
@@ -79,7 +80,7 @@ def test_two_accepted_requests_per_pass_fill_eight_themes_without_overwriting(tm
     assert not cooling.calls and cache.themes[keys[0]] == saved
 
     for i, theme in enumerate(macro_news.THEMES[1:], start=1):
-        provider = Provider(2, "7200")
+        provider = Provider(2, "7200", sparse=sparse)
         asyncio.run(provider.refresh(cache, START + timedelta(hours=i * 2), _rss))
         assert provider.calls[:2] == [(theme.query, "TimelineVolRaw"), (theme.query, "TimelineTone")]
         assert len(provider.calls) == (3 if i < len(keys) - 1 else 2)

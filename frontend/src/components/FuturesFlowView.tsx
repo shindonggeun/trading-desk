@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { api } from "../api";
 import { krwShort, price } from "../format";
 import type { FuturesFlow, FuturesInvestor, FuturesOptions } from "../types";
-import { optionDeltaAmount, optionSampleStamp, optionsAsOf, putCallLine, PUT_CALL_TIP } from "../optionFlow";
+import { optionDeltaAmount, optionSampleIsCurrent, optionSampleStamp, optionsAsOf, putCallLine, PUT_CALL_TIP } from "../optionFlow";
 import FuturesHistoryView from "./FuturesHistoryView";
 import { useLivePoll } from "../livePoll";
 import LiveBadge from "./LiveBadge";
@@ -94,7 +94,9 @@ function OptionFlow({ data, refreshFailed }: { data: FuturesFlow; refreshFailed:
   if (!o) return data.options_error ? <p className="muted small">옵션: {data.options_error}</p> : null;
   const line = putCallLine(o.foreign_put_minus_call_mn);
   const inst = putCallLine(o.institution_put_minus_call_mn);
-  const foreignIntraday = o.comparison?.intraday?.foreign_delta_mn;
+  const comparison = o.comparison;
+  const foreignIntraday = comparison?.intraday?.foreign_delta_mn;
+  const current = optionSampleIsCurrent(data, refreshFailed);
   const asOf = optionsAsOf(data, refreshFailed);
   const tone = (v: number | null | undefined) => (v == null || v === 0 ? "" : v > 0 ? "up" : "down");
   const cell = (side: FuturesInvestor | undefined) => (
@@ -109,7 +111,12 @@ function OptionFlow({ data, refreshFailed }: { data: FuturesFlow; refreshFailed:
         <p className="opt-lean small" title={PUT_CALL_TIP}>
           {line && <>
             외국인 풋 − 콜 <strong>{line.value}</strong>
-            {foreignIntraday != null && <> · 장중 <strong>{optionDeltaAmount(foreignIntraday)}</strong></>}
+            {comparison && foreignIntraday != null && (
+              <>
+                {" · "}{!current && <><time dateTime={comparison.trade_date}>{comparison.trade_date}</time>{" "}</>}
+                장중 <strong>{optionDeltaAmount(foreignIntraday)}</strong>
+              </>
+            )}
             <span className="muted"> · {line.lean}</span>
           </>}
           {inst && <>{line ? " · 기관 " : "기관 풋 − 콜 "}<strong>{inst.value}</strong></>}
@@ -129,7 +136,7 @@ function OptionFlow({ data, refreshFailed }: { data: FuturesFlow; refreshFailed:
         </tbody>
       </table>
       {data.options_error && <p className="muted small">{data.options_error}</p>}
-      {o.comparison && <OptionComparison comparison={o.comparison} />}
+      {comparison && <OptionComparison comparison={comparison} />}
       {(line || inst || o.comparison) && (
         <details className="opt-help small muted">
           <summary>풋 − 콜 값 읽는 법</summary>

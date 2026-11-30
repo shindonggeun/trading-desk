@@ -97,6 +97,7 @@ try {
     const card = page.locator("#market-flow");
     const interest = card.locator(".fut-grid > div").filter({ has: page.getByText("미결제약정", { exact: true }) }).locator("dd");
     const pane = card.getByRole("region", { name: "코스피200 옵션 투자자별 순매수" });
+    const lean = pane.locator(".opt-lean");
     const table = pane.getByRole("table", { name: /^옵션 순매수/ });
     const deltas = pane.getByRole("table", { name: /^풋 − 콜 변화/ });
     async function show(data, first = false) {
@@ -186,9 +187,27 @@ try {
     assert.match(await table.innerText(), /2026-11-30 15:44 마지막 값 · 장외/);
     assert.match(await deltas.innerText(), /거래일 2026-11-30/);
 
+    const cachedAt = "2026-11-30T15:50:00+09:00";
+    await show({
+      ...normal, market_open: false, fetched_at: cachedAt, freshness: { live: true, fetched_at: cachedAt },
+      options: { ...closedOptions, as_of: cachedAt },
+    });
+    assert.match(await table.innerText(), /2026-11-30 15:50 마지막 정상값 · 새 표본 대기/);
+    assert.equal(await lean.locator("time").getAttribute("datetime"), comparison.trade_date);
+
     await show({ ...normal, fetched_at: "2026-12-01T08:45:30+09:00", options: closedOptions });
     assert.match(await table.innerText(), /2026-11-30 15:44 마지막 정상값 · 새 표본 대기/);
     assert.match(await deltas.innerText(), /거래일 2026-11-30/);
+
+    await show({
+      ...normal, fetched_at: "2026-12-01T08:45:50+09:00", options: closedOptions, options_error: reason,
+      price: { ...normal.price, open_interest: 120000, open_interest_change: -3456 },
+    });
+    assert.equal((await interest.innerText()).replace(/\s+/g, " "), "120,000계약 (-3,456계약)");
+    assert.match(await lean.innerText(), /외국인 풋 − 콜 \+9억\s+· 2026-11-30 장중 \+1억\s+· 풋 쪽 순매수가 더 많아요/);
+    assert.equal(await table.locator("caption time").getAttribute("datetime"), closeAt);
+    assert.match(await table.innerText(), /2026-11-30 15:44 마지막 정상값/);
+    await pane.getByText(reason, { exact: true }).waitFor();
 
     const nextAt = "2026-12-01T08:46:00+09:00";
     await show({ ...normal, fetched_at: nextAt, options: {

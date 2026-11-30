@@ -8,10 +8,10 @@ are folded into days and upserted into the files desk.news_history reads
 them as they are. The directory sits next to the macro_news snapshot (the ``tradingagents_home``
 volume on the server); ``python -m desk.cli news-history export --dir ...`` copies it out.
 
-A window's oldest day is cut off by the window itself (7 days back from now starts mid-day), so it is
-left out: a later pass would otherwise overwrite a whole day with a part of it. Today is written and
-rewritten by every pass, so the day's last pass leaves the most of it - and the next day's window
-covers it whole.
+The UTC day at each request window's lower edge is left out so a later pass cannot overwrite a whole
+day with a partial one. Sparse responses may begin after that edge and their first observed day is
+kept. Today is written and rewritten by every pass, so the day's last pass leaves the most of it -
+and the next day's window covers it whole.
 
 #485 (2): this address's GDELT mostly refuses, and a refused pass reads Google News RSS instead. Those
 passes are kept too, by day, in the same layout under ``<dir>/google-news/``: the day's count of the
@@ -28,9 +28,12 @@ import json
 import logging
 import shutil
 from collections import defaultdict
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 SOURCES = ("gdelt", "google-news")
+VOLUME_WINDOW_DAYS = 7
+TONE_WINDOW_HOURS = 72
 
 
 def source_dir(root: Path | str, source: str = "gdelt") -> Path:
@@ -56,28 +59,27 @@ def _day(raw: str) -> str | None:
     return f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}" if len(raw) >= 8 and raw[:8].isdigit() else None
 
 
-def daily(volume: list[dict], tones: list[dict]) -> tuple[Series, Series]:
+def daily(volume: list[dict], tones: list[dict], *, at: datetime) -> tuple[Series, Series]:
     """Hourly timelines -> per-day article count (the hours summed) and tone (the hours' tones weighted
-    by their article counts where known, else plain). Each window's oldest (partial) day is dropped."""
+    by their article counts where known, else plain). Exclude each window's UTC edge day."""
+    utc_at = at.astimezone(UTC)
+    vol_edge = (utc_at - timedelta(days=VOLUME_WINDOW_DAYS)).date().isoformat()
+    tone_edge = (utc_at - timedelta(hours=TONE_WINDOW_HOURS)).date().isoformat()
     counts: dict[str, float] = defaultdict(float)
     per_hour: dict[str, float] = {}
     for p in volume:
         d = _day(p.get("date"))
-        if d is not None:
+        if d is not None and d > vol_edge:
             counts[d] += float(p["value"])
             per_hour[str(p.get("date"))] = float(p["value"])
     weighted: dict[str, list[tuple[float, float]]] = defaultdict(list)
     for p in tones:
         d = _day(p.get("date"))
-        if d is not None:
+        if d is not None and d > tone_edge:
             weighted[d].append((float(p["value"]), per_hour.get(str(p.get("date")), 0.0)))
-    first_vol = min(counts) if counts else None
-    vol = {d: round(v, 2) for d, v in counts.items() if d != first_vol}
-    first_tone = min(weighted) if weighted else None
+    vol = {d: round(v, 2) for d, v in counts.items()}
     tone: Series = {}
     for d, pts in weighted.items():
-        if d == first_tone:
-            continue
         total = sum(w for _, w in pts)
         value = sum(v * w for v, w in pts) / total if total > 0 else sum(v for v, _ in pts) / len(pts)
         tone[d] = round(value, 4)
@@ -97,9 +99,9 @@ def _upsert(path: Path, series: Series) -> None:
     tmp.replace(path)
 
 
-def record(root: Path | str, theme_id: str, volume: list[dict], tones: list[dict]) -> int:
+def record(root: Path | str, theme_id: str, volume: list[dict], tones: list[dict], *, at: datetime) -> int:
     """Upsert one theme's GDELT pass into the year files; returns the days written (both modes)."""
-    return record_daily(root, theme_id, *daily(volume, tones))
+    return record_daily(root, theme_id, *daily(volume, tones, at=at))
 
 
 def rss_daily(dated: list[tuple[str, str]], tone_of) -> tuple[Series, Series]:

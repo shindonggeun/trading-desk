@@ -34,6 +34,7 @@ const notify = () => listeners.forEach((listener) => listener());
 
 /** main.tsx 에서 화면을 그리기 전에 한 번 — 이벤트는 페이지를 연 직후에 오고 다시 오지 않는다. */
 export function captureInstallPrompt(): void {
+  window.matchMedia?.("(display-mode: standalone)").addEventListener?.("change", notify);
   window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();          // 브라우저 기본 미니 안내 대신 데스크 버튼으로
     deferred = event as InstallPrompt;
@@ -72,17 +73,21 @@ export function useInstallState(): InstallState {
   return state;
 }
 
-/** 설치 창을 띄운다. 사용자가 수락하면 true. 한 번 쓴 이벤트는 다시 못 쓴다. */
-export async function promptInstall(): Promise<boolean> {
+/** 한 번만 쓸 수 있는 설치 창을 띄우고 두 진입점이 공유하는 결과 안내를 반환한다. */
+export async function promptInstall(): Promise<string | null> {
   const event = deferred;
-  if (!event || prompting || installed || isStandalone()) return false;
+  if (!event || prompting || installed || isStandalone()) return null;
   deferred = null;
   prompting = true;
   notify();
   try {
     await event.prompt();
     const { outcome } = await event.userChoice;
-    return outcome === "accepted";
+    return outcome === "accepted"
+      ? "설치를 요청했습니다. 완료되면 홈 화면 · 앱 목록에서 데스크를 여세요."
+      : "설치를 취소했습니다.";
+  } catch {
+    return "설치 창을 띄우지 못했습니다. 브라우저 메뉴의 '앱 설치'를 써 보세요.";
   } finally {
     prompting = false;
     notify();

@@ -27,17 +27,18 @@ const server = await startFixturePreview(Number(portArg ?? 15466), (req, res, ur
 const settings = server.origin + "/#/settings";
 const authenticated = (response) => response.url() === server.origin + sessionPath && response.ok();
 
-async function offer(page) {
-  await page.evaluate(() => {
+async function offer(page, fail = false) {
+  await page.evaluate((fail) => {
     const choice = new Promise((resolve) => { window.fixtureInstallChoice = resolve; });
     const event = new Event("beforeinstallprompt", { cancelable: true });
     event.prompt = () => {
       window.fixturePromptCalls = (window.fixturePromptCalls ?? 0) + 1;
+      if (fail) return Promise.reject(new Error("synthetic prompt failure"));
       return choice.then(() => {});
     };
     event.userChoice = choice;
     window.dispatchEvent(event);
-  });
+  }, fail);
 }
 
 async function verify(browser, width) {
@@ -58,11 +59,28 @@ async function verify(browser, width) {
     assert.ok((await context.request.get(server.origin + seedPath)).ok());
 
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      const match = window.matchMedia.bind(window);
+      const standalone = Object.assign(new EventTarget(), { matches: false });
+      window.matchMedia = (query) => query === "(display-mode: standalone)" ? standalone : match(query);
+      window.fixtureSetStandalone = (matches) => {
+        standalone.matches = matches;
+        standalone.dispatchEvent(new Event("change"));
+      };
+    });
     await page.goto(settings);
     const section = page.locator("#install");
     const button = section.getByRole("button", { name: "앱으로 설치", exact: true });
     const banner = page.getByRole("region", { name: "앱으로 설치", exact: true });
     await section.getByText(/이 브라우저는 지금 설치 버튼을 주지 않습니다/).waitFor();
+    await offer(page);
+    await button.waitFor();
+    await page.evaluate(() => window.fixtureSetStandalone(true));
+    await section.getByText("앱으로 실행 중이거나 이미 설치했습니다.", { exact: true }).waitFor();
+    assert.equal(await button.count(), 0);
+    assert.equal(await banner.count(), 0);
+    await page.evaluate(() => window.fixtureSetStandalone(false));
+    await button.waitFor();
     for (const [index, outcome] of ["dismissed", "accepted"].entries()) {
       await offer(page);
       await button.waitFor();
@@ -76,9 +94,17 @@ async function verify(browser, width) {
       await page.evaluate((outcome) => window.fixtureInstallChoice({ outcome }), outcome);
       await section.getByText(/이 브라우저는 지금 설치 버튼을 주지 않습니다/).waitFor();
       if (outcome === "dismissed") await section.getByText("설치를 취소했습니다.", { exact: true }).waitFor();
-      if (outcome === "accepted" && !mobile) await section.getByText(/^설치를 요청했습니다/).waitFor();
+      if (outcome === "accepted") {
+        const notice = mobile ? page.getByRole("status") : section;
+        await notice.getByText(/^설치를 요청했습니다/).waitFor();
+      }
     }
     assert.equal(await section.getByText("설치를 취소했습니다.", { exact: true }).count(), 0);
+    if (mobile) {
+      await offer(page, true);
+      await banner.getByRole("button", { name: "설치", exact: true }).click();
+      await page.getByRole("status").getByText(/^설치 창을 띄우지 못했습니다/).waitFor();
+    }
     assert.equal(await section.getByText(/이미 설치했습니다|^설치했습니다/).count(), 0);
     await page.evaluate(() => window.dispatchEvent(new Event("appinstalled")));
     await section.getByText("앱으로 실행 중이거나 이미 설치했습니다.", { exact: true }).waitFor();

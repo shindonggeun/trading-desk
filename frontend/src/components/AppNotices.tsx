@@ -30,6 +30,10 @@ export default function AppNotices() {
   const online = useOnline();
   const install = useInstallState();
   const [hidden, setHidden] = useState(installHintDismissed);
+  const [installNotice, setInstallNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (install === "available" || install === "installed") setInstallNotice(null);
+  }, [install]);
 
   const close = () => {
     dismissInstallHint();
@@ -46,13 +50,16 @@ export default function AppNotices() {
             <b>연결 없음</b> — 인터넷에 다시 연결되면 이어서 불러옵니다. 그 전의 숫자는 오래된 값일 수 있습니다.
           </div>
         )}
+        {installNotice && install === "manual" && (
+          <div className="app-notice notice-info">{installNotice}</div>
+        )}
       </div>
       {offerInstall && (
         <div className="app-notice notice-info install-hint" role="region" aria-label="앱으로 설치">
           <div className="install-hint-row">
             <span>홈 화면에 데스크를 앱으로 설치할 수 있습니다.</span>
             <span className="install-hint-actions">
-              <button type="button" onClick={() => promptInstall().catch(() => {})}>설치</button>
+              <button type="button" onClick={async () => setInstallNotice(await promptInstall())}>설치</button>
               <button type="button" className="link" onClick={close}>닫기</button>
             </span>
           </div>

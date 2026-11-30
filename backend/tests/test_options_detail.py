@@ -90,6 +90,41 @@ def test_preserves_separate_reported_dates_times_and_delays():
     assert result["spot"] == {"price": 101, "as_of": (NOW - timedelta(seconds=25)).isoformat(), "delay_sec": 25}
 
 
+@pytest.mark.parametrize(
+    ("symbol", "side", "strike"),
+    [
+        ("NVDA261113P00105000", "put", 105),
+        ("NVDA  261106P00105000", "put", 110),
+        ("NVDA261106C00105000", "put", 105),
+    ],
+    ids=["different-expiration", "different-strike", "different-side"],
+)
+def test_contradictory_standard_series_cannot_contribute_to_full_expiry_ratios(symbol, side, strike):
+    contracts = (
+        _contract("NVDA  261106C00100000", "call", 100, 10, 40),
+        _contract("NVDA261106P00100000", "put", 100, 15, 20),
+    )
+    mixed = opt.OptionChain(TODAY, (*contracts, _contract(symbol, side, strike, 1000, 1000)))
+    source = Source(chains={TODAY: mixed, LATER: opt.OptionChain(LATER, (
+        _contract("NVDA261113C00100000", "call", 100, 10, 40),
+        _contract("NVDA261113P00100000", "put", 100, 15, 20),
+    ))})
+    service = _service(source)
+
+    async def read():
+        filtered = await service.get("NVDA", TODAY, strike_min=100, strike_max=100)
+        later = await service.get("NVDA", LATER)
+        return filtered, later
+
+    invalid, valid = asyncio.run(read())
+    assert (invalid["status"], invalid["reason"]) == ("unavailable", "chain_unavailable")
+    assert invalid["volume"]["put_call_ratio"] is invalid["oi"]["put_call_ratio"] is None
+    assert invalid["strikes"] == []
+    assert valid["volume"]["put_call_ratio"] == 1.5 and valid["oi"]["put_call_ratio"] == .5
+    assert valid["volume"]["as_of"] is valid["oi"]["as_of"] is None
+    assert valid["volume"]["trade_date"] is valid["oi"]["trade_date"] is None
+
+
 def test_distinguishes_actual_zero_calls_from_partial_and_missing_metrics():
     source = Source(chains={TODAY: _snapshot(
         TODAY, _contract("c1", "call", 100, 0, float("nan")),

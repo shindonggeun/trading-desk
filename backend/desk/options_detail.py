@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 import time
 from collections.abc import Awaitable, Callable, Hashable
 from dataclasses import dataclass
@@ -153,10 +154,12 @@ def _metric_payload(calls: int | None, puts: int | None, status: str, timing: Me
 
 
 FIELDS = ("call_volume", "put_volume", "call_oi", "put_oi")
+_OSI = re.compile(r"[A-Z0-9.]{1,6} *(?P<expiry>[0-9]{6})(?P<side>[CP])(?P<strike>[0-9]{8})")
 
 
 def _summary(chain: OptionChain) -> tuple[dict, dict, list[dict], int]:
     unique: dict[str, tuple[Side, float, int | None, int | None]] = {}
+    expiry_code = chain.expiration.strftime("%y%m%d")
     for contract in chain.contracts:
         if contract.standard is not True:
             continue
@@ -164,8 +167,14 @@ def _summary(chain: OptionChain) -> tuple[dict, dict, list[dict], int]:
         if (not isinstance(contract.symbol, str) or not contract.symbol.strip()
                 or contract.side not in ("call", "put") or strike is None):
             raise ValueError("invalid standard option contract")
+        symbol = contract.symbol.strip()
+        # Recognizable OSI identifiers carry their own series fields. Other provider IDs are opaque.
+        osi = _OSI.fullmatch(symbol)
+        if osi and (osi["expiry"] != expiry_code or osi["side"] != contract.side[0].upper()
+                    or int(osi["strike"]) / 1000 != strike):
+            raise ValueError("option symbol does not match expiration, side or strike")
         row = (contract.side, strike, _count(contract.volume), _count(contract.oi))
-        if unique.setdefault(contract.symbol.strip(), row) != row:
+        if unique.setdefault(symbol, row) != row:
             raise ValueError("conflicting option contract")
 
     groups: dict[float, dict[str, list[int | None]]] = {}

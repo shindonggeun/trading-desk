@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -176,11 +177,41 @@ def _ready(process, client: httpx.Client, role: str) -> str:
             base = f"http://{LOOPBACK}:{port}"
             try:
                 if client.get(base + "/api/health", timeout=1).status_code == 200:
+                    if child.poll() is not None:
+                        pytest.fail(f"{role} exited during health probe (exit code {child.returncode})")
                     return base
             except httpx.TransportError:
                 pass
         time.sleep(0.1)
     pytest.fail(f"{role} never became healthy")
+
+
+@pytest.mark.parametrize("role", ["api", "collector", "analyst"])
+def test_ready_requires_the_probed_process_to_survive_the_health_response(tmp_path, monkeypatch, role):
+    class FakeChild:
+        returncode: int | None = None
+
+        def poll(self):
+            return self.returncode
+
+    child = stopped = FakeChild()
+    port_file = tmp_path / "port"
+    port_file.write_text("12345", encoding="ascii")
+    process_log = tmp_path / "server.log"
+    base = f"http://{LOOPBACK}:12345"
+    monkeypatch.setattr(sys.modules[__name__], "time", SimpleNamespace(monotonic=lambda: 17.0))
+
+    def respond(request):
+        assert str(request.url) == base + "/api/health"
+        if child is stopped:
+            child.returncode = 1
+        return httpx.Response(200, json={"ok": True})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(pytest.fail.Exception, match=rf"{role} exited during health probe \(exit code 1\)"):
+            _ready((child, port_file, process_log), client, role)
+        child = FakeChild()
+        assert _ready((child, port_file, process_log), client, role) == base
 
 
 def _heads(engine):

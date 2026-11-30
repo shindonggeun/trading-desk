@@ -228,7 +228,7 @@ class MarketFlow:
         self.broker = broker
         self.kis = kis                                   # #676 desk.futures_flow.KisRest (shared token) or None
         self._kis_noted: dict[str, str] = {}             # market:why -> the day a KIS fallback was last logged
-        self._kis_verified: dict[str, str] = {}          # market -> the day KIS last passed a real check
+        self._kis_verified: dict[str, str] = {}          # market -> the day of the current successful check
         self._last_kis: dict[str, tuple[dict, datetime]] = {}   # market -> (last KIS record shown, when)
         self._clock = clock
         self._now = now
@@ -383,6 +383,7 @@ class MarketFlow:
             if why:                          # a wrong code, unit or day: Toss, and no held KIS either
                 self._note(market, today, f"not shown: {why}")
                 self._last_kis.pop(market, None)
+                self._kis_verified.pop(market, None)
                 kis_row = None
             elif kis_spot_flow.verified(kis_row, toss_today) and self._kis_verified.get(market) != today:
                 self._kis_verified[market] = today

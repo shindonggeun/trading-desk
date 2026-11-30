@@ -43,6 +43,8 @@ unset TOKEN check_secret
 TOKEN=
 cleanup() {
   local rc=$? status
+  # A TERM during cleanup cannot be reported as a successful check.
+  trap 'rc=143' TERM
   if [ -n "$TOKEN" ]; then
     if ! status="$(printf 'X-Vault-Token: %s\n' "$TOKEN" \
          | curl -q -sS -o /dev/null --write-out '%{http_code}' --connect-timeout 5 --max-time 10 \
@@ -58,6 +60,7 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
 
 # compose 파일이 쓰는 키(주석 줄은 뺀다)와 그중 필수(${KEY:?})
 # shellcheck disable=SC2086  # COMPOSE_FILES 는 공백으로 나눈 목록이다
@@ -78,7 +81,12 @@ vault_login() {
 if [ "$CHECK_ONLY" = 1 ]; then
   TOKEN="$(vault_login | jq -r '.auth.client_token // empty')"
 else
-  vault_login > "$WORK/login.json"
+  if ! vault_login > "$WORK/login.json"; then
+    # A transfer error can follow a complete login body. Revoke an identifiable token, then stop.
+    TOKEN="$(jq -rs 'select(length == 1) | .[0].auth.client_token | strings
+      | select(length > 0 and (test("[[:cntrl:]]") | not))' "$WORK/login.json" 2>/dev/null)" || TOKEN=
+    exit 1
+  fi
   TOKEN="$(jq -r '.auth.client_token // empty' "$WORK/login.json")"
   rm -f "$WORK/login.json"
 fi
@@ -125,13 +133,14 @@ missing="$(comm -23 "$WORK/required" "$WORK/present" | tr '\n' ' ')"
 
 if [ "$CHECK_ONLY" = 1 ]; then exit 0; fi
 
-mkdir -p "$(dirname "$ENV_FILE")"
+# Stage privately on the destination filesystem. Publish only after rendering and permission setting succeed.
 jq -r --rawfile used "$WORK/used" '
   ([39] | implode) as $q
   | ($used | split("\n") | map(select(. != ""))) as $u
   | .data.data | to_entries | map(select(.key | IN($u[]))) | sort_by(.key)[]
-  | .key + "=" + $q + .value + $q' "$WORK/secret.json" > "$ENV_FILE"
-chmod 600 "$ENV_FILE"
+  | .key + "=" + $q + .value + $q' "$WORK/secret.json" > "$WORK/env"
+chmod 600 "$WORK/env"
+mv -fT -- "$WORK/env" "$ENV_FILE"
 
 echo "Vault $VAULT_PATH → env 파일 $(wc -l < "$ENV_FILE" | tr -d ' ')개 키"
 unused="$(comm -13 "$WORK/used" "$WORK/present" | tr '\n' ' ')"

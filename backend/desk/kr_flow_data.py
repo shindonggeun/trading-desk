@@ -16,6 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import krx, market_bus, market_flow, shared_cache
 from .db import instruments, krx_daily, krx_days
+from .kis_stock_flow import ownership_as_of, started_session
 from .kr_flow_board import Publication, RankingDay, Turnover, build_board, ranked_tickers, sessions
 from .krx_etp import isin
 from .universe import KR_SUFFIX
@@ -214,6 +215,11 @@ async def _with_stock_flow(
     if stock is None:
         return sources
     turnover, foreign_flow, ownership = stock
+    if ownership is not None:
+        # An unopened session's daily row can map back to an already closed trade date.
+        # Bound holdings to the request's started session, independently of the last closed trade.
+        cutoff = ownership_as_of(started_session(now))
+        ownership = [row for row in ownership if row.as_of <= cutoff]
     if turnover is not None:
         turnover = [*(sources.turnover or ()), *turnover]
     return replace(sources, turnover=sources.turnover if turnover is None else turnover,

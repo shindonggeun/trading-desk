@@ -15,7 +15,9 @@ from tests.test_kis_stock_flow import (
     MON,
     SEC,
     TUE,
+    WED,
     FakeKis,
+    daily,
     investor,
     investor_row,
     kst,
@@ -249,3 +251,36 @@ def test_flow_board_keeps_the_trade_cutoff_and_ownership_date_independent(db_url
         assert hynix["turnover"]["value_krw"] is None
         assert hynix["participation_status"] == "scope_mismatch"
         assert hynix["participation_pct"] is None
+
+
+@pytest.mark.parametrize(("at", "ownership_day"), [
+    (kst(TUE, 23, 59), MON),
+    (kst(WED, 0, 1), MON),
+    (kst(WED, 9), TUE),
+], ids=["before-midnight", "after-midnight", "next-open"])
+def test_flow_board_bounds_ownership_to_the_started_session(db_url, monkeypatch, at, ownership_day):
+    kis = FakeKis()
+    kis.answers[kis_stock_flow.DAILY_TR] = daily((WED, "70.00"), (TUE, "50.00"))
+    read = kr_flow_data.read
+
+    async def read_at(engine, market, days, favorites, now, **options):
+        return await read(engine, market, days, favorites, at, **options)
+
+    monkeypatch.setattr(kr_flow_data, "read", read_at)
+    with _login(_app(db_url, stock_flow=service(kis, at))) as owner:
+        assert owner.post("/api/favorites", json={"ticker": f"{SEC}.KS"}).status_code in (200, 201, 204)
+        response = owner.get(URL, params={"market": "kospi", "days": 2})
+        assert response.status_code == 200
+
+    board = response.json()
+    assert board["latest_session"] == TUE.isoformat()
+    item, = board["favorites"]["items"]
+    current = item["history"][-1]
+    assert current["turnover"]["as_of"] == TUE.isoformat() and current["turnover"]["status"] == "available"
+    if ownership_day == TUE:
+        assert current["ownership"] == item["latest_ownership"]
+    else:
+        assert current["ownership"]["ratio_pct"] is None
+        assert current["ownership"]["as_of"] is None
+    assert item["latest_ownership"]["as_of"] == ownership_day.isoformat()
+    assert item["latest_ownership"]["ratio_pct"] == 50.0

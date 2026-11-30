@@ -127,12 +127,15 @@ class Service:
         rule = await asyncio.to_thread(self.ledger.rule)
         if rule is None or not rule.settings["enabled"]:
             return TICK_SEC
+        # Saved alerts can expire while the market source is in flight.
+        await asyncio.gather(*(self.deliver(rule, name) for name in CHANNELS))
         weekly = await self.weekly()
         now = self.now()
         observation = await asyncio.to_thread(signal.observe, weekly, rule.settings, now)
         if observation["status"] in ("matched", "not_matched"):
             payload = message(observation) if observation["status"] == "matched" else {}
             await asyncio.to_thread(self.ledger.record, rule, observation, payload, now)
+        # Send new rows and retries that became eligible during the lookup.
         await asyncio.gather(*(self.deliver(rule, name) for name in CHANNELS))
         return TICK_SEC
 

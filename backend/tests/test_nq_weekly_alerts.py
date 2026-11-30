@@ -16,7 +16,7 @@ from desk.account_owner import AccountOwnerStore
 from desk.auth import Auth
 from desk.db import make_engine, migrate, nq_weekly_deliveries, users
 from desk.notify_channels import ChannelRateLimited, ChannelStopped, ChannelStore, ChannelUnknown, Telegram
-from desk.nq_weekly_ledger import Ledger
+from desk.nq_weekly_ledger import WINDOW, Ledger
 from desk.nq_weekly_signal import DEFAULT_SETTINGS
 from desk.privacy import (
     ISOLATED,
@@ -136,6 +136,69 @@ def test_a_rate_limit_survives_service_restart(state, monkeypatch):
     assert all(row["status"] == "sent" for row in ledger.latest(rule))
     assert "26.00" in telegram.sent[0]["body"] and "123.00" in telegram.sent[0]["body"]
     assert telegram.sent[0]["url"] == "/#/charts?t=NQ%3DF&iv=1w"
+
+
+@pytest.mark.parametrize("rate_limited", [False, True], ids=["pending", "rate_limited"])
+def test_restart_delivers_saved_alert_before_slow_weekly_source(state, monkeypatch, rate_limited):
+    ledger, rule = state
+    assert not record(ledger, rule, 0, "not_matched")
+    assert record(ledger, rule, 1, "matched")
+    payload = alerts.message(observed(1, "matched"))
+    expires = CONFIRMED + timedelta(weeks=1) + WINDOW
+    now = [expires - timedelta(minutes=2)]
+    telegram = FakeChannel([ChannelRateLimited(30)] if rate_limited else [])
+    if rate_limited:
+        svc = _service(ledger, monkeypatch, now, telegram)
+        asyncio.run(svc.deliver(rule, "telegram"))
+
+    [saved] = ledger.latest(rule)
+    assert saved["status"] == ("rate_limited" if rate_limited else "pending")
+    now[0] = expires - timedelta(minutes=1)
+
+    async def delayed_weekly(*_args) -> None:
+        now[0] = expires + timedelta(minutes=1)
+
+    restarted = _service(Ledger(ledger.engine, ledger.policy), monkeypatch, now, telegram)
+    restarted.prices = SimpleNamespace(candles=delayed_weekly)
+    asyncio.run(restarted.step())
+
+    assert now[0] > expires
+    [sent] = restarted.ledger.latest(rule)
+    assert (sent["status"], sent["attempts"], sent["retry_at"]) == ("sent", saved["attempts"] + 1, None)
+    assert telegram.sent == [payload] * sent["attempts"]
+
+    again = _service(Ledger(ledger.engine, ledger.policy), monkeypatch, now, telegram)
+    again.prices = restarted.prices
+    asyncio.run(again.step())
+    assert again.ledger.latest(rule) == [sent]
+    assert telegram.sent == [payload] * sent["attempts"]
+
+
+def test_retry_becomes_due_during_weekly_source_before_expiry(state, monkeypatch):
+    ledger, rule = state
+    assert not record(ledger, rule, 0, "not_matched")
+    assert record(ledger, rule, 1, "matched")
+    payload = alerts.message(observed(1, "matched"))
+    expires = CONFIRMED + timedelta(weeks=1) + WINDOW
+    now = [expires - timedelta(minutes=2)]
+    telegram = FakeChannel([ChannelRateLimited(90)])
+    svc = _service(ledger, monkeypatch, now, telegram)
+    asyncio.run(svc.deliver(rule, "telegram"))
+
+    now[0] = expires - timedelta(minutes=1)
+    response_at = expires - timedelta(seconds=15)
+
+    async def delayed_weekly(*_args) -> None:
+        now[0] = response_at
+
+    restarted = _service(Ledger(ledger.engine, ledger.policy), monkeypatch, now, telegram)
+    restarted.prices = SimpleNamespace(candles=delayed_weekly)
+    asyncio.run(restarted.step())
+
+    [sent] = restarted.ledger.latest(rule)
+    assert (sent["status"], sent["attempts"], sent["retry_at"]) == ("sent", 2, None)
+    assert sent["updated_at"] == response_at.isoformat()
+    assert telegram.sent == [payload, payload]
 
 
 def test_confirmed_weekly_alert_reaches_telegram_once_after_rate_limit(state, monkeypatch):

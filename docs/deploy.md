@@ -410,6 +410,7 @@ TradingAgents SHA 를 올려 이 잠금이 빠지면 여기서 깨진다. 전제
   로그인한 브라우저에서 `GET /api/live/kis`(#143) 로 상태를 본다 — `connected` · 구독 종목(`tickers`) · 시장별 마지막 체결 수신 시각(`last_tick.KR` · `last_tick.US`) ·
   거절된 종목(`refused`) · 접속키가 마지막으로 거절된 시각(`approval_refused_at`) · 마지막 끊김(`last_drop`: 시각 · 예외 타입, 정기 접속키 교체는 빼고). 키 · 접속키는 들어 있지 않다.
   INFO 로그는 출력하지 않는다(상태는 이 API 로 본다). 문제는 백엔드 로그(WARNING)의 `kis stream dropped: <예외 타입>` · `kis stream refused <종목>: <사유>` · `approval key refused` 로도 남는다. 그동안 화면은 토스 폴링으로 계속 돈다.
+- 승인된 자료로 미국 본장 NVDA·SOXL을 대조할 때는 [KIS 본장 수신 증거 대조](kis-us-session-evidence.md)를 사용한다.
 - 규칙(키 보관 · 회전 · 로그)은 [security.md §5](security.md#5-비밀).
 
 ## 10. 알림 채널 — 텔레그램 (#580)

@@ -47,14 +47,20 @@ def _stock_code(value: object) -> str | None:
     return None
 
 
+def stock_scope_error(payload: dict, market: str, day: date) -> str | None:
+    if payload.get("BAS_DD") not in (day.strftime("%Y%m%d"), day.isoformat()):
+        return "wrong_trade_date"
+    board = payload.get("MKT_NM")
+    if not isinstance(board, str) or board.upper() not in MARKET_NAMES[market]:
+        return "wrong_market"
+    return None
+
+
 def parsed_stock(payload: object, market: str, day: date) -> Turnover | None:
-    if not isinstance(payload, dict) or payload.get("BAS_DD") not in (
-        day.strftime("%Y%m%d"), day.isoformat(),
-    ):
+    if not isinstance(payload, dict) or stock_scope_error(payload, market, day):
         return None
     code = _stock_code(payload.get("ISU_CD"))
-    board = payload.get("MKT_NM")
-    if code is None or not isinstance(board, str) or board.upper() not in MARKET_NAMES[market]:
+    if code is None:
         return None
     raw = payload.get("ACC_TRDVAL")
     amount = int(raw.replace(",", "")) if isinstance(raw, str) and _WON.fullmatch(raw) else None

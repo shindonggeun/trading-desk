@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 from sqlalchemy import event, insert
@@ -8,13 +9,14 @@ from sqlalchemy import event, insert
 from desk import kr_flow_data, kr_flow_import
 from desk.db import krx_daily, krx_days, make_engine
 from desk.kis_stock_flow import KisStockFlow
-from desk.kr_flow_board import ForeignFlow, Ownership, Turnover
+from desk.kr_flow_board import ForeignFlow, Ownership, Turnover, build_board
 from desk.krx_etp import isin
 
 MON = date(2026, 11, 23)
 TUE = date(2026, 11, 24)
 NOW = datetime(2026, 11, 24, 10, tzinfo=UTC)
 API = kr_flow_data.STOCK_APIS["kospi"]
+STOCK_FIXTURES = Path(__file__).parent / "fixtures" / "krx"
 
 
 @pytest.fixture
@@ -65,6 +67,8 @@ def test_incomplete_count_and_invalid_value_cannot_rank(engine):
     result = kr_flow_data.publication(engine, "kospi", (TUE,), ["005930"])
     assert result.rankings == []
     assert result.turnover[0].value_krw is None
+    rank = build_board("kospi", (TUE,), publication=result, now=NOW)["ranking"]
+    assert rank["status"] == "no_data" and rank["items"] == []
 
 
 def test_older_verified_day_survives_two_invalid_markers(engine):
@@ -110,7 +114,70 @@ def test_import_cli_defaults_to_validation_without_a_database(tmp_path, monkeypa
     path = tmp_path / "approved.json"
     path.write_text(json.dumps({"OutBlock_1": [_stock(MON, "005930", "0")["payload"]]}), encoding="utf-8")
     assert kr_flow_import.main(["--market", "kospi", "--date", MON.isoformat(), "--input", str(path)]) == 0
-    assert "validated kospi 2026-11-23: 1 rows" in capsys.readouterr().out
+    assert capsys.readouterr().out.strip() == "validated kospi 2026-11-23: 1 rows; coverage_unverified"
+
+
+@pytest.mark.parametrize(
+    ("market", "day", "source", "expected", "status", "reason"),
+    [
+        ("kospi", TUE, "missing.json", "4", 1, "source_unavailable"),
+        ("kosdaq", TUE, "stock_ranking_sample.json", "4", 1, "wrong_market at row 1"),
+        ("kospi", MON, "stock_ranking_sample.json", "4", 1, "wrong_trade_date at row 1"),
+        ("kospi", TUE, "stock_ranking_sample.json", "5", 1, "row_count_mismatch: got 4, expected 5"),
+        ("kospi", TUE, "stock_ranking_sample.json", "3", 1, "row_count_mismatch: got 4, expected 3"),
+        ("kospi", TUE, "stock_ranking_sample.json", "4", 0,
+         "zero_turnover_rows=1; tied_turnover_groups=1; top=000660.KS,005930.KS,035720.KS,035420.KS"),
+    ],
+)
+def test_snapshot_preflight_distinguishes_input_failures_and_replays_board_order(
+    market, day, source, expected, status, reason, monkeypatch, capsys,
+):
+    def unexpected_engine(*_args):
+        raise AssertionError("preflight must not connect to a database")
+
+    monkeypatch.setattr(kr_flow_import, "make_engine", unexpected_engine)
+    path = STOCK_FIXTURES / source
+    assert kr_flow_import.main([
+        "--market", market, "--date", day.isoformat(), "--input", str(path), "--expected-rows", expected,
+    ]) == status
+    output = capsys.readouterr().out
+    assert reason in output
+    if status:
+        assert "top=" not in output
+
+
+@pytest.mark.parametrize("coverage", [[], ["--expected-rows", "5"]])
+def test_import_cli_checks_coverage_before_opening_a_database(coverage, monkeypatch, capsys):
+    def unexpected_engine(*_args):
+        raise AssertionError("incomplete input must not connect to a database")
+
+    monkeypatch.setattr(kr_flow_import, "make_engine", unexpected_engine)
+    path = STOCK_FIXTURES / "stock_ranking_sample.json"
+    assert kr_flow_import.main([
+        "--market", "kospi", "--date", TUE.isoformat(), "--input", str(path), "--apply", *coverage,
+    ]) == 1
+    output = capsys.readouterr().out
+    assert ("coverage_unverified" if not coverage else "row_count_mismatch") in output
+
+
+def test_snapshot_preflight_fixture_follows_the_stored_ranking_contract(engine):
+    def rank(market):
+        publication = kr_flow_data.publication(engine, market, (TUE,), [])
+        return build_board(market, (TUE,), publication=publication, now=NOW)["ranking"]
+
+    path = STOCK_FIXTURES / "stock_ranking_sample.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    empty = rank("kospi")
+    assert empty["status"] == "source_unavailable" and empty["items"] == []
+    with pytest.raises(ValueError, match="row_count_mismatch"):
+        kr_flow_import.save(engine, "kospi", TUE, {"OutBlock_1": data["OutBlock_1"][:-1]}, NOW, expected_rows=4)
+    assert rank("kospi")["status"] == "source_unavailable"
+    assert kr_flow_import.save(engine, "kospi", TUE, data, NOW, expected_rows=4) == 4
+    assert rank("kosdaq")["status"] == "source_unavailable"
+    result = rank("kospi")
+    assert result["status"] == "available" and result["as_of"] == TUE.isoformat()
+    assert [item["ticker"] for item in result["items"]] == ["000660.KS", "005930.KS", "035720.KS", "035420.KS"]
+    assert [item["latest"]["turnover"]["value_krw"] for item in result["items"]] == [1200, 1200, 100, 0]
 
 
 def test_index_snapshot_reads_only_the_requested_krx_series_and_dates(engine):

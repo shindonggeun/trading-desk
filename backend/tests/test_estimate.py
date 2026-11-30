@@ -564,12 +564,17 @@ class _FlakyYahoo:
         import pandas as pd
 
         self.pd, self.calls, self.empty = pd, 0, False
+        self.hourly = None
         self.set(closes)
 
     def set(self, closes):
         days = [d.isoformat() for d, _ in closes]
         self.frame = self.pd.DataFrame({"Close": [c for _, c in closes]},
                                        index=self.pd.DatetimeIndex(days).tz_localize("America/New_York"))
+
+    def set_hourly(self, closes):
+        self.hourly = self.pd.DataFrame({"Close": [c for _, c in closes]}, index=self.pd.DatetimeIndex(
+            [at for at, _ in closes]).tz_localize("America/New_York"))
 
     def install(self, monkeypatch, clock, wall=SATURDAY_KST_10AM):
         import sys
@@ -587,6 +592,8 @@ class _FlakyYahoo:
                 yahoo.calls += 1
                 if yahoo.empty == "raise":
                     raise RuntimeError("Yahoo down")
+                if not yahoo.empty and interval == "60m" and yahoo.hourly is not None:
+                    return yahoo.hourly
                 return yahoo.pd.DataFrame({"Close": []}) if yahoo.empty else yahoo.frame
 
         monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=Ticker))
@@ -692,6 +699,113 @@ def test_yahoo_backoff_starts_after_a_slow_failed_read(monkeypatch):
     assert yahoo.calls == 2
     clock.t += 1
     assert estimate.yahoo_daily_closes("NVDA") == CLOSES["NVDA"]
+
+
+@pytest.mark.parametrize("hourly", [[], [("2026-11-06 14:30", 190.0), ("2026-11-06 16:00", 230.0)]],
+                         ids=["missing-hourly", "only-early-and-after-hours"])
+def test_a_partial_yahoo_refresh_preserves_the_latest_completed_close_until_recovery(monkeypatch, hourly):
+    from desk import estimate
+
+    good = CLOSES["NVDA"]
+    yahoo, clock = _FlakyYahoo(good), Clock()
+    yahoo.install(monkeypatch, clock)
+    estimator = BinanceEstimator(http=httpx.AsyncClient(base_url="https://fapi.test",
+                                 transport=httpx.MockTransport(FakeBinance())),
+                                 daily_closes=estimate.yahoo_daily_closes, now=lambda: yahoo.wall, clock=clock)
+    assert estimate.yahoo_daily_closes("NVDA") == good
+
+    clock.t += estimate.CLOSES_TTL_SEC
+    yahoo.set([good[0], (good[-1][0], float("nan"))])
+    yahoo.set_hourly(hourly)
+    assert estimate.yahoo_daily_closes("NVDA") == good
+    held = asyncio.run(estimator.estimate("NVDA"))
+    assert held is not None and (held.last_close, held.market_state) == (good[-1][1], "closed")
+    assert yahoo.calls == 3  # one daily and one hourly refresh, with a cached close to fall back on
+
+    yahoo.set_hourly([("2026-11-06 14:30", 190.0), ("2026-11-06 15:30", 210.0), ("2026-11-06 16:00", 230.0)])
+    clock.t += estimate.CLOSES_RETRY_SEC - 1
+    assert estimate.yahoo_daily_closes("NVDA") == good and yahoo.calls == 3
+    clock.t += 1
+    assert estimate.yahoo_daily_closes("NVDA") == [good[0], (good[-1][0], 210.0)]
+    recovered = asyncio.run(estimator.estimate("NVDA"))
+    assert recovered is not None and (recovered.last_close, recovered.market_state) == (210.0, "closed")
+    assert yahoo.calls == 5
+
+
+def test_a_cold_yahoo_read_keeps_older_valid_rows_without_inventing_a_close(monkeypatch):
+    from desk import estimate
+
+    good = CLOSES["NVDA"]
+    yahoo, clock = _FlakyYahoo([good[0], (good[-1][0], 0.0)]), Clock()
+    yahoo.install(monkeypatch, clock)
+    yahoo.set_hourly([("2026-11-06 14:30", 190.0)])
+
+    assert estimate.yahoo_daily_closes("NVDA") == good[:1]
+
+
+def test_an_earlier_hourly_bar_only_counts_as_intraday_evidence_until_close(monkeypatch):
+    from desk import estimate
+
+    good = CLOSES["NVDA"]
+    monday = date(2026, 11, 9)
+    during_monday = datetime(2026, 11, 9, 20, tzinfo=UTC)  # 15:00 New York
+    yahoo, clock = _FlakyYahoo([*good, (monday, float("nan"))]), Clock()
+    yahoo.install(monkeypatch, clock, wall=during_monday)
+    yahoo.set_hourly([("2026-11-09 13:30", 201.0)])
+    estimator = BinanceEstimator(http=httpx.AsyncClient(base_url="https://fapi.test",
+                                 transport=httpx.MockTransport(FakeBinance())),
+                                 daily_closes=estimate.yahoo_daily_closes, now=lambda: yahoo.wall, clock=clock)
+
+    assert estimate.yahoo_daily_closes("NVDA") == [*good, (monday, 201.0)]
+    during = asyncio.run(estimator.estimate("NVDA"))
+    assert during is not None and (during.market_state, during.last_close) == ("open", good[-1][1])
+
+    yahoo.wall = during_monday + timedelta(hours=1, minutes=1)
+    clock.t += estimate.CLOSES_TTL_SEC
+    assert estimate.yahoo_daily_closes("NVDA") == good
+    after = asyncio.run(estimator.estimate("NVDA"))
+    assert after is not None and (after.market_state, after.last_close) == ("closed", good[-1][1])
+
+
+def test_a_valid_intraday_daily_row_does_not_hide_an_earlier_missing_close(monkeypatch):
+    from desk import estimate
+
+    older, friday = CLOSES["NVDA"]
+    monday = (date(2026, 11, 9), 206.5)
+    yahoo, clock = _FlakyYahoo([older, (friday[0], float("nan")), monday]), Clock()
+    yahoo.install(monkeypatch, clock, wall=datetime(2026, 11, 9, 20, tzinfo=UTC))
+    yahoo.set_hourly([("2026-11-06 15:30", friday[1]), ("2026-11-09 13:30", 201.0)])
+
+    assert estimate.yahoo_daily_closes("NVDA") == [older, friday, monday]
+
+
+def test_a_cached_close_and_separate_intraday_evidence_survive_a_partial_refresh(monkeypatch):
+    from desk import estimate
+
+    good = CLOSES["NVDA"]
+    monday = (date(2026, 11, 9), 206.5)
+    yahoo, clock = _FlakyYahoo(good), Clock()
+    yahoo.install(monkeypatch, clock)
+    estimator = BinanceEstimator(http=httpx.AsyncClient(base_url="https://fapi.test",
+                                 transport=httpx.MockTransport(FakeBinance())),
+                                 daily_closes=estimate.yahoo_daily_closes, now=lambda: yahoo.wall, clock=clock)
+    assert estimate.yahoo_daily_closes("NVDA") == good
+
+    yahoo.set([good[0], (good[-1][0], float("nan")), monday])
+    yahoo.set_hourly([])
+    yahoo.wall = datetime(2026, 11, 9, 20, 59, 50, tzinfo=UTC)  # ten seconds before the close
+    clock.t += estimate.CLOSES_TTL_SEC
+    assert estimate.yahoo_daily_closes("NVDA") == [*good, monday]
+    during = asyncio.run(estimator.estimate("NVDA"))
+    assert during is not None and (during.market_state, during.last_close) == ("open", good[-1][1])
+    assert yahoo.calls == 3
+
+    yahoo.wall += timedelta(seconds=11)
+    clock.t += 11
+    assert estimate.yahoo_daily_closes("NVDA") == good  # still in backoff, but Monday's partial value has expired
+    after = asyncio.run(estimator.estimate("NVDA"))
+    assert after is not None and (after.market_state, after.last_close) == ("closed", good[-1][1])
+    assert yahoo.calls == 3
 
 
 def test_a_bar_still_trading_when_read_never_stands_in_as_its_close(monkeypatch):

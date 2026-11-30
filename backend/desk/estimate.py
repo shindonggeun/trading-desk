@@ -149,7 +149,8 @@ CLOSES_STALE_MAX_SEC = 3 * 86400.0  # #391: the last good rows stand in for an e
 CLOSES_MAX = 256
 # ticker → (rows, when read): an entry lives CLOSES_STALE_MAX_SEC as the fallback, fresh for CLOSES_TTL_SEC
 _CLOSES: TTLCache[str, tuple[list[tuple[date, float]], datetime]] = TTLCache(CLOSES_MAX, CLOSES_STALE_MAX_SEC)
-_CLOSES_FAILED: TTLCache[str, bool] = TTLCache(CLOSES_MAX, CLOSES_RETRY_SEC)   # Yahoo just gave nothing
+# A failed refresh may still provide evidence of trading today. It never refreshes the last good rows.
+_CLOSES_FAILED: TTLCache[str, tuple[tuple[date, float], ...]] = TTLCache(CLOSES_MAX, CLOSES_RETRY_SEC)
 _CLOSES_READS = KeyLocks()          # #858 one Yahoo read per ticker at a time
 _clock = time.monotonic
 
@@ -169,8 +170,8 @@ def yahoo_daily_closes(ticker: str, ahead: float = 0.0) -> list[tuple[date, floa
 
     Yahoo's daily bars have two gaps the anchor cannot live with: the newest US bar often
     carries a NaN close for hours after the bell, and a futures contract's newest bar keeps
-    moving with the next session. Both come from the hourly bars instead: the close of the
-    last hourly bar that started before that day's close moment.
+    moving with the next session. A finished session needs an hourly bar that reaches its close.
+    During a stock session, an in-session hourly bar can still show that trading is underway.
 
     #391: an empty answer (Yahoo throttling) is never cached. The last good rows stand in for it
     (up to CLOSES_STALE_MAX_SEC old) and Yahoo is asked again after CLOSES_RETRY_SEC; without good
@@ -201,25 +202,34 @@ def _read_closes(ticker: str, session: Session, ahead: float) -> list[tuple[date
     if (fresh := _fresh_closes(ticker, session, ahead)) is not None:     # the read we waited for
         return fresh
     now = _wall()
+    today = now.astimezone(session.zone).date()
+    intraday_day = today if not session.futures and now < session.close_moment(today) else None
     mono = _clock()
     hit = _CLOSES.entry(ticker, now=mono)
     # only bars that had closed when they were read: a bar still trading then holds an intraday
     # price, and standing in after its close it would pass for that day's close
     usable = ([(d, c) for d, c in hit[1][0] if session.close_moment(d) <= hit[1][1]] or None) if hit else None
-    if _CLOSES_FAILED.get(ticker, now=mono) is not None:
+    if (failed := _CLOSES_FAILED.get(ticker, now=mono)) is not None:
         if usable is not None:
-            return usable
+            return usable + [row for row in failed if row[0] == intraday_day]
         raise YahooEmpty(f"Yahoo gave no daily bars for {ticker} (asking again in {CLOSES_RETRY_SEC:.0f}s)")
     with pools.yahoo_slot():                       # #874 the process's Yahoo reads at once (desk.pools.YAHOO)
         rows = _yahoo_rows(ticker, session)
     if not rows and usable is None:
         with pools.yahoo_slot():
             rows = _yahoo_rows(ticker, session)    # one quick retry: nothing to fall back on
-    if not rows:
-        _CLOSES_FAILED.put(ticker, True, now=_clock())   # the backoff begins when the failed reads finish
+    # An older-only refresh is missing the anchor even if some of its rows are valid.
+    missing_anchor = usable is not None and not any(
+        d >= usable[-1][0] and session.close_moment(d) <= now for d, _ in rows
+    )
+    if not rows or missing_anchor:
+        if intraday_day is not None and _wall() >= session.close_moment(intraday_day):
+            intraday_day = None  # do not return a marker if the failed read ran past the close
+        intraday = tuple(row for row in rows if row[0] == intraday_day)
+        _CLOSES_FAILED.put(ticker, intraday, now=_clock())   # the backoff starts when the failed reads finish
         if usable is not None:
-            log.warning("Yahoo gave no daily bars for %s; keeping the rows read %.0fs ago", ticker, hit[0])
-            return usable
+            log.warning("Yahoo missed the latest daily close for %s; keeping the rows read %.0fs ago", ticker, hit[0])
+            return usable + list(intraday)
         raise YahooEmpty(f"Yahoo gave no daily bars for {ticker}")
     _CLOSES_FAILED.pop(ticker)
     _CLOSES.put(ticker, (rows, now), now=mono)
@@ -238,6 +248,7 @@ def _yahoo_rows(ticker: str, session: Session) -> list[tuple[date, float]]:
     """One read of Yahoo's daily bars, returning usable closes after hourly repair."""
     import yfinance as yf
 
+    now = _wall().astimezone(session.zone)
     t = yf.Ticker(ticker)
     try:
         frame = t.history(period="15d", interval="1d", auto_adjust=False)
@@ -245,7 +256,7 @@ def _yahoo_rows(ticker: str, session: Session) -> list[tuple[date, float]]:
         log.info("Yahoo daily bars for %s failed: %s", ticker, exc)
         return []
     rows = [(index.date(), _yahoo_close(row.get("Close"))) for index, row in frame.iterrows()]
-    if rows and (session.futures or rows[-1][1] is None):
+    if rows and (session.futures or any(close is None for _, close in rows)):
         try:
             hourly = t.history(period="5d", interval="60m", auto_adjust=False)
             bars = [(index.to_pydatetime(), close) for index, row in hourly.iterrows()
@@ -253,12 +264,16 @@ def _yahoo_rows(ticker: str, session: Session) -> list[tuple[date, float]]:
         except Exception:  # noqa: BLE001 - keep the daily rows as they are
             bars = []
         fixed = []
-        for i, (day, close) in enumerate(rows):
-            if session.futures or i == len(rows) - 1 or close is None:
+        for day, close in rows:
+            if session.futures or close is None:
                 end = session.close_moment(day)
-                before = [c for at, c in bars if end - timedelta(hours=24) <= at < end]
-                if before:
-                    close = before[-1]
+                start = end - timedelta(hours=1)
+                if not session.futures and day == now.date() and now < end:
+                    # Before the close, today's bar is evidence of trading, not a finished close.
+                    start = datetime.combine(day, session.hours(day)[0], session.zone)
+                if latest_bar := max((bar for bar in bars if start <= bar[0] < end and bar[0] <= now),
+                                     key=lambda bar: bar[0], default=None):
+                    close = latest_bar[1]
             fixed.append((day, close))
         rows = fixed
     return [(day, close) for day, close in rows if close is not None]

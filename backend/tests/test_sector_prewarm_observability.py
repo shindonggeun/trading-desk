@@ -3,14 +3,21 @@
 import asyncio
 import logging
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, timedelta
 
+import httpx
 import pytest
 
+from desk import api, prewarm
 from desk import day_sectors as sectors
-from desk import prewarm
+from desk.auth import Auth
+from desk.db import make_engine
+from desk.runner import make_fake_runner
+from desk.settings import Settings
 from tests.sector_prewarm_profile import BEFORE_CLOSE, DAY, Origin, _fixture
-from tests.test_favorites import _app, _login
+from tests.test_favorites import OWNER, PASSWORD, _app, _login
 
 
 def test_status_and_sector_logs_distinguish_rebuild_hit_failure_and_recovery(db_url, monkeypatch, caplog):
@@ -84,3 +91,45 @@ def test_status_and_sector_logs_distinguish_rebuild_hit_failure_and_recovery(db_
         {"full_calls": 0, "recent_calls": symbols, "bar_hits": symbols,
          "origin_errors": 0, "origin_empty": 0, "reused_failures": 0},
     ]
+
+
+def test_cold_screen_sectors_complete_with_the_default_executor_busy(db_url, monkeypatch):
+    before, _ = _fixture(260)
+    origin = Origin(before, 0)
+    monkeypatch.setattr(sectors, "yahoo_adjusted", origin)
+    monkeypatch.setattr(api, "SECTORS_WAIT_SEC", 3.0)
+    app = api.create_app(Settings(database_url=db_url, broker="mock", macro_interval_sec=3600, redis_url=""),
+                         runner=make_fake_runner(0))
+    engine = make_engine(db_url)
+    try:
+        Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+    finally:
+        engine.dispose()
+
+    async def check():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://testserver") as client:
+            login = await client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})
+            assert login.status_code == 204
+            loop = asyncio.get_running_loop()
+            loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+            occupied, release = asyncio.Event(), threading.Event()
+
+            def hold_default_worker():
+                loop.call_soon_threadsafe(occupied.set)
+                release.wait(10)
+
+            worker = loop.run_in_executor(None, hold_default_worker)
+            try:
+                await asyncio.wait_for(occupied.wait(), 3)
+                first, second = await asyncio.gather(*(
+                    client.get("/api/day-call/sectors", params={"market": "kr"}) for _ in range(2)))
+                assert first.status_code == second.status_code == 200
+                assert first.json() == second.json()
+                assert first.json()["market"] == "kr" and not first.json().get("loading")
+                assert len(origin.requests) == len(sectors.symbols(sectors.KR))
+                assert not worker.done()
+            finally:
+                release.set()
+                await worker
+
+    asyncio.run(check())

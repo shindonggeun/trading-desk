@@ -926,6 +926,12 @@ export interface FuturesFlow {
   options_error?: string | null;
 }
 export type FuturesClass = "foreign" | "individual" | "institution";
+export interface FuturesOptionDelta {
+  baseline_as_of: string;
+  /** 현재 풋 − 콜에서 기준 표본의 풋 − 콜을 뺀 금액(백만 원) */
+  foreign_delta_mn: number | null;
+  institution_delta_mn: number | null;
+}
 export interface FuturesOptions {
   call: Partial<Record<FuturesClass, FuturesInvestor>>;
   put: Partial<Record<FuturesClass, FuturesInvestor>>;
@@ -935,6 +941,11 @@ export interface FuturesOptions {
   /** 이 값을 읽은 시각(KST ISO) — 응답의 fetched_at 과 다르면 마지막 정상값 */
   as_of: string;
   note: string;
+  comparison?: {
+    trade_date: string;
+    intraday: FuturesOptionDelta | null;
+    previous_session: FuturesOptionDelta | null;
+  } | null;
 }
 export type FlowInterval = "1d" | "1w" | "1mo" | "1y";
 export type Investor = "individual" | "foreigner" | "institution" | "other_corporation";

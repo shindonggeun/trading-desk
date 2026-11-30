@@ -17,13 +17,30 @@ export function putCallLine(mn: number | null | undefined): { value: string; lea
     : { value, lean: "콜 쪽 순매수가 더 많아요(상승 쪽일 수 있음)" };
 }
 
-/** 기준 시각 — 이번 응답의 값인지, 원천이 실패해 마지막 정상값을 보이는지 */
-export function optionsAsOf(d: Pick<FuturesFlow, "fetched_at" | "options" | "options_error">): { text: string; stale: boolean } | null {
+const OPTION_STAMP = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+export function optionSampleStamp(iso: string): string {
+  return OPTION_STAMP.format(new Date(iso));
+}
+
+export function optionDeltaAmount(mn: number | null | undefined): string {
+  return mn == null || !Number.isFinite(mn) ? "자료 없음" : krwShort(mn * 1_000_000);
+}
+
+/** 옵션 표본 시각을 기준으로 표시한다. 선물 수급의 추정 지연은 옵션에 적용하지 않는다. */
+export function optionsAsOf(d: Pick<FuturesFlow, "fetched_at" | "options" | "options_error" | "market_open" | "freshness">): string | null {
   const o = d.options;
   if (!o) return null;
-  const hhmm = o.as_of.slice(11, 16);
-  const stale = o.as_of !== d.fetched_at;
-  return { text: stale ? `${hhmm} 마지막 정상값` : `${hhmm} 기준`, stale };
+  const stamp = optionSampleStamp(o.as_of);
+  const live = d.freshness?.live ?? d.market_open;
+  if (d.options_error) return `${stamp} 마지막 정상값`;
+  if (!live) return `${stamp} 마지막 값 · 장외`;
+  return Date.parse(o.as_of) < Date.parse(d.fetched_at)
+    ? `${stamp} 마지막 정상값 · 새 표본 대기`
+    : `${stamp} 기준`;
 }
 
 export const PUT_CALL_TIP =

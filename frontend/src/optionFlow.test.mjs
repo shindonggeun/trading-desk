@@ -13,7 +13,7 @@ registerHooks({
     }
   },
 });
-const { optionsAsOf, putCallLine, PUT_CALL_TIP } = await import("./optionFlow.ts");
+const { optionDeltaAmount, optionSampleStamp, optionsAsOf, putCallLine, PUT_CALL_TIP } = await import("./optionFlow.ts");
 
 test("외국인 풋 − 콜: 금액과 더 많은 쪽을 단정하지 않는 말로", () => {
   const put = putCallLine(900);                       // 백만 원 → 9억
@@ -27,11 +27,26 @@ test("외국인 풋 − 콜: 금액과 더 많은 쪽을 단정하지 않는 말
   assert.match(PUT_CALL_TIP, /팔아도 순매수가 음수/);
 });
 
-test("기준 시각: 이번 응답의 값인지, 실패로 마지막 정상값인지", () => {
-  const options = { as_of: "2026-11-26T10:30:05+09:00" };
-  assert.deepEqual(optionsAsOf({ fetched_at: "2026-11-26T10:30:05+09:00", options, options_error: null }),
-    { text: "10:30 기준", stale: false });
-  assert.deepEqual(optionsAsOf({ fetched_at: "2026-11-26T10:31:05+09:00", options, options_error: "x" }),
-    { text: "10:30 마지막 정상값", stale: true });
-  assert.equal(optionsAsOf({ fetched_at: "2026-11-26T10:31:05+09:00", options: null, options_error: null }), null);
+test("옵션 시각은 한국시간으로 표시하고 장외·장중 표본 대기·원천 실패를 구분한다", () => {
+  const response = {
+    fetched_at: "2026-11-30T10:30:05+09:00", options: { as_of: "2026-11-30T01:30:05Z" },
+    options_error: null, market_open: true,
+  };
+  assert.equal(optionsAsOf(response), "2026-11-30 10:30 기준");
+  const previous = { ...response, options: { as_of: "2026-11-27T15:45:00+09:00" } };
+  assert.equal(optionsAsOf(previous), "2026-11-27 15:45 마지막 정상값 · 새 표본 대기");
+  assert.equal(optionsAsOf({ ...previous, market_open: false }), "2026-11-27 15:45 마지막 값 · 장외");
+  assert.equal(optionsAsOf({ ...response, freshness: { live: false } }), "2026-11-30 10:30 마지막 값 · 장외");
+  assert.equal(optionsAsOf({ ...response, options_error: "원천 오류" }), "2026-11-30 10:30 마지막 정상값");
+  assert.equal(optionsAsOf({ ...response, options: null }), null);
+  assert.equal(optionSampleStamp("2026-11-29T23:46:00Z"), "2026-11-30 08:46");
+});
+
+test("비교값의 부호, 실제 0과 결측을 구분한다", () => {
+  assert.equal(optionDeltaAmount(100), "+1억");
+  assert.equal(optionDeltaAmount(-20), "-2,000만");
+  assert.equal(optionDeltaAmount(0), "0원");
+  assert.equal(optionDeltaAmount(null), "자료 없음");
+  assert.equal(optionDeltaAmount(undefined), "자료 없음");
+  assert.equal(optionDeltaAmount(NaN), "자료 없음");
 });

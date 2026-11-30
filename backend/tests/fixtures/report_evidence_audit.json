@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "kind": "synthetic",
+  "evidence": "fixture-kst-report-week",
+  "recipient_scope": "fixture-single-device",
+  "start_date_kst": "2026-11-20",
+  "end_date_kst": "2026-11-25",
+  "as_of": "2026-11-26T06:00:00+09:00",
+  "coverage": {"generation": true, "receipts": true, "attempts": true},
+  "generation": [
+    {"report_id": "fri", "slot": "daily:2026-11-19", "kind": "daily", "at": "2026-11-19T22:50:00Z"},
+    {"report_id": "fri", "slot": "daily:2026-11-19", "kind": "daily", "at": "2026-11-20T07:50:00+09:00"},
+    {"report_id": "sat-daily", "slot": "daily:2026-11-20", "kind": "daily", "at": "2026-11-21T06:43:00+09:00"},
+    {"report_id": "sat-weekly", "slot": "weekly:2026-11-21", "kind": "weekly", "at": "2026-11-21T10:02:00+09:00"},
+    {"report_id": "sun-first", "slot": "next_week:2026-11-22", "kind": "next_week", "at": "2026-11-22T18:02:00+09:00"},
+    {"report_id": "sun-second", "slot": "next_week:2026-11-22", "kind": "next_week", "at": "2026-11-22T18:03:00+09:00"},
+    {"report_id": "tue", "slot": "daily:2026-11-23", "kind": "daily", "at": "2026-11-24T07:10:00+09:00"},
+    {"report_id": "manual", "slot": null, "kind": "weekly", "at": "2026-11-21T11:00:00+09:00"}
+  ],
+  "receipts": [
+    {"receipt_id": "receipt-fri", "report_id": "fri", "at": "2026-11-20T07:51:00+09:00"},
+    {"receipt_id": "receipt-sat-daily", "report_id": "sat-daily", "at": "2026-11-21T06:44:00+09:00"},
+    {"receipt_id": "receipt-weekly", "report_id": "sat-weekly", "at": "2026-11-21T10:03:00+09:00"},
+    {"receipt_id": "receipt-weekly", "report_id": "sat-weekly", "at": "2026-11-21T01:03:00Z"},
+    {"receipt_id": "receipt-weekly-again", "report_id": "sat-weekly", "at": "2026-11-21T10:04:00+09:00"},
+    {"receipt_id": "receipt-sun-first", "report_id": "sun-first", "at": "2026-11-22T18:04:00+09:00"},
+    {"receipt_id": "receipt-sun-second", "report_id": "sun-second", "at": "2026-11-23T00:01:00+09:00"},
+    {"receipt_id": "receipt-before", "report_id": "tue", "at": "2026-11-24T07:09:00+09:00"},
+    {"receipt_id": "receipt-manual", "report_id": "manual", "at": "2026-11-21T11:01:00+09:00"},
+    {"receipt_id": "receipt-unlinked", "report_id": "unlisted", "at": "2026-11-24T07:12:00+09:00"}
+  ],
+  "attempts": [
+    {"attempt_id": "attempt-fri-1", "slot": "daily:2026-11-19", "outcome": "busy", "at": "2026-11-20T06:41:00+09:00"},
+    {"attempt_id": "attempt-fri-2", "slot": "daily:2026-11-19", "outcome": "made", "at": "2026-11-20T07:50:02+09:00"},
+    {"attempt_id": "attempt-wed-1", "slot": "daily:2026-11-24", "outcome": "failed", "at": "2026-11-25T06:43:00+09:00"},
+    {"attempt_id": "attempt-wed-2", "slot": "daily:2026-11-24", "outcome": "none", "at": "2026-11-25T07:14:00+09:00"}
+  ]
+}

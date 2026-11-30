@@ -343,8 +343,8 @@ async def collect_estimate(estimator, session_of, ticker: str) -> None:
     est, mark_at = found
     session = await session_of(ticker)
     if session != "regular":           # the broker's calendar has it open (a late open): the live quote is the price
-        market_bus.publish("quote", ticker, {**estimate_row(ticker, session, est), "close_at": est.close_at},
-                           ESTIMATE_SOURCE, mark_at)
+        row = await with_change_split(estimator, estimate_row(ticker, session, est))
+        market_bus.publish("quote", ticker, {**row, "close_at": est.close_at}, ESTIMATE_SOURCE, mark_at)
 
 
 def estimate_row(ticker: str, session: str, est) -> dict:
@@ -354,6 +354,22 @@ def estimate_row(ticker: str, session: str, est) -> dict:
             "source": {"kind": est.method, "contract": est.contract, "basis": est.basis, "multiple": est.multiple},
             "state": "estimate", "price": est.estimate, "change_pct": est.change_pct,
             "quote_source": ESTIMATE_SOURCE, "fetched_at": est.fetched_at}
+
+
+async def with_change_split(estimator, row: dict) -> dict:
+    """Attach the same optional KRX off-hours change breakdown to a board row or quote event."""
+    ticker, price = row["ticker"], row["price"]
+    splitter = getattr(estimator, "change_split", None)
+    if (splitter is None or price is None or row["quote_source"] not in SPLIT_SOURCES
+            or row["session"] not in SPLIT_SESSIONS or kis_stream.market_of(ticker) != "KR"):
+        return row
+    try:
+        split = await splitter(ticker, price, row["session"], row["quote_source"],
+                               row.get("traded_at") or row["fetched_at"], row["close"], row["close_date"])
+    except Exception as exc:  # noqa: BLE001 - the price stands when the daily closes cannot be read
+        log.info("change split for %s failed: %s", ticker, exc)
+        return row
+    return {**row, "change_split": split} if split is not None else row
 
 
 class RunIn(BaseModel):
@@ -3737,22 +3753,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         async def one(ticker: str) -> dict:
             out = await board_row(ticker)
-            splitter = getattr(estimator, "change_split", None)
-            if (splitter is not None and out.get("quote_source") in SPLIT_SOURCES
-                    and out.get("session") in SPLIT_SESSIONS and out.get("price") is not None
-                    and kis_stream.market_of(ticker) == "KR"):
-                # #1001 after today's KRX close the change is the evening's only - say the day's parts too
-                try:
-                    async with gate:            # the daily closes may be read from Yahoo (cached)
-                        split = await splitter(ticker, out["price"], out["session"], out["quote_source"],
-                                               out.get("traded_at") or out.get("fetched_at"),
-                                               out.get("close"), out.get("close_date"))
-                except Exception as exc:  # noqa: BLE001 - Yahoo down: the row stands without its parts
-                    log.info("change split for %s failed: %s", ticker, exc)
-                    split = None
-                if split is not None:
-                    out["change_split"] = split
-            return out
+            async with gate:
+                return await with_change_split(estimator, out)
 
         async def board_row(ticker: str) -> dict:
             async with gate:

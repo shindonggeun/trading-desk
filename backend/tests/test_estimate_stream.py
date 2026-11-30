@@ -36,11 +36,11 @@ class StampedBinance(FakeBinance):
         return super().__call__(request)
 
 
-def _estimator(now=SATURDAY_KST_10AM, closes=CLOSES, clock=None):
+def _estimator(now=SATURDAY_KST_10AM, closes=CLOSES, clock=None, after_hours=None):
     binance = StampedBinance()
     http = httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(binance))
     return BinanceEstimator(http=http, daily_closes=lambda t: closes[t], now=lambda: now,
-                            clock=clock or Clock(), after_hours=None), binance
+                            clock=clock or Clock(), after_hours=after_hours), binance
 
 
 @pytest.fixture(autouse=True)
@@ -193,6 +193,60 @@ def test_the_collected_estimate_goes_out_as_a_quote_with_the_boards_row(redis, m
     assert event["payload"]["state"] == "estimate" and event["payload"]["quote_source"] == "binance-estimate"
     assert set(event["payload"]) == {"ticker", "close", "close_date", "close_at", "session", "source", "state",
                                      "price", "change_pct", "quote_source", "fetched_at"}
+
+
+@pytest.mark.parametrize(("now", "session", "has_previous_close", "has_split"), [
+    pytest.param(datetime(2026, 11, 6, 10, 59, 59, tzinfo=UTC), "post", True, True, id="before-20-kst"),
+    pytest.param(datetime(2026, 11, 6, 11, 0, tzinfo=UTC), "closed", True, True, id="at-20-kst"),
+    pytest.param(datetime(2026, 11, 9, 11, 0, tzinfo=UTC), "closed", True, False, id="holiday"),
+    pytest.param(datetime(2026, 11, 6, 11, 0, tzinfo=UTC), "closed", False, False, id="missing-close"),
+])
+def test_korean_off_hours_estimate_stream_matches_rest_and_replays(
+        db_url, monkeypatch, now, session, has_previous_close, has_split):
+    from desk import sessions
+    from tests.test_api import OWNER, PASSWORD
+    from tests.test_estimate import ANCHOR, NXT_FRIDAY_20H, _client
+    from tests.test_market_stream import _frames
+
+    ticker = "005930.KS"
+    closes = CLOSES[ticker] if has_previous_close else CLOSES[ticker][-1:]
+    nxt_price, nxt_close_at, _ = NXT_FRIDAY_20H
+    nxt_open = session == "post"
+    nxt_at = nxt_close_at - timedelta(seconds=30) if nxt_open else nxt_close_at
+    monkeypatch.setitem(ANCHOR, ("SAMSUNGUSDT", "2026-11-06T10:58:00+00:00"), "166.00")
+    est, _ = _estimator(now, {ticker: closes}, after_hours=lambda code: (nxt_price, nxt_at, nxt_open))
+
+    async def session_of(*_args):
+        return session
+
+    monkeypatch.setattr(sessions, "session", session_of)
+    monkeypatch.setattr(market_bus, "BUS", Bus())
+    with _client(db_url, est) as client:
+        client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})
+        row = client.get(f"/api/estimates?tickers={ticker}").json()["items"][0]
+        # The estimate is collected independently of serving the REST row.
+        client.portal.call(collect_estimate, est, session_of, ticker)
+        replays = []
+        for _ in range(2):
+            with client.stream("GET", f"/api/stream/market?channels=quote&tickers={ticker}") as response:
+                replays.append([data for kind, data in _frames(response.iter_lines(), "ready") if kind == "quote"])
+
+    assert replays[0] == replays[1]
+    if nxt_open:
+        assert row["state"] == "live" and row["quote_source"] == "nxt"
+        assert replays[0] == []  # while NXT trades, #999 does not publish an estimate
+    else:
+        [event] = replays[0]
+        assert (event["v"], event["key"], event["source"]) == (1, ticker, STREAM_SOURCE)
+        assert event["payload"] == {**row, "close_at": "2026-11-06T06:30:00+00:00"}
+
+    assert ("change_split" in row) is has_split
+    assert row["change_pct"] == round((row["price"] / row["close"] - 1) * 100, 2)
+    if has_split:
+        split = row["change_split"]
+        assert split["regular"]["pct"] == 1.4
+        assert split["extended"]["pct"] == row["change_pct"]
+        assert split["total"]["base"] == 215000.0
 
 
 def test_a_session_the_brokers_calendar_has_open_pushes_no_estimate(redis, monkeypatch):

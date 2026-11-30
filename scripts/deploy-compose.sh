@@ -155,12 +155,17 @@ fi
 # 필수 키(\${KEY:?})가 비면 여기서 멈춘다. -q 라 값은 출력하지 않는다
 compose config -q
 
-mapfile -t IMAGES < <(compose config --images | sort -u)
-[ "${#IMAGES[@]}" = 1 ] || { echo "서비스들이 이미지 하나를 함께 써야 한다: ${IMAGES[*]}" >&2; exit 1; }
+configured_images=$(compose config --images | sort -u) \
+  || { echo "compose 이미지 목록을 확인하지 못했다 — 교체하지 않았다" >&2; exit 1; }
+mapfile -t IMAGES <<< "$configured_images"
+[ "${#IMAGES[@]}" = 1 ] && [ -n "${IMAGES[0]}" ] \
+  || { echo "서비스들이 이미지 하나를 함께 써야 한다: ${IMAGES[*]}" >&2; exit 1; }
 IMAGE=${IMAGES[0]}          # trading-desk-backend:prod
 REPO=${IMAGE%:*}
 SHORT=${REVISION:0:12}
-mapfile -t SERVICES < <(compose config --services)
+configured_services=$(compose config --services) \
+  || { echo "compose 서비스 목록을 확인하지 못했다 — 교체하지 않았다" >&2; exit 1; }
+mapfile -t SERVICES <<< "$configured_services"
 printf '%s\n' "${SERVICES[@]}" | grep -qxF "$PRIMARY" || { echo "compose 에 $PRIMARY 서비스가 없다 (PRIMARY_SERVICE)" >&2; exit 1; }
 OTHERS=()
 for s in "${SERVICES[@]}"; do [ "$s" = "$PRIMARY" ] || OTHERS+=("$s"); done
@@ -217,15 +222,24 @@ wait_idle() {
 # 둘이 발급하지 않게. 꺼진 profile 의 컨테이너는 --remove-orphans 로 지워진다고 기대하지 않는다
 drop_split() {
   [ "$TARGET" = backend ] && [ "$SPLIT" = 0 ] || return 0
-  local s ids
+  local s by_label by_name ids
+  local -a discovered=() roles_to_stop=()
   for s in "${SPLIT_SERVICES[@]}"; do
-    # compose 라벨로, 그리고 -p 없이 손으로 띄운 것까지 컨테이너 이름으로
-    ids=$( { docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$s"
-             docker ps -aq --filter "name=^/?trading-desk-${s}\$"; } | sort -u)
-    [ -n "$ids" ] || continue
-    echo "백엔드 나누기를 껐다 — $s 를 멈추고 지운다"
-    printf '%s\n' "$ids" | xargs docker rm -f >/dev/null
+    # 삭제 전에 각 역할의 compose 라벨과 개별 실행 컨테이너 이름을 모두 확인한다.
+    if ! by_label=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$s") \
+      || ! by_name=$(docker ps -aq --filter "name=^/?trading-desk-${s}\$"); then
+      echo "split 해제 전 $s 컨테이너를 확인하지 못했다 — 교체하지 않았다" >&2
+      return 1
+    fi
+    if [ -n "$by_label$by_name" ]; then
+      discovered+=("$by_label" "$by_name")
+      roles_to_stop+=("$s")
+    fi
   done
+  [ "${#discovered[@]}" -gt 0 ] || return 0
+  ids=$(printf '%s\n' "${discovered[@]}" | sed '/^$/d' | sort -u)
+  echo "백엔드 나누기를 껐다 — ${roles_to_stop[*]} 를 멈추고 지운다"
+  printf '%s\n' "$ids" | xargs docker rm -f >/dev/null
 }
 
 up() { compose up -d --no-build --force-recreate --wait --wait-timeout "$WAIT_TIMEOUT" "$@"; }

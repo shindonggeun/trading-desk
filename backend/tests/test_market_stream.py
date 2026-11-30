@@ -498,6 +498,54 @@ def test_a_market_alert_is_pushed_after_it_is_recorded(db_url):
     assert set(got[0]["payload"]) == set(market_alerts.STREAM_FIELDS) and got[0]["payload"]["text"]
 
 
+@pytest.mark.parametrize("source", ["yahoo", "qqq", "binance"])
+def test_nq_alerts_keep_source_and_observation_times_across_split_redis(db_url, redis_pair, monkeypatch, source):
+    from desk.db import make_engine, metadata
+    from tests.test_nq_watch import _after, _bars
+
+    engine = make_engine(db_url)
+    metadata.create_all(engine)
+    alerts = market_alerts.MarketAlerts(engine, None, send_notice=lambda *args, **kwargs: None)
+    bars = _bars(last_ret=-0.004, last_volume=400)
+    bar_end = _after(bars)
+    alert_time = bar_end.astimezone(market_alerts.KST).isoformat()
+
+    async def go():
+        api, collector = Bus(), Bus()
+        api.configure(_settings(), "api")
+        collector.configure(_settings(), "collector")
+        monkeypatch.setattr(market_alerts, "publish_market_event", collector.publish)
+        sub = api.subscribe(("alert",), frozenset(), owner=False)
+        try:
+            assert await _wait(lambda: api.stats()["subscribed"])
+            before = datetime.now(UTC)
+            if source == "yahoo":
+                written = await asyncio.to_thread(alerts.nq_pass, bars, bar_end + timedelta(minutes=10))
+            else:
+                alert = {"kind": "nq_alert", "rule": "nq_drop", "market": "nq", "who": "all",
+                         "severity": "caution", "t": alert_time, "value": -0.5, "prev": -0.3,
+                         "source": source, "delay_sec": 7}
+                written = await asyncio.to_thread(alerts.dispatch, [alert])
+            event = await asyncio.wait_for(sub.queue.get(), 3)
+            observed = datetime.fromisoformat(event["observed_at"])
+            assert before - timedelta(milliseconds=1) <= observed <= datetime.now(UTC)
+            assert event["source"] == source
+            assert event["source_at"] == (alert_time if source == "yahoo" else None)
+            assert event["payload"]["t"] == alert_time
+            assert event["payload"] == {k: written[0].get(k) for k in market_alerts.STREAM_FIELDS}
+            assert api.snapshot(sub) == []
+            timeline = await asyncio.to_thread(alerts.list, written[0]["trade_date"])
+            assert timeline[0]["t"] == alert_time
+        finally:
+            await api.aclose()
+            await collector.aclose()
+
+    try:
+        _run(go())
+    finally:
+        engine.dispose()
+
+
 # -- where events come from ---------------------------------------------------------------------------
 
 

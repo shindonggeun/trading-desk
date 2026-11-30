@@ -217,7 +217,13 @@ class MarketAlerts:
             line = {k: row.get(k) for k in STREAM_FIELDS}
             if alert["kind"] == holding_watch.KIND:   # as the timeline: the % against the average stays in holding-watch
                 line["value"] = line["prev"] = None
-            publish_market_event("alert", alert["kind"], line, "desk", alert["t"])
+            source, source_at = "desk", alert["t"]
+            if alert["kind"] == "nq_alert":
+                source = alert.get("source") or "desk"
+                # Yahoo triggers on a completed bar. A QQQ receive time or a Binance proxy minute
+                # cannot identify the upstream update, and the rule's rounded time stays in payload.t.
+                source_at = alert["t"] if source == "yahoo" else None
+            publish_market_event("alert", alert["kind"], line, source, source_at)
             if row["pushed"]:
                 (self.send_notice or notify.send)(self.pusher, alert["kind"], f"tone_{row['tone']}", user_id=owner, payload={
                     "title": TITLE[alert["kind"]], "body": row["text"], "tag": _tag(alert),

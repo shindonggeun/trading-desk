@@ -37,8 +37,8 @@ SSE 형식 그대로다: `event:` 가 종류, `data:` 가 JSON 한 줄, 데이�
 | `kind` | `quote` · `flow` · `futures` · `alert` (= `event:`) |
 | `key` | 채널 안의 대상. 아래 표 |
 | `event_id` | 이벤트 하나의 ID. 같은 ID 는 한 번만 반영한다(재접속 스냅숏과 겹칠 수 있다) |
-| `source` | 원천: `kis` · `toss` · `yahoo` · `binance-estimate`(장외 추정, #999) · `kis_futures` · `toss_investors` · `kis_spot_investors` · `desk`(알림) |
-| `source_at` | 원천이 붙인 시각(ISO, 없으면 `null`). 수급의 `source_updated_at`, 장외 추정의 바이낸스 mark 시각(`premiumIndex` 의 `time`) — 한투 틱 · 토스 · 야후 시세는 `null` |
+| `source` | 원천: `kis` · `toss` · `yahoo` · `binance-estimate`(장외 추정, #999) · `kis_futures` · `toss_investors` · `kis_spot_investors` · `desk`(알림 기본값). `nq_alert`는 판정 입력에 따라 `yahoo` · `qqq` · `binance`를 쓴다. |
+| `source_at` | 확인 가능한 원천 시각(ISO, 없으면 `null`). 수급의 `source_updated_at`, 장외 추정의 바이낸스 mark 시각(`premiumIndex` 의 `time`), Yahoo NQ 알림의 완료된 5분봉 종료 시각. 한투 틱 · 토스 · 야후 시세의 `quote`에서는 `null`이다. |
 | `observed_at` | 데스크가 받은(확인한) 시각(ISO UTC, 밀리초). 화면 지연 계측의 기준 |
 | `payload` | 아래 표 — 같은 값의 REST 응답 모양 그대로 |
 
@@ -50,6 +50,7 @@ SSE 형식 그대로다: `event:` 가 종류, `data:` 가 JSON 한 줄, 데이�
 | `futures` | `view` | 선물 화면 응답 | `GET /api/market/futures` |
 | `alert` | 알림 `kind`(`flow_turn` · `flow_shift` · `flow_warn` · `nq_alert` · `holding_alert` · `sector_mover`) | 알림 한 건(`/api/alerts/today` 의 `items[]` 한 줄 모양, `tone` 포함) | `GET /api/alerts/today` |
 
+- **NQ 알림(#689):** `observed_at`은 collector가 저장된 알림을 발행한 시각이다. QQQ에는 서버 수신·조회 시각만 있고 Binance 분봉 입력에는 개별 mark 갱신 시각이 없어 두 경우 모두 `source_at`을 `null`로 둔다. 알림의 `payload.t`는 기존 판정 시각이다. 재접속이나 Redis 장애 뒤 누락된 알림은 기존 REST 타임라인에서 조회한다.
 - 같은 `quote` 키는 **초당 최대 1번**(그 사이 값은 마지막 것으로 합친다). 한투 실시간 틱과 토스 · 야후 폴링 시세가 같은 채널로 온다.
 - **장외 추정(#999):** collector 가 화면이 읽는 장외 종목의 바이낸스 추정가를 약 10초마다 계산해 `quote` 채널로 보낸다(`premiumIndex` 는 주기당 1번).
   - 추정은 실시간 시세와 **다른 칸**이다. 초당 1번 묶기와 재접속 스냅숏의 마지막 값을 따로 두므로, 한 종목의 실시간 마지막 값과 추정 마지막 값이 둘 다 온다. 추정이 들어오는 종목은 시세 낡음에도 걸리지 않는다.
@@ -108,7 +109,6 @@ all       ─(전부 프로세스 안)──────────────
 - 계측: `GET /api/status` 의 `market_stream`
   - 채널별 이벤트 수, 연결 수, 버스 상태 · `degraded`.
   - `lag_sec`: `observed_at` → 이 프로세스의 스트림에 넘긴 때까지, 최근 500건의 p50 · p95(초).
-  - `source_lag_sec`: 원천이 붙인 시각(`source_at`) → `observed_at`, 원천이 시각을 주는 이벤트만(지금은 수급). 원천 시각의 단위가
-    분이면 그만큼 커진다.
+  - `source_lag_sec`: 원천 시각(`source_at`) → `observed_at`. `source_at`이 있는 수급과 Yahoo NQ 알림 등을 집계한다. 장외 추정은 별도 지연 계약을 따른다.
   - 브라우저 쪽(관측 → 화면, 폴링 · 스트림)은 `frontend/src/marketLatency.ts` 가 잰다 — 절차는 아래 지연 검증 문서.
 - 합성 이벤트의 브라우저 지연을 비교하거나 장중 결과를 기록할 때는 [시장 스트림 지연 검증](market-stream-latency.md) 절차를 따른다.

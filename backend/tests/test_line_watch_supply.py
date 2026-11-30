@@ -14,6 +14,8 @@ DAY = "2026-11-20"
 VENUES = [
     pytest.param("^KS11", "KRX", "00:00", "+09:00", 20, id="kospi"),
     pytest.param("005930.KS", "KRX", "00:00", "+09:00", 20, id="samsung"),
+    pytest.param("000660.KS", "KRX", "00:00", "+09:00", 20, id="sk-hynix"),
+    pytest.param("SOXL", "US", "14:30", "-05:00", 15, id="soxl"),
     pytest.param("KORU", "US", "14:30", "-05:00", 15, id="koru"),
 ]
 # Source request, source minute width, and offset of the final regular-session bucket.

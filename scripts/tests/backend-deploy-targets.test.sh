@@ -128,6 +128,34 @@ pr "$api_commit" "$commit" 14 '["backend-api"]'
 expect all pr-labels-changed
 
 new_case
+change backend/desk/prewarm.py
+first_commit=$commit
+change backend/desk/prewarm.py
+pr "$first_commit" "$commit" 21 '["backend-api"]'
+pr "$commit" "$commit" 21 '["backend-api"]'
+expect api merged-pr-labels
+# Both merge SHAs are on the target history, but one merged PR has one merge SHA.
+pr "$first_commit" "$first_commit" 21 '["backend-api"]'
+expect all pr-merge-changed
+
+new_case
+change backend/desk/prewarm.py
+unresolved_commit=$commit
+change backend/desk/prewarm.py
+pr "$commit" "$commit" 22 '["backend-api"]'
+expect all github-pr-unverified
+test "$(cat "$tmp/requests")" = "$(printf '%s\n%s' "$commit" "$unresolved_commit")"
+grep -qF '#22:backend-api' "$tmp/stderr"
+
+new_case
+change backend/desk/prewarm.py
+target_commit=$commit
+change backend/desk/prewarm.py
+pr "$target_commit" "$commit" 23 '["backend-api"]'
+git switch --detach -q "$target_commit"
+expect all pr-outside-history
+
+new_case
 change backend/desk/migrations/versions/9999_new.py
 pr "$commit" "$commit" 15 '["backend-api"]'
 expect all migration

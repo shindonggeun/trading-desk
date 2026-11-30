@@ -64,6 +64,7 @@ lookup_pr() {
 
 classify_commit() {
   local commit=$1 sha parent extra path role metadata number merged labels
+  local reported_merge reported_labels
   local fallback=''
   local -A required=()
   metadata=$(git rev-list --parents -n 1 "$commit" 2>/dev/null) || finish all history-unavailable
@@ -93,9 +94,11 @@ classify_commit() {
   git merge-base --is-ancestor "$commit" "$merged" 2>/dev/null &&
     git merge-base --is-ancestor "$merged" "$REVISION" 2>/dev/null || finish all "${fallback:-pr-outside-history}"
   if [[ -v 'reported_prs[$number]' ]]; then
-    [[ ${reported_prs[$number]} == "$labels" ]] || finish all "${fallback:-pr-labels-changed}"
+    read -r reported_merge reported_labels <<< "${reported_prs[$number]}"
+    [[ $reported_labels == "$labels" ]] || finish all "${fallback:-pr-labels-changed}"
+    [[ $reported_merge == "$merged" ]] || finish all "${fallback:-pr-merge-changed}"
   else
-    reported_prs[$number]=$labels
+    reported_prs[$number]="$merged $labels"
     evidence+=("#$number:$labels")
   fi
   if [ -n "$fallback" ]; then finish all "$fallback"; fi

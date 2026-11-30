@@ -2341,7 +2341,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         task = sector_tasks.get(market)
         if task is None or task.done():
             task = sector_tasks[market] = asyncio.create_task(
-                asyncio.to_thread(sector_cache.read, market, sector_candles, now))
+                pools.run(day_sectors.SCREEN_WORKER, sector_cache.read, market, sector_candles))
         loading = {"market": market, "ready": False, "loading": True,
                    "note": "섹터 ETF 일봉을 받는 중입니다 — 잠시 뒤 다시 보세요."}
         if wait <= 0:

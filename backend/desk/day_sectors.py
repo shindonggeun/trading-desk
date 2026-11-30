@@ -70,6 +70,9 @@ NOT_READY_TTL_SEC = 2 * 60   # a view still waiting for a session's bars is aske
 # one, both markets the same ETFs. Now a view stands until the time it can change (Cache.read), the two markets
 # share the bars, a rebuild later in the day reads only the last few, and the reads go side by side.
 FETCH_PARALLEL = 6           # one rebuild's ETF reads at a time
+# A cold screen can request both markets, but only one can rebuild under Cache's lock.
+# Keep those requests out of the default executor and the startup prewarm queue.
+SCREEN_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="desk-sector-screen")
 BARS_FRESH_SEC = 120.0       # bars this young are used as they are (the other market's build in the same pass)
 RECENT_BARS = 10             # after the day's full read, a rebuild asks only this many (merged by date)
 # #993 a restart (most are deploys) read all 30 ETFs' history again: the first prewarm pass's sectors took ~9 s. The

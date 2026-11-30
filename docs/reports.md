@@ -15,6 +15,54 @@
 - 수동 생성(`POST /api/reports`)은 그날 요일의 종류를 쓴다(토 = 주간, 일 = 다음 주, 그 밖 = 오늘). 칸은 채우지 않는다. 10분 간격 · 동시 1개 제한은 그대로다.
 - `DESK_REPORT_EVERY_DAYS` 는 이제 켜고 끄는 값으로만 쓴다(0 = 끔).
 
+### 자동 생성과 수신 증거 대조
+
+검증 단위는 **자동 생성 슬롯당 한 건**이다. `daily`의 키 날짜는 미국 거래일이고 due는
+한국에서 다음 날이 될 수 있다. 금요일 미국장 마감 뒤 `daily`와 토요일 `weekly` 두 건이 토요일
+KST에 생성되어도 슬롯별로 한 건이면 중복이 아니다. 미국장이 열리지 않은 일요일 직후의 월요일
+KST 아침에는 일일 슬롯이 없다. 수동 생성은 `slot: null`이며 자동 슬롯의 생성이나 수신에 합산하지 않는다.
+
+2026-11-23 운영 화면에서 일일·토요일·일요일 리포트 각 한 건의 생성을 확인했다. 11-25 운영 목록에는
+2026-11-20~25 KST에 대응하는 일일 네 슬롯과 주말 두 슬롯의 생성이 기록됐다. 이때 푸시 실패 로그가
+없었다는 기록은 사용자 기기의 수신 증거가 아니다. 아래 예시는 이미 승인된 기록을 대조할 로컬 경로와
+합성 확인을 제공한다. 운영 수신과 해당 기간의 완전한 자동 생성 확인은 별도다.
+[이전 운영 확인](https://github.com/shindonggeun/trading-desk/issues/681#issuecomment-7149462263)
+
+`backend`에서 아래 명령을 실행한다. CLI는 현행 `report_plan.slots`와 재시도 대기 경계로
+예상 슬롯을 계산한다. 구조화 증거를 읽고 표준 출력에 JSON을 쓴다.
+
+```bash
+python -m desk.report_evidence_audit tests/fixtures/report_evidence_audit.json
+python -m pytest -q tests/test_report_evidence_audit.py tests/test_report_plan.py tests/test_reports.py
+```
+
+실측에는 저장소 밖에 보관한 승인 UTF-8 JSON을 사용한다. 아래 필드를 모두 넣고 기록이 없는 배열에는
+`[]`를 넣는다. 예시는 [합성 입력](../backend/tests/fixtures/report_evidence_audit.json)에 있다.
+
+| 필드 | 의미 |
+| --- | --- |
+| `schema_version`, `kind`, `evidence`, `recipient_scope` | 버전 1, `synthetic` 또는 `approved`, 증거 보관본과 단일 수신 기기를 가리키는 비식별 키. `approved`는 입력자의 확인 선언이다. |
+| `start_date_kst`, `end_date_kst`, `as_of` | 포함할 양끝 KST 예정일과 증거의 관측 마감 시각. 수신은 다음 날에 확인돼도 리포트 ID로 원래 슬롯과 연결한다. |
+| `coverage` | `generation`, `receipts`, `attempts` 세 부울 값. 선택 슬롯의 해당 기록이 관측 마감까지 빠짐없이 확보된 경우만 `true`로 둔다. |
+| `generation[]` | 저장 기록의 `report_id`, 본문의 `slot`과 `kind`, 저장 시각 `at`. `kind`는 `daily`·`weekly`·`next_week`이며 목록의 `subject.kind: topic`을 사용하지 않는다. |
+| `receipts[]` | 지정 기기에서 확인한 `receipt_id`, 연결된 `report_id`, 실제 수신 시각 `at`. 여러 기기의 수신을 한 입력에 합치지 않는다. |
+| `attempts[]` | 슬롯이 확인된 스케줄러 시도의 `attempt_id`, `slot`, 시각 `at`과 결과 `outcome`(`made`·`failed`·`busy`·`none`). 슬롯을 특정할 수 없는 로그로 시도를 채우지 않는다. |
+
+날짜는 `YYYY-MM-DD`, 시각은 UTC 오프셋을 포함한 ISO 문자열이다. 입력 시각과 KST 날짜를
+구분해 출력한다. 같은 ID와 내용의 증거 반복은 정규화 후 한 건으로 처리하고 진단에 기록한다.
+내용이 상충하는 같은 ID, 시각 형식 오류, 관측 마감 이후 자료는 입력 오류다. 알림 본문·계정·토큰은 입력하지 않는다.
+
+- 생성·수신 각각 증거 범위가 완전할 때 한 건이면 `single`이다. 한 건을 확인했지만 범위가
+  불완전하면 `observed`로 남긴다. 서로 다른 리포트 ID가 슬롯에 두 건 이상이면 생성 `duplicate`,
+  한 리포트의 서로 다른 수신 ID가 두 건 이상이면 그 리포트의 수신 `duplicate`다.
+- 생성 기록이 없고 범위가 완전하면 아직 due 전(`not_due`), due 후 20시간 안(`pending`),
+  그 이후(`missing`)을 구분한다. 재시도 경계 밖에 저장된 기록에는 `created_after_retry_window`를
+  표시한다. 저장 시각만으로 생성 시작 시각을 확정할 수 없다.
+- 생성이 확인된 리포트의 수신이 없고 수신 범위가 완전하면 `missing_at_cutoff`다. 범위가
+  불완전하면 `unverified`로 둔다. 생성 기록이 없으면 수신을 연결할 리포트가 없다.
+- 실패·대기·미생성 시도 후 별도의 후속 시도가 기록되면 `retried`다. 저장이나 실제 수신은
+  별도의 증거를 사용한다. 알 수 없는 리포트의 수신, 생성 전 수신, 잘못된 슬롯의 기록은 진단에 남긴다.
+
 ## 주제 순환
 
 - 기본 목록: 비트코인 · 엔비디아 · 필라델피아 반도체 · 삼성전자 · SK하이닉스 · KORU · SOXL · GDXU. `DESK_REPORT_TOPICS="기호[:이름],..."` 로 바꾼다.

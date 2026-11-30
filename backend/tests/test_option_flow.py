@@ -33,10 +33,10 @@ def _rest(calls, answers: dict):
                       clock=lambda: 100.0)
 
 
-def _flow(answers, calls=None, clock=None):
+def _flow(answers, calls=None, clock=None, now=None):
     clock = clock or [0.0]
     return ff.FuturesFlow(_rest(calls if calls is not None else [], answers), None, clock=lambda: clock[0],
-                          now=lambda: datetime(2026, 11, 6, 2, 0, tzinfo=UTC))       # 11:00 KST
+                          now=now or (lambda: datetime(2026, 11, 6, 2, 0, tzinfo=UTC)))  # 11:00 KST
 
 
 ANSWERS = {"F001": INVESTOR_OUT, "OC01": CALL_OUT, "OP01": PUT_OUT}
@@ -98,3 +98,83 @@ def test_before_the_open_empty_answers_show_nothing_and_say_nothing():
 def test_without_keys_the_options_are_absent_on_the_same_keys():
     none = asyncio.run(ff.FuturesFlow(None, None, now=lambda: datetime(2026, 11, 6, 2, 0, tzinfo=UTC)).get())
     assert none["supported"] is False and none["options"] is None and none["options_error"] is None
+
+
+def _put(foreign: str, institution: str) -> dict:
+    return {**PUT_OUT, "output": [{**PUT_OUT["output"][0], "frgn_ntby_tr_pbmn": foreign,
+                                  "orgn_ntby_tr_pbmn": institution}]}
+
+
+def test_same_day_delta_uses_first_collector_sample_and_keeps_missing_amounts_null():
+    async def go():
+        now = [datetime(2026, 11, 6, 9, 0, tzinfo=ff.KST)]
+        answers = dict(ANSWERS)
+        flow = _flow(answers, now=lambda: now[0])
+        try:
+            first = (await flow.get(fresh=True))["options"]
+            assert first["comparison"] == {"trade_date": "2026-11-06", "intraday": None, "previous_session": None}
+            now[0] = now[0].replace(hour=11)
+            answers["OP01"] = _put("2500", "NaN")
+            second = (await flow.get(fresh=True))["options"]
+            assert second["foreign_put_minus_call_mn"] == 1000.0
+            assert second["institution_put_minus_call_mn"] is None
+            assert second["comparison"]["intraday"] == {"baseline_as_of": first["as_of"], "foreign_delta_mn": 100.0,
+                                                        "institution_delta_mn": None}
+            now[0] = now[0].replace(hour=12)
+            answers["OP01"] = _put("2500", "-550")
+            third = (await flow.get(fresh=True))["options"]
+            assert third["comparison"]["intraday"] == {"baseline_as_of": first["as_of"], "foreign_delta_mn": 100.0,
+                                                       "institution_delta_mn": 150.0}
+            answers["OP01"] = EMPTY_OUT
+            repeat = await flow.get(fresh=True)
+            assert repeat["options"] == third and repeat["options_error"] is None
+        finally:
+            await flow.aclose()
+
+    asyncio.run(go())
+
+
+def test_preopen_and_holiday_carryover_do_not_become_new_observations():
+    async def go():
+        now = [datetime(2026, 10, 8, 15, 46, tzinfo=ff.KST)]
+        answers = dict(ANSWERS)
+        flow = _flow(answers, now=lambda: now[0])
+        try:
+            close = (await flow.get(fresh=True))["options"]
+            now[0] = now[0].replace(hour=18)
+            assert (await flow.get(fresh=True))["options"] == close
+            now[0] = now[0].replace(day=9, hour=12)  # Hangul Day
+            assert (await flow.get(fresh=True))["options"] == close
+            now[0] = now[0].replace(day=12, hour=8, minute=40)
+            assert (await flow.get(fresh=True))["options"] == close
+            now[0] = now[0].replace(hour=9)
+            answers["OP01"] = _put("2300", "-650")  # only one market has rolled over
+            assert (await flow.get(fresh=True))["options"] == close
+            answers["OC01"] = {**CALL_OUT, "output": [{**CALL_OUT["output"][0], "frgn_ntby_tr_pbmn": "1300"}]}
+            opening = (await flow.get(fresh=True))["options"]
+            assert opening["comparison"] == {
+                "trade_date": "2026-10-12", "intraday": None,
+                "previous_session": {"baseline_as_of": close["as_of"], "foreign_delta_mn": 100.0,
+                                     "institution_delta_mn": 50.0},
+            }
+        finally:
+            await flow.aclose()
+
+    asyncio.run(go())
+
+
+def test_prior_intraday_sample_is_not_a_close_and_open_is_session_specific():
+    async def go():
+        now = [datetime(2026, 11, 18, 14, 0, tzinfo=ff.KST)]
+        flow = _flow(dict(ANSWERS), now=lambda: now[0])
+        try:
+            old = (await flow.get(fresh=True))["options"]
+            now[0] = now[0].replace(day=19, hour=9, minute=30)  # CSAT late open (09:45 for derivatives)
+            assert (await flow.get(fresh=True))["options"] == old
+            now[0] = now[0].replace(hour=10)
+            cur = (await flow.get(fresh=True))["options"]
+            assert cur["comparison"] == {"trade_date": "2026-11-19", "intraday": None, "previous_session": None}
+        finally:
+            await flow.aclose()
+
+    asyncio.run(go())

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from datetime import UTC, date, datetime, timedelta
 
@@ -31,6 +32,7 @@ import httpx
 
 from . import freshness, market_bus, net, outbound, shared_cache
 from .market_flow import KST, _ttl_until_open
+from .option_flow import OptionSnapshots
 from .token_store import Issued, TokenStore, TokenUnavailable
 
 log = logging.getLogger(__name__)
@@ -48,9 +50,6 @@ INVESTOR_MARKET = ("K2I", "F001")
 OPTION_MARKETS = {"call": ("K2I", "OC01"), "put": ("K2I", "OP01")}
 # an option's premium per contract against one futures contract's notional: far below 1 (a futures answer is ~1)
 OPTION_VALUE_MAX = 0.2
-OPTION_NOTE = ("순매수 금액은 산 프리미엄에서 판 프리미엄을 뺀 값입니다. 풋을 팔아도(상승 · 횡보 쪽) 풋 순매수가 음수로, "
-               "콜을 팔아도 콜 순매수가 음수로 보입니다. 풋 − 콜이 크면 하락 대비가 많다는 뜻일 수 있지만 매매 신호로 "
-               "단정하지 말고 선물 · 현물 수급과 함께 보세요.")
 # The foreign class in a spot market-flow record (desk.market_flow.normalize, Toss keys) - not the
 # "foreign" key the KIS futures classes use here (#370).
 SPOT_FOREIGNER = "foreigner"
@@ -164,6 +163,10 @@ def normalize_investors(output) -> dict | None:
     out = {}
     for name, prefix in _CLASSES.items():
         qty, value = _num(row.get(f"{prefix}_ntby_qty")), _num(row.get(f"{prefix}_ntby_tr_pbmn"))
+        if qty is not None and not math.isfinite(qty):
+            qty = None
+        if value is not None and not math.isfinite(value):
+            value = None
         if qty is None and value is None:
             continue
         out[name] = {"net_contracts": qty, "net_value_mn": value}
@@ -225,16 +228,6 @@ def _looks_like_options(investors: dict | None, price: dict, futures: dict | Non
         if abs(value / qty) / notional > OPTION_VALUE_MAX:
             return False
     return True
-
-
-def option_view(call: dict, put: dict, as_of: str) -> dict:
-    """#1007 the call and put investors and the derived put - call net value (million won) of foreigners and
-    institutions - a number and a note, not a signal (see OPTION_NOTE)."""
-    def put_minus_call(cls: str) -> float | None:
-        p, c = (put.get(cls) or {}).get("net_value_mn"), (call.get(cls) or {}).get("net_value_mn")
-        return None if p is None or c is None else round(p - c, 1)
-    return {"call": call, "put": put, "foreign_put_minus_call_mn": put_minus_call("foreign"),
-            "institution_put_minus_call_mn": put_minus_call("institution"), "as_of": as_of, "note": OPTION_NOTE}
 
 
 class KisRest:
@@ -393,6 +386,7 @@ class FuturesFlow:
         self._cache: tuple[float, float, dict] | None = None
         self._lock = asyncio.Lock()
         self._options: dict | None = None                # #1007 the last good options view (with its as_of)
+        self._option_snapshots = OptionSnapshots(clock)
 
     async def get(self, fresh: bool = False) -> dict:
         """The cached view; ``fresh`` fetches now (the #254 snapshots: no pre-open or 30 s old value)."""
@@ -405,9 +399,12 @@ class FuturesFlow:
                 hit = shared_cache.latest(await shared_cache.aget(SHARED_NS, "view"))
                 if hit is not None:
                     shared, ttl, left = hit
+                    options = shared.get("options")
+                    if options and (self._options is None or options["as_of"] > self._options["as_of"]):
+                        self._options = options
                     self._cache = (self._clock() - max(0.0, ttl - left), ttl, shared)
                     return self._with_freshness(shared, ttl)
-            value, ok = await self._fetch()
+            value, ok = await self._fetch(capture_options=fresh)
             now = self._now()
             # any failed part (price, investors) is retried soon; the derivatives session sets the rest
             ttl = (CACHE_FAIL_SEC if not ok else CACHE_OPEN_SEC if futures_open(now)
@@ -427,7 +424,7 @@ class FuturesFlow:
         return {**value, "freshness": freshness.stamp(value.get("fetched_at"), now, ttl, live=futures_open(now),
                                                       source="kis_futures_investors")}
 
-    async def _fetch(self) -> tuple[dict, bool]:
+    async def _fetch(self, *, capture_options: bool) -> tuple[dict, bool]:
         now = self._now()
         front = front_month(now.astimezone(KST).date())
         # every path answers the same keys
@@ -471,14 +468,15 @@ class FuturesFlow:
         spot = spot_res if isinstance(spot_res, dict) else None
         split = foreign_split(spot, investors, now.astimezone(KST).date())
         # #1007 the options never fail the view: their trouble shows as options_error beside the last good one
-        options, opt_error = self._options_from(call_res, put_res, price, investors, base["fetched_at"])
+        sample, opt_error = self._option_sample(call_res, put_res, price, investors, base["fetched_at"])
+        self._options = await self._option_snapshots.observe(sample, self._options, now, capture=capture_options)
         return {**base, "price": price, "investors": investors, "investors_error": inv_error, "split": split,
-                "options": options, "options_error": opt_error}, ok
+                "options": self._options, "options_error": opt_error}, ok
 
-    def _options_from(self, call_res, put_res, price: dict, futures: dict | None,
-                      as_of: str) -> tuple[dict | None, str | None]:
-        """#1007 (view, error): this read's call and put investors when both look like options, else the last
-        good view (or None) with why. Empty answers (before the open) keep the last good view without an error."""
+    @staticmethod
+    def _option_sample(call_res, put_res, price: dict, futures: dict | None,
+                       as_of: str) -> tuple[dict | None, str | None]:
+        """An observation only when both markets match. Empty answers carry no error."""
         got: dict[str, dict | None] = {}
         error = None
         for side, res in (("call", call_res), ("put", put_res)):
@@ -498,9 +496,8 @@ class FuturesFlow:
             log.warning("options investors: the call and put answers are the same")
             error = "콜 · 풋 투자자별 동향이 같게 왔습니다(시장 코드 확인 필요)"
         if error is None and call is not None and put is not None:
-            self._options = option_view(call, put, as_of)
-            return self._options, None
-        return self._options, error
+            return {"call": call, "put": put, "as_of": as_of}, None
+        return None, error
 
     async def aclose(self) -> None:
         if self.rest is not None:

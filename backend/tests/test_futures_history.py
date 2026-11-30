@@ -122,13 +122,14 @@ def test_a_fresh_get_skips_the_cache():
     calls = []
 
     class Flow(FuturesFlow):
-        async def _fetch(self):
-            calls.append(1)
+        async def _fetch(self, *, capture_options):
+            calls.append(capture_options)
             return {"n": len(calls)}, True
 
     flow = Flow(None)
     assert asyncio.run(flow.get())["n"] == 1 and asyncio.run(flow.get())["n"] == 1
     assert asyncio.run(flow.get(fresh=True))["n"] == 2
+    assert calls == [False, True]
 
 
 

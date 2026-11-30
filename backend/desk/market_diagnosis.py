@@ -1,4 +1,4 @@
-"""Point-in-time KOSPI diagnosis. Build from an approved export; serve only the compact snapshot."""
+"""Point-in-time index diagnosis. Build from an approved export; serve only the compact snapshot."""
 from __future__ import annotations
 
 import argparse
@@ -14,13 +14,14 @@ from pathlib import Path
 from statistics import fmean, pstdev
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import krx, market_calendar
 from .ttl_cache import TTLCache
 
 Index = Literal["kospi", "nasdaq100", "sp500"]
 Range = Literal["1y", "3y", "max"]
+MARKETS = {"kospi": "kr", "nasdaq100": "us", "sp500": "us"}
 Status = Literal["ok", "stale", "missing", "unsupported"]
 DEFAULT_PATH = Path.home() / ".tradingagents" / "market-diagnosis" / "kospi.json"
 CACHE_SEC = 30
@@ -35,7 +36,7 @@ class FiniteModel(BaseModel):
 
 
 class InputHeader(FiniteModel):
-    index: Literal["kospi"]
+    index: Index
     version: Literal[1]
     as_of: date
     baseline_start: date
@@ -85,7 +86,7 @@ class Baseline(FiniteModel):
 
 
 class Snapshot(FiniteModel):
-    index: Literal["kospi"]
+    index: Index
     version: Literal[1]
     as_of: date
     baseline_start: date
@@ -93,6 +94,24 @@ class Snapshot(FiniteModel):
     pbr_source: str | None
     breadth: list[BreadthWeek]
     pbr: list[Week]
+
+
+    @model_validator(mode="after")
+    def check_weeks(self) -> Snapshot:
+        for series in (self.breadth, self.pbr):
+            previous = date.min
+            for point in series:
+                if not previous < point.week <= _monday(self.as_of) or point.week.weekday() != 0:
+                    raise ValueError("Snapshot weeks must be ordered Mondays within the as-of date")
+                if (point.value is None) != (point.as_of is None):
+                    raise ValueError("A weekly observation requires both value and date")
+                if point.as_of is not None:
+                    if point.as_of > self.as_of or _monday(point.as_of) != point.week:
+                        raise ValueError("Observation must belong to its week and not exceed the snapshot date")
+                    if MARKETS[self.index] == "us" and not market_calendar.is_open("us", point.as_of):
+                        raise ValueError("US observation must be an exchange session")
+                previous = point.week
+        return self
 
 
 @dataclass
@@ -177,6 +196,15 @@ def build(lines: Iterable[str], as_of: date | None = None) -> Snapshot:
     as_of = header.as_of if as_of is None else as_of
     if as_of > header.as_of or header.baseline_start > as_of:
         raise ValueError("The as-of date must fall within the export and on or after the baseline start")
+
+    if MARKETS[header.index] == "us":
+        # A missing price row is fine. A missing exchange session would shorten the lookback.
+        first = header.sessions[0]
+        last = _monday(header.as_of) + timedelta(days=6)
+        expected = [first + timedelta(days=i) for i in range((last - first).days + 1)
+                    if market_calendar.is_open("us", first + timedelta(days=i))]
+        if first > as_of or header.sessions != expected:
+            raise ValueError("US calendar must include all open sessions through the export's week")
 
     daily = _days(rows, set(header.sessions))
     row = next(daily, None)
@@ -297,14 +325,16 @@ class Diagnosis:
     def __init__(self, path: Path | None = None) -> None:
         self.path = DEFAULT_PATH if path is None else path
         self._lock = threading.Lock()
-        self.cache: TTLCache[Index, tuple[Snapshot | None, Baseline]] = TTLCache(max_items=1, ttl=CACHE_SEC)
+        self.cache: TTLCache[Index, tuple[Snapshot | None, Baseline]] = TTLCache(max_items=len(MARKETS), ttl=CACHE_SEC)
 
     def _read(self, index: Index) -> tuple[Snapshot | None, Baseline]:
         with self._lock:
             if (hit := self.cache.get(index)) is not None:
                 return hit
             try:
-                snapshot = Snapshot.model_validate_json(self.path.read_bytes())
+                snapshot = Snapshot.model_validate_json(_snapshot_path(self.path, index).read_bytes())
+                if snapshot.index != index:
+                    raise ValueError("Snapshot index does not match its destination")
             except FileNotFoundError:
                 snapshot = None
             except (OSError, ValueError) as exc:
@@ -316,14 +346,20 @@ class Diagnosis:
 
     def read(self, index: Index, span: Range, now: datetime | None = None) -> dict:
         now = datetime.now(UTC) if now is None else now
-        today = krx.kst_today(now)
-        supported = index == "kospi"
-        snapshot, baseline = self._read(index) if supported else (None, Baseline())
-        if snapshot is not None and snapshot.as_of > today:
+        market = MARKETS[index]
+        today = market_calendar.local_today(market, now)
+        snapshot, baseline = self._read(index)
+        supported = index == "kospi" or snapshot is not None
+        expected = market_calendar.previous_open(market, today)
+        if market == "kr" and krx.ready_at(expected) > now:
+            expected = market_calendar.previous_open(market, expected)
+        elif (market == "us" and market_calendar.is_open(market, today)
+              and now >= market_calendar.session_close(market, today)):
+            expected = today
+        if snapshot is not None and (snapshot.as_of > today or (
+            market == "us" and any(p.as_of and p.as_of > expected for p in (*snapshot.breadth, *snapshot.pbr))
+        )):
             snapshot, baseline = None, Baseline()
-        expected = market_calendar.previous_open("kr", today) if supported else date.min
-        if supported and krx.ready_at(expected) > now:
-            expected = market_calendar.previous_open("kr", expected)
         start = _range_start(today, span)
         return {
             "index": index,
@@ -338,6 +374,9 @@ class Diagnosis:
 
 def publish(snapshot: Snapshot, path: Path) -> None:
     """Replace the previous complete result in one rename."""
+    name = path.stem.lower()
+    if path.suffix.lower() == ".json" and name in MARKETS and name != snapshot.index:
+        raise ValueError("Snapshot cannot replace another index's file")
     path.parent.mkdir(parents=True, exist_ok=True)
     pending = None
     try:
@@ -350,16 +389,19 @@ def publish(snapshot: Snapshot, path: Path) -> None:
             pending.unlink(missing_ok=True)
 
 
+def _snapshot_path(kospi_path: Path, index: Index) -> Path:
+    return kospi_path if index == "kospi" else kospi_path.with_name(f"{index}.json")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
-    parser.add_argument("--out", default=DEFAULT_PATH, type=Path)
+    parser.add_argument("--out", type=Path, help="Defaults to the file named for the input index")
     parser.add_argument("--as-of", type=date.fromisoformat)
     args = parser.parse_args()
     with args.input.open(encoding="utf-8") as source:
         snapshot = build(source, args.as_of)
-    publish(snapshot, args.out)
+    publish(snapshot, args.out or _snapshot_path(DEFAULT_PATH, snapshot.index))
 
 
 if __name__ == "__main__":

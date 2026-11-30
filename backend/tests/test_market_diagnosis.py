@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from desk import krx, market_diagnosis
+from desk import krx, market_calendar, market_diagnosis
 from tests.test_api import OWNER, PASSWORD, _client
 
 FRIDAY = date(2026, 11, 27)
@@ -15,8 +15,9 @@ AFTER_RELEASE = datetime(2026, 11, 26, 23, 30, tzinfo=UTC)
 ROUTE = "/api/market/diagnosis"
 
 
-def _export(sessions, rows, *, as_of=THURSDAY, breadth=None, pbr=None, baseline_start=date(2024, 1, 1)):
-    header = {"version": 1, "index": "kospi", "sessions": sessions, "as_of": as_of,
+def _export(sessions, rows, *, as_of=THURSDAY, breadth=None, pbr=None, baseline_start=date(2024, 1, 1),
+            index="kospi"):
+    header = {"version": 1, "index": index, "sessions": sessions, "as_of": as_of,
               "breadth_source": breadth, "pbr_source": pbr, "baseline_start": baseline_start}
     return [json.dumps(row, default=str) for row in (header, *rows)]
 
@@ -169,3 +170,115 @@ def test_diagnosis_route_requires_session_validates_query_and_serializes_latest(
             assert item["pbr"]["series"] == [] and item["breadth"]["series"] == []
         assert client.get(ROUTE, params={"index": "../../x"}).status_code == 422
         assert client.get(ROUTE, params={"range": "5y"}).status_code == 422
+
+
+def _us_sessions(first, last):
+    return [first + timedelta(days=i) for i in range((last - first).days + 1)
+            if market_calendar.is_open("us", first + timedelta(days=i))]
+
+
+def test_us_exports_use_local_holidays_and_do_not_learn_from_future_observations(tmp_path):
+    sessions = _us_sessions(date(2025, 6, 2), FRIDAY)
+    first_week = date(2025, 6, 2)
+    prior_week = date(2026, 11, 16)
+    early_close = datetime(2026, 11, 27, 18, tzinfo=UTC)
+    pbrs = {d: 2 if d < first_week + timedelta(days=7) else 4
+            for d in sessions if d < first_week + timedelta(days=7) or prior_week <= d < MONDAY}
+    pbrs.update({MONDAY: 6, date(2026, 11, 24): 8, FRIDAY: 1000})
+    rows = [{"date": d, "pbr": value} for d, value in pbrs.items()]
+    snapshot = market_diagnosis.build(_export(sessions, rows, index="nasdaq100", as_of=FRIDAY, pbr="NDX fixture"),
+                                      as_of=date(2026, 11, 25))
+    assert snapshot.pbr[-1].value == 7
+    assert snapshot.pbr[-1].partial
+    assert snapshot.pbr[-1].coverage.model_dump() == {"observed_days": 2, "expected_days": 3}
+    market_diagnosis.publish(snapshot, tmp_path / "nasdaq100.json")
+    reader = market_diagnosis.Diagnosis(tmp_path / "kospi.json")
+    views = [reader.read("nasdaq100", span, early_close - timedelta(seconds=1)) for span in ("1y", "3y", "max")]
+    assert all(v["pbr"]["baseline"].mean == 3 and v["pbr"]["baseline"].sd == 1 for v in views)
+    assert all(v["pbr"]["status"] == "stale" and v["breadth"]["status"] == "missing" for v in views)
+    assert views[0]["pbr"]["series"][0].week > views[1]["pbr"]["series"][0].week
+    assert reader.read("sp500", "max", early_close)["pbr"]["status"] == "unsupported"
+
+
+@pytest.mark.parametrize(("day", "close_utc", "week_end"), [
+    (date(2026, 3, 6), 21, date(2026, 3, 6)),    # EST
+    (date(2026, 3, 9), 20, date(2026, 3, 13)),   # EDT
+    (FRIDAY, 18, FRIDAY),                        # Thanksgiving Friday
+])
+def test_us_reader_uses_new_york_close_including_dst_and_half_days(tmp_path, day, close_utc, week_end):
+    close = datetime(day.year, day.month, day.day, close_utc, tzinfo=UTC)
+    prior = market_calendar.previous_open("us", day)
+    sessions = _us_sessions(prior, week_end)
+    rows = [{"date": prior, "pbr": 2}]
+    file = tmp_path / "sp500.json"
+    reader = market_diagnosis.Diagnosis(tmp_path / "kospi.json")
+    historical = market_diagnosis.build(_export(sessions, rows, index="sp500", as_of=day, pbr="SPX fixture"),
+                                        as_of=prior)
+    market_diagnosis.publish(historical, file)
+    assert reader.read("sp500", "1y", close - timedelta(seconds=1))["pbr"]["status"] == "ok"
+    assert reader.read("sp500", "1y", close)["pbr"]["status"] == "stale"
+    rows.append({"date": day, "pbr": 4})
+    market_diagnosis.publish(market_diagnosis.build(_export(sessions, rows, index="sp500", as_of=day,
+                                                          pbr="SPX fixture")), file)
+    reader.cache.clear()
+    assert reader.read("sp500", "1y", close - timedelta(seconds=1))["pbr"]["status"] == "missing"
+    latest = reader.read("sp500", "1y", close)
+    assert latest["pbr"]["status"] == "ok" and latest["pbr"]["latest"].as_of == day
+
+
+@pytest.mark.parametrize("bad_day", [THURSDAY, FRIDAY + timedelta(days=1)])
+def test_us_exports_reject_non_session_dates_and_missing_sessions(bad_day):
+    sessions = _us_sessions(MONDAY, FRIDAY)
+    with pytest.raises(ValueError, match="US calendar"):
+        market_diagnosis.build(_export(sorted([*sessions, bad_day]), [], index="sp500", as_of=FRIDAY))
+    with pytest.raises(ValueError, match="US calendar"):
+        market_diagnosis.build(_export(sessions[:-1], [], index="sp500", as_of=FRIDAY))
+
+
+def test_cli_selects_the_input_index_file_and_reader_rejects_mixed_or_future_snapshots(tmp_path, monkeypatch):
+    default_path = tmp_path / "kospi.json"
+    monkeypatch.setattr(market_diagnosis, "DEFAULT_PATH", default_path)
+    kospi = market_diagnosis.build(_pbr_export())
+    market_diagnosis.publish(kospi, default_path)
+    sessions = _us_sessions(MONDAY, FRIDAY)
+    source = tmp_path / "index.jsonl"
+    source.write_text("\n".join(_export(sessions, [{"date": FRIDAY, "pbr": 3}], index="nasdaq100",
+                                        as_of=FRIDAY, pbr="NDX fixture")), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["market_diagnosis", "--input", str(source)])
+    market_diagnosis.main()
+    assert market_diagnosis.Snapshot.model_validate_json(default_path.read_bytes()) == kospi
+    nasdaq = tmp_path / "nasdaq100.json"
+    ndx_snapshot = market_diagnosis.Snapshot.model_validate_json(nasdaq.read_bytes())
+    with pytest.raises(ValueError, match="another index"):
+        market_diagnosis.publish(ndx_snapshot, default_path)
+    assert market_diagnosis.Snapshot.model_validate_json(default_path.read_bytes()) == kospi
+    sp500 = tmp_path / "sp500.json"
+    sp500.write_bytes(nasdaq.read_bytes())
+    reader = market_diagnosis.Diagnosis()
+    after_close = datetime(2026, 11, 27, 19, tzinfo=UTC)
+    assert reader.read("nasdaq100", "max", after_close)["pbr"]["latest"].value == 3
+    assert reader.read("sp500", "max", after_close)["pbr"]["status"] == "unsupported"
+    assert reader.read("kospi", "max", after_close)["pbr"]["latest"].value == 6
+
+    data = json.loads(nasdaq.read_bytes())
+    data["as_of"] = "2026-11-25"  # packaged Friday would now be beyond the claimed cutoff
+    nasdaq.write_text(json.dumps(data), encoding="utf-8")
+    reader.cache.clear()
+    assert reader.read("nasdaq100", "max", after_close)["pbr"]["status"] == "unsupported"
+
+
+def test_us_breadth_uses_252_open_sessions_across_a_holiday(tmp_path):
+    sessions = _us_sessions(date(2025, 9, 1), FRIDAY)[-252:]
+    rows = [{"date": d, "bars": {"stock": (10, 5)}} for d in sessions]
+    rows[-1].update(members=["stock"], bars={"stock": (11, 5)})
+    rows[-2].update(members=["stock"])
+    snapshot = market_diagnosis.build(_export(sessions, rows, index="nasdaq100", as_of=FRIDAY,
+                                             breadth="NDX breadth fixture"))
+    market_diagnosis.publish(snapshot, tmp_path / "nasdaq100.json")
+    result = market_diagnosis.Diagnosis(tmp_path / "kospi.json").read(
+        "nasdaq100", "1y", datetime(2026, 11, 27, 18, tzinfo=UTC))
+    latest = result["breadth"]["latest"]
+    assert result["breadth"]["status"] == "ok" and result["pbr"]["status"] == "missing"
+    assert latest.value == 100 and latest.sample_size == 1 and latest.eligible_members == 2
+    assert latest.as_of == FRIDAY and not latest.partial
+    assert latest.coverage.model_dump() == {"observed_days": 1, "expected_days": 4}

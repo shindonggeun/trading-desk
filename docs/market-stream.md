@@ -67,6 +67,27 @@ SSE 형식 그대로다: `event:` 가 종류, `data:` 가 JSON 한 줄, 데이�
 - `alert` 는 DB 에 기록된 뒤에 온다. 보유 종목 알림(`holding_alert`)은 소유자 세션에만 간다. 놓친 알림은 `GET /api/alerts/today` 로 다시 읽는다(스트림은 재생하지 않는다).
 - 알림 타임라인이 숨기는 종류(`holding_alert` · `sector_mover`)도 스트림에는 온다 — 거를지는 화면이 정한다.
 
+### 장외 추정 로컬 검증
+
+#999/#1011의 모의 측정은 fakeredis를 사용했다. 혼합 부하의 추정 간격 p95는 14.9초에서 10.4초로 줄었고, 추정만 수집할 때는 10.06초였다. #1000/#1021은 합성 SSE로 프런트엔드의 추정 반영과 REST 전환을 확인했다.
+
+아래 선택형 검증은 별도 collector·API 프로세스와 일회용 Redis로 같은 경로를 재현한다. 백엔드 개발 의존성과 로컬에서 실행 가능한 `redis-server`가 필요하다. 명령 배열은 Redis 설정을 표준 입력으로 받을 수 있는 바이너리와 인자를 지정한다.
+
+```bash
+cd backend
+DESK_ESTIMATE_REPLAY_REDIS='["redis-server"]' python -m pytest -q -s tests/test_split_estimate_replay.py
+```
+
+PowerShell에서는 `$env:DESK_ESTIMATE_REPLAY_REDIS = '["redis-server"]'`를 설정한 뒤 같은 pytest 명령을 실행한다. 테스트는 임시 SQLite DB와 고정된 장외 시각, NVDA·BRK-B의 기존 Binance 모의 응답을 사용한다. 약 2분 반 동안 실제 수요·수집 주기로 실행하며, 기본 테스트에서는 건너뛴다.
+
+- `ready` 이후 종목별 7개 SSE 추정 이벤트의 수신 간격 12개를 모아 최근접 순위 p95를 계산한다. 기준은 12초 이하다.
+- SSE 연결 종료부터 마지막 추정 처리 완료까지의 시간은 60초 이하이고, 이후 수집 패스에서도 요청이 없어야 한다.
+- 수집 패스별 가짜 요청 수를 엔드포인트별로 출력한다. `premiumIndex`는 두 종목을 합쳐 패스당 최대 1회다. 최초 패스의 계약 목록과 기준 봉 조회 수는 별도로 집계한다.
+
+Windows 로컬 API·collector와 WSL Redis 7.0.15에서 한 번 실행했다. 간격 p95는 10.180초였고, SSE 종료 후 마지막 수집은 30.057초 뒤였다. 활성 패스 10회 모두 `premiumIndex`를 1회 호출했고, 첫 패스에는 `exchangeInfo` 1회와 `markPriceKlines` 2회가 더 있었다. 종료 60초를 지난 뒤 관측한 패스 3회에는 수집과 원천 요청이 없었다.
+
+운영 인수는 배포 뒤 별도로 진행한다. 실제 장외 시세판의 갱신 간격, 화면 닫은 뒤 수집 종료, 원천 요청 수와 REST 대체 동작을 운영에서 확인한다(#999, #1000, #1018).
+
 ### 제어 이벤트
 
 | event | data | 언제 | FE 가 할 일 |

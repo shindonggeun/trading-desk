@@ -17,6 +17,7 @@ rows to a file it can read.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, time
 from pathlib import Path
@@ -24,7 +25,7 @@ from pathlib import Path
 from sqlalchemy import and_, select
 
 from . import day_call as dc
-from . import krx
+from . import krx, market_calendar
 from .broker.base import Bar
 from .db import krx_daily
 
@@ -35,18 +36,27 @@ DIFF_PCT = 0.1                  # open or close apart by more than this (%) is a
 FIELDS = {"open": "OPNPRC_IDX", "high": "HGPRC_IDX", "low": "LWPRC_IDX", "close": "CLSPRC_IDX"}
 
 
-def bar_of(day: date, row: dict) -> Bar | None:
-    """KRX's row as a Yahoo-shaped daily bar (dated at local midnight, as Yahoo dates ^KS11); None when a
-    price is missing ("-" on a day with no trade)."""
-    prices = {k: krx.num(row.get(f)) for k, f in FIELDS.items()}
-    if any(not v for v in prices.values()):
+def bar_of(day: date, row: object) -> Bar | None:
+    """A valid KRX session's OHLC as a Yahoo-shaped daily bar, dated at local midnight."""
+    if not market_calendar.is_open("kr", day) or not isinstance(row, dict):
+        return None
+    if any(isinstance(row.get(field), bool) for field in FIELDS.values()):
+        return None
+    try:
+        prices = {name: krx.num(row.get(field)) for name, field in FIELDS.items()}
+        volume = krx.num(row.get("ACC_TRDVOL")) or 0.0
+    except OverflowError:
+        return None
+    if any(value is None or not math.isfinite(value) or value <= 0 for value in prices.values()):
+        return None
+    if not prices["low"] <= min(prices["open"], prices["close"]) <= max(prices["open"], prices["close"]) <= prices["high"]:
         return None
     at = datetime.combine(day, time(0), dc.KST).astimezone(UTC).isoformat(timespec="seconds")
-    return Bar(at=at, volume=krx.num(row.get("ACC_TRDVOL")) or 0.0, **prices)
+    return Bar(at=at, volume=volume, **prices)
 
 
 def bars(rows: dict[date, dict]) -> list[Bar]:
-    """{day: KRX row} as bars, oldest first, days without prices left out."""
+    """{day: KRX row} as valid session bars, oldest first."""
     out = [bar_of(d, rows[d]) for d in sorted(rows)]
     return [b for b in out if b is not None]
 

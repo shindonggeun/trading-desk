@@ -222,8 +222,10 @@ def _rows_of(data: dict, market: str) -> Rows:
                                    denominator="listed_shares"))
     if data["exhaustion"] is not None:
         owned = [] if owned is None else owned
-        # The exhaustion rate is the ownership ratio only when the limit is the listing (checked on the snapshot)
-        basis = "listed_shares" if snapshot is not None and holding.get("no_limit") is True else None
+        # Matching 0% rates do not identify the denominator. Check cached holdings here as well.
+        basis = None
+        if snapshot is not None and holding["ratio_pct"] > 0 and holding.get("no_limit") is True:
+            basis = "listed_shares"
         for row in data["exhaustion"]:
             as_of = ownership_as_of(date.fromisoformat(row["date"]))
             if as_of != snapshot:

@@ -209,6 +209,22 @@ def test_ownership_is_holding_over_listing_and_the_history_counts_only_without_a
         assert item["latest_ownership"]["status"] == "no_data"
 
 
+@pytest.mark.parametrize("historical_exhaustion", ["49.50", "0.00", ""])
+def test_zero_holding_does_not_establish_the_denominator_for_historical_exhaustion(historical_exhaustion):
+    at = kst(TUE, 21)
+    kis = FakeKis()
+    kis.answers[ksf.PRICE_TR] = price(held=0, exhaustion="0.00")
+    kis.answers[ksf.DAILY_TR] = daily((MON, historical_exhaustion))
+
+    item = view(collect(kis, at), at, days=3)["favorites"]["items"][0]
+    assert item["latest_ownership"]["as_of"] == MON.isoformat()
+    assert item["latest_ownership"]["status"] == "available"
+    assert item["latest_ownership"]["ratio_pct"] == 0
+    friday = item["history"][0]["ownership"]
+    assert friday["status"] == "no_data"
+    assert friday["ratio_pct"] is None
+
+
 @pytest.mark.parametrize("at, session, as_of", [
     (kst(TUE, 10), TUE, MON),
     (kst(TUE, 8, 59), MON, FRI),                                          # before the open: yesterday's session

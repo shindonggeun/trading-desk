@@ -182,6 +182,42 @@ def test_cme_closed_is_no_pass(monkeypatch):
     assert asyncio.run(w.run_pass()) == (None, []) and seen == []
 
 
+def test_reopen_ignores_break_minutes_and_admits_a_session_drop_once(monkeypatch):
+    opening = datetime(2026, 11, 22, 23, 0, tzinfo=UTC)  # Sunday 18:00 ET
+    clock = [opening + timedelta(seconds=20)]
+    marks = _Estimator(_minutes(16, start=opening - timedelta(minutes=16)))
+    marks.bars[-1] = {**marks.bars[-1], "close": 490.0}
+    watcher = nq_fast.NqFast(None, marks, None, None, now=lambda: clock[0])
+    monkeypatch.setattr(watcher, "_cached_limits", lambda *_: {5: (-0.002, -0.003), 15: (-0.002, -0.003)})
+
+    async def scenario():
+        assert await watcher.run_pass() == (None, [])
+
+        marks.bars += [{**_minutes(1, start=opening)[0], "close": 490.0}]
+        assert await watcher.run_pass() == ("binance", [])  # an open-session price, but no in-session reference
+
+        marks.bars[-1:] = _minutes(8, start=opening)
+        marks.bars[-1] = {**marks.bars[-1], "close": 490.0}
+        clock[0] = opening + timedelta(minutes=7, seconds=20)
+        source, alerts = await watcher.run_pass()
+        assert source == "binance" and [a["rule"] for a in alerts] == ["nq_drop", "nq_from_high"]
+        _, repeat = await watcher.run_pass()
+        assert repeat and all(not market_alerts.admit(alert, alerts) for alert in repeat)
+
+    asyncio.run(scenario())
+
+
+def test_a_delayed_price_does_not_use_a_high_from_a_later_closed_bar():
+    price_at = START + timedelta(minutes=1, seconds=50)
+    now = price_at + timedelta(seconds=20)
+    bars = _minutes(2, start=START)
+    bars[-1] = {**bars[-1], "high": 520.0}
+    limits = {5: None, 15: None}
+    assert nq_fast.judge(bars, 500.0, price_at, now, "binance", nq_watch.cme_open, limits) == []
+    later = nq_fast.judge(bars, 500.0, now, now, "binance", nq_watch.cme_open, limits)
+    assert [alert["rule"] for alert in later] == ["nq_from_high"]
+
+
 def test_the_late_yahoo_alarm_of_a_move_already_sent_is_held_back():
     bars = _minutes()
     now = _end(bars) + timedelta(seconds=20)

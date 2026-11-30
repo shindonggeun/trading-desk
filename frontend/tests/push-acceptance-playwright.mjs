@@ -121,7 +121,7 @@ try {
   }
   async function deliverAndClick(payload, matchesResponse) {
     const [, { notification, click }] = await Promise.all([
-      page.waitForResponse((response) => response.ok() && matchesResponse(new URL(response.url()))),
+      matchesResponse && page.waitForResponse((response) => response.ok() && matchesResponse(new URL(response.url()))),
       worker.evaluate(observeAndClick, payload.tag),
       cdp.send("ServiceWorker.deliverPushMessage", { origin, registrationId, data: JSON.stringify(payload) }),
     ]);
@@ -143,6 +143,16 @@ try {
   assert.equal(await page.getByRole("article", { name: `${date} 아침 시황`, exact: true }).count(), 0);
   assert.ok(!requests.some(([, path]) => path === "/api/market/flow/intraday"), "The briefing click should not load the intraday flow API");
   console.log("Morning briefing notification opened the dated briefing, expanded, in the existing tab");
+
+  await brief.getByRole("combobox", { name: "지난 브리핑" }).selectOption(date);
+  await page.getByRole("article", { name: `${date} 아침 시황`, exact: true }).waitFor();
+  const selectedUrl = page.url();
+  await deliverAndClick(briefPayload);
+  await brief.getByRole("heading", { name: notifiedBrief.title, exact: true }).waitFor({ timeout: 5_000 });
+  await brief.getByRole("button", { name: "접기", expanded: true }).waitFor();
+  assert.equal(selectedUrl, `${origin}/#/briefs/morning?date=${date}`,
+    "The selected date must replace the previous notification date in the address");
+  console.log("Reopening the same notification restored its date after browsing a different briefing");
 
   await deliverAndClick(flowPayload, ({ pathname }) => pathname === "/api/market/flow/intraday");
   const flow = page.locator("#market-flow");

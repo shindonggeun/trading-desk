@@ -43,6 +43,13 @@ test("옵션 시각은 한국시간으로 표시하고 장외·장중 표본 대
   assert.equal(optionSampleStamp("2026-11-29T23:46:00Z"), "2026-11-30 08:46");
 });
 
+test("장중 전환 후에도 이전 장외 응답의 옵션 표본은 새 표본 대기로 표시한다", () => {
+  const at = "2026-11-30T15:50:00+09:00";
+  assert.equal(optionsAsOf({
+    fetched_at: at, options: { as_of: at }, market_open: false, freshness: { live: true },
+  }), "2026-11-30 15:50 마지막 정상값 · 새 표본 대기");
+});
+
 test("비교값의 부호, 실제 0과 결측을 구분한다", () => {
   assert.equal(optionDeltaAmount(100), "+1억");
   assert.equal(optionDeltaAmount(-20), "-2,000만");

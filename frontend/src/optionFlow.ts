@@ -30,20 +30,23 @@ export function optionDeltaAmount(mn: number | null | undefined): string {
   return mn == null || !Number.isFinite(mn) ? "자료 없음" : krwShort(mn * 1_000_000);
 }
 
+type OptionSnapshot = Pick<FuturesFlow, "fetched_at" | "options" | "options_error" | "market_open" | "freshness">;
+
+export function optionSampleIsCurrent(d: OptionSnapshot, refreshFailed = false): boolean {
+  // freshness.live은 응답 시점의 장 상태라 이전 장외 캐시에서도 true일 수 있다.
+  return !!d.options && !refreshFailed && !d.options_error && d.market_open && d.freshness?.live !== false
+    && Date.parse(d.options.as_of) >= Date.parse(d.fetched_at);
+}
+
 /** 옵션 표본 시각을 기준으로 표시한다. 선물 수급의 추정 지연은 옵션에 적용하지 않는다. */
-export function optionsAsOf(
-  d: Pick<FuturesFlow, "fetched_at" | "options" | "options_error" | "market_open" | "freshness">,
-  refreshFailed = false,
-): string | null {
+export function optionsAsOf(d: OptionSnapshot, refreshFailed = false): string | null {
   const o = d.options;
   if (!o) return null;
   const stamp = optionSampleStamp(o.as_of);
   const live = d.freshness?.live ?? d.market_open;
   if (refreshFailed || d.options_error) return `${stamp} 마지막 정상값`;
   if (!live) return `${stamp} 마지막 값 · 장외`;
-  return Date.parse(o.as_of) < Date.parse(d.fetched_at)
-    ? `${stamp} 마지막 정상값 · 새 표본 대기`
-    : `${stamp} 기준`;
+  return optionSampleIsCurrent(d) ? `${stamp} 기준` : `${stamp} 마지막 정상값 · 새 표본 대기`;
 }
 
 export const PUT_CALL_TIP =

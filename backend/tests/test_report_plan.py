@@ -4,7 +4,10 @@ import json
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from desk import explain, report_plan
+import pytest
+from sqlalchemy import event
+
+from desk import explain, report_images, report_plan
 from desk import reports as rp
 
 KST = ZoneInfo("Asia/Seoul")
@@ -87,6 +90,110 @@ def _engine(db_url):
 
     migrate(db_url)
     return make_engine(db_url)
+
+
+def _stored_report(slot):
+    return {
+        "slot": slot.key,
+        "kind": slot.kind,
+        "title": "합성 리포트",
+        "source": "rules",
+        "subject": {"symbol": "SOXL"},
+    }
+
+
+def test_a_restarting_writer_cannot_save_the_same_slot_twice(db_url, monkeypatch):
+    from desk.db import make_engine
+
+    engine = _engine(db_url)
+    restart_engine = make_engine(db_url)
+    now = _kst(2026, 11, 21, 10, 1)
+    monkeypatch.setattr(rp, "db_now", lambda: now.astimezone(UTC))
+    try:
+        old = rp.Reports(engine, rp.fake_fetch)
+        restarted = rp.Reports(restart_engine, rp.fake_fetch)
+        slot, _ = old.due(now)
+        queued, _ = restarted.due(now)
+        assert slot == queued and slot.key == "weekly:2026-11-21"
+
+        committed = []
+
+        def restart_before_insert(_conn, _cursor, _statement, _params, context, _many):
+            if context.isinsert:
+                committed.append(restarted.save(_stored_report(queued)))
+
+        event.listen(engine, "before_cursor_execute", restart_before_insert)
+        try:
+            with pytest.raises(rp.SlotAlreadyWritten):
+                old.save(_stored_report(slot))
+        finally:
+            event.remove(engine, "before_cursor_execute", restart_before_insert)
+
+        written, = committed
+        assert report_images.REPORT_ID.fullmatch(written["id"])
+        assert [row["id"] for row in restarted.list()["items"]] == [written["id"]]
+        daily, _ = restarted.due(now)
+        sunday, _ = restarted.due(_kst(2026, 11, 22, 18, 0))
+        assert daily.key == "daily:2026-11-20"
+        assert sunday.key == "next_week:2026-11-22"
+    finally:
+        restart_engine.dispose()
+        engine.dispose()
+
+
+def test_a_rolled_back_report_stays_due_after_restart(db_url, monkeypatch):
+    engine = _engine(db_url)
+    now = _kst(2026, 11, 21, 10, 1)
+    monkeypatch.setattr(rp, "db_now", lambda: now.astimezone(UTC))
+
+    def fail_after_insert(_conn, _cursor, _statement, _params, context, _many):
+        if context.isinsert:
+            raise RuntimeError("simulated failure before commit")
+
+    try:
+        old = rp.Reports(engine, rp.fake_fetch)
+        slot, _ = old.due(now)
+        event.listen(engine, "after_cursor_execute", fail_after_insert)
+        try:
+            with pytest.raises(RuntimeError, match="simulated failure before commit"):
+                old.save(_stored_report(slot))
+        finally:
+            event.remove(engine, "after_cursor_execute", fail_after_insert)
+
+        restarted = rp.Reports(engine, rp.fake_fetch)
+        assert restarted.list()["items"] == []
+        retry, _ = restarted.due(now)
+        assert retry == slot and retry.key == "weekly:2026-11-21"
+        written = restarted.save(_stored_report(retry))
+        assert [row["id"] for row in restarted.list()["items"]] == [written["id"]]
+        assert restarted.done_slots() == {slot.key}
+    finally:
+        engine.dispose()
+
+
+def test_a_legacy_report_still_occupies_its_slot(db_url, monkeypatch):
+    from desk.db import reports as reports_table
+
+    engine = _engine(db_url)
+    now = _kst(2026, 11, 21, 10, 1)
+    monkeypatch.setattr(rp, "db_now", lambda: now.astimezone(UTC))
+    try:
+        desk = rp.Reports(engine, rp.fake_fetch)
+        slot, _ = desk.due(now)
+        body = _stored_report(slot)
+        legacy_id = "rp_00000000000000000001"
+        with engine.begin() as conn:
+            conn.execute(reports_table.insert().values(
+                id=legacy_id, created_at=now.astimezone(UTC), symbol="SOXL",
+                title=body["title"], source="rules", body=body,
+            ))
+
+        with pytest.raises(rp.SlotAlreadyWritten):
+            desk.save(body)
+
+        assert [row["id"] for row in desk.list()["items"]] == [legacy_id]
+    finally:
+        engine.dispose()
 
 
 def test_manual_reports_do_not_hide_written_slots_after_restart(db_url, monkeypatch):

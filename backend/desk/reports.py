@@ -15,6 +15,7 @@ the model is the deep tier, or DESK_REPORT_MODEL with DESK_REPORT_REASONING (``m
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
 import math
@@ -26,6 +27,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 
 from desk import explain, indicators, market_calendar, primary_trend, report_charts, report_plan, runner, sr
 from desk.db import now as db_now
@@ -478,6 +480,10 @@ def fake_fetch(symbol: str) -> tuple[list[dict], list[dict]]:
     return daily, weekly[-WEEKLY_BARS:]
 
 
+class SlotAlreadyWritten(Exception):
+    """The automatic slot already has a stored report."""
+
+
 class Reports:
     """Stores the reports, picks the subject and writes one at a time."""
 
@@ -561,11 +567,29 @@ class Reports:
 
     def save(self, report: dict) -> dict:
         at = db_now()
-        # the time first: ids sort like the reports (the page cursor breaks a same-second tie on the id)
-        rid = f"rp_{int(datetime.now(UTC).timestamp() * 1000):012x}{secrets.token_hex(4)}"
-        with self.engine.begin() as conn:
-            conn.execute(reports_t.insert().values(id=rid, created_at=at, symbol=report["subject"]["symbol"],
-                                                   title=report["title"][:200], source=report["source"], body=report))
+        slot = report.get("slot")
+        if slot:
+            # Serialize stale writers on the same slot's primary key. Reserve f ahead of the
+            # timestamp-based IDs and keep the 20-hex format used by report image paths.
+            rid = "rp_f" + hashlib.sha256(slot.encode()).hexdigest()[:19]
+            existing = select(reports_t.c.id).where(reports_t.c.body["slot"].as_string() == slot).limit(1)
+        else:
+            # Manual IDs keep their time prefix for the cursor's same-second tie breaker.
+            rid = f"rp_{int(datetime.now(UTC).timestamp() * 1000):012x}{secrets.token_hex(4)}"
+            existing = None
+        try:
+            with self.engine.begin() as conn:
+                # Also recognize reports saved before scheduled IDs were derived from their slots.
+                if existing is not None and conn.scalar(existing) is not None:
+                    raise SlotAlreadyWritten(slot)
+                conn.execute(reports_t.insert().values(id=rid, created_at=at, symbol=report["subject"]["symbol"],
+                                                       title=report["title"][:200], source=report["source"], body=report))
+        except IntegrityError as exc:
+            if existing is not None:
+                with self.engine.connect() as conn:
+                    if conn.scalar(existing.where(reports_t.c.id == rid)) is not None:
+                        raise SlotAlreadyWritten(slot) from exc
+            raise
         return {**report, **_summary(rid, at, report)}
 
     def set_images(self, report_id: str, images: dict[int, dict]) -> bool:

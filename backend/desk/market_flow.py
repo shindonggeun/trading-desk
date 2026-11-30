@@ -267,7 +267,15 @@ class MarketFlow:
                 if ok or not fresh or not cached or cached[2].get("error") or not cached[2].get("records"):
                     self._cache[key] = got
                 if ok:   # a failure answers this caller only - the other processes keep the last good one
-                    await shared_cache.aput(SHARED_NS, key, {"value": value, "ttl": ttl}, max(ttl, shared_cache.LATEST_KEEP_SEC))
+                    keep = max(ttl, shared_cache.LATEST_KEEP_SEC)
+
+                    def rank(candidate: object) -> float | None:
+                        # An invalid shared page must not block replacement by a valid observation.
+                        usable = _shared_flow((candidate, 0.0, keep), market, interval, now)
+                        stamped = _parse_time(usable[0]["fetched_at"]) if usable is not None else None
+                        return stamped.timestamp() if stamped is not None else None
+
+                    await shared_cache.aput_newer(SHARED_NS, key, {"value": value, "ttl": ttl}, keep, rank=rank)
                     # #690 and to the open market streams, as the card would answer it
                     pushed = self._answer(value, ttl, interval, STREAM_COUNT)
                     first = (value.get("records") or [None])[0] or {}

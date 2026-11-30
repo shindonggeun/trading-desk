@@ -216,7 +216,7 @@ def _read_closes(ticker: str, session: Session, ahead: float) -> list[tuple[date
         with pools.yahoo_slot():
             rows = _yahoo_rows(ticker, session)    # one quick retry: nothing to fall back on
     if not rows:
-        _CLOSES_FAILED.put(ticker, True, now=mono)   # never the empty rows themselves (#391)
+        _CLOSES_FAILED.put(ticker, True, now=_clock())   # the backoff begins when the failed reads finish
         if usable is not None:
             log.warning("Yahoo gave no daily bars for %s; keeping the rows read %.0fs ago", ticker, hit[0])
             return usable
@@ -226,8 +226,16 @@ def _read_closes(ticker: str, session: Session, ahead: float) -> list[tuple[date
     return rows
 
 
+def _yahoo_close(value: object) -> float | None:
+    try:
+        close = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return close if math.isfinite(close) and close > 0 else None
+
+
 def _yahoo_rows(ticker: str, session: Session) -> list[tuple[date, float]]:
-    """One read of Yahoo's daily bars (gaps filled from the hourly bars); [] when Yahoo gives none."""
+    """One read of Yahoo's daily bars, returning usable closes after hourly repair."""
     import yfinance as yf
 
     t = yf.Ticker(ticker)
@@ -236,24 +244,24 @@ def _yahoo_rows(ticker: str, session: Session) -> list[tuple[date, float]]:
     except Exception as exc:  # noqa: BLE001 - a failed read is an empty one (#391)
         log.info("Yahoo daily bars for %s failed: %s", ticker, exc)
         return []
-    rows = [(index.date(), float(row["Close"])) for index, row in frame.iterrows()]
-    if rows and (session.futures or not math.isfinite(rows[-1][1])):
+    rows = [(index.date(), _yahoo_close(row.get("Close"))) for index, row in frame.iterrows()]
+    if rows and (session.futures or rows[-1][1] is None):
         try:
             hourly = t.history(period="5d", interval="60m", auto_adjust=False)
-            bars = [(index.to_pydatetime(), float(row["Close"])) for index, row in hourly.iterrows()
-                    if math.isfinite(float(row["Close"]))]
+            bars = [(index.to_pydatetime(), close) for index, row in hourly.iterrows()
+                    if (close := _yahoo_close(row.get("Close"))) is not None]
         except Exception:  # noqa: BLE001 - keep the daily rows as they are
             bars = []
         fixed = []
         for i, (day, close) in enumerate(rows):
-            if session.futures or i == len(rows) - 1 or not math.isfinite(close):
+            if session.futures or i == len(rows) - 1 or close is None:
                 end = session.close_moment(day)
                 before = [c for at, c in bars if end - timedelta(hours=24) <= at < end]
                 if before:
                     close = before[-1]
             fixed.append((day, close))
         rows = fixed
-    return rows
+    return [(day, close) for day, close in rows if close is not None]
 
 
 FUTURES = Session(market_calendar.ET, market_calendar.CME_OPENS, market_calendar.CME_CLOSES, futures=True)

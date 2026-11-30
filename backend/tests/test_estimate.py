@@ -636,6 +636,64 @@ def test_an_empty_yahoo_answer_without_good_closes_retries_once_then_backs_off_b
     assert estimate.yahoo_daily_closes("NVDA") == CLOSES["NVDA"]
 
 
+@pytest.mark.parametrize("has_cached_closes", [True, False])
+def test_yahoo_rows_without_usable_prices_follow_the_empty_response_policy(monkeypatch, has_cached_closes):
+    from desk import estimate
+
+    good = CLOSES["NVDA"]
+    yahoo, clock = _FlakyYahoo(good), Clock()
+    yahoo.install(monkeypatch, clock)
+    if has_cached_closes:
+        assert estimate.yahoo_daily_closes("NVDA") == good
+        clock.t += estimate.CLOSES_TTL_SEC
+
+    yahoo.set([(good[0][0], float("nan")), (good[-1][0], 0.0)])
+
+    def assert_no_usable_refresh():
+        if has_cached_closes:
+            assert estimate.yahoo_daily_closes("NVDA") == good
+        else:
+            with pytest.raises(estimate.YahooEmpty):
+                estimate.yahoo_daily_closes("NVDA")
+
+    assert_no_usable_refresh()
+    attempts = yahoo.calls
+    assert attempts == (3 if has_cached_closes else 4)  # one hourly fallback per daily read
+    yahoo.set([(good[0][0], good[0][1]), (good[-1][0], 210.0)])
+    clock.t += estimate.CLOSES_RETRY_SEC - 1
+    assert_no_usable_refresh()
+    assert yahoo.calls == attempts
+    clock.t += 1
+    assert estimate.yahoo_daily_closes("NVDA")[-1] == (good[-1][0], 210.0)
+    assert yahoo.calls == attempts + 1
+
+
+def test_yahoo_backoff_starts_after_a_slow_failed_read(monkeypatch):
+    from desk import estimate
+
+    yahoo, clock = _FlakyYahoo(CLOSES["NVDA"]), Clock()
+    yahoo.install(monkeypatch, clock)
+    read_rows = estimate._yahoo_rows
+    yahoo.empty = True
+
+    def slow_read(ticker, session):
+        clock.t += 20
+        return read_rows(ticker, session)
+
+    monkeypatch.setattr(estimate, "_yahoo_rows", slow_read)
+    with pytest.raises(estimate.YahooEmpty):
+        estimate.yahoo_daily_closes("NVDA")
+    assert yahoo.calls == 2
+
+    yahoo.empty = False
+    clock.t += estimate.CLOSES_RETRY_SEC - 1
+    with pytest.raises(estimate.YahooEmpty):
+        estimate.yahoo_daily_closes("NVDA")
+    assert yahoo.calls == 2
+    clock.t += 1
+    assert estimate.yahoo_daily_closes("NVDA") == CLOSES["NVDA"]
+
+
 def test_a_bar_still_trading_when_read_never_stands_in_as_its_close(monkeypatch):
     from desk import estimate
 

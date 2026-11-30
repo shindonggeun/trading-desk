@@ -45,7 +45,7 @@ Job = Callable[[], Awaitable[object]]
 
 # #864 the prewarm's own workers (#874 desk.pools.PREWARM: a fixed small pool, asyncio.to_thread's meaning)
 WORKERS = pools.PREWARM_WORKERS
-# the last pass: {"at", "ms", "jobs": {name: "<ms>ms" | error}, "queued": {name: ms}}
+# the last pass: {"at", "ms", "jobs": {name: "<ms>ms" | error}, "queued": {name: ms}, optional "failed_ms"}
 LAST: dict = {}
 QUEUED_MIN_MS = 50.0                # a job's wait for a prewarm worker worth naming in the pass's line
 
@@ -68,9 +68,11 @@ async def off(fn: Callable, /, *args, **kwargs):
     return await pools.run(pools.PREWARM, timed)
 
 
-async def warm(jobs: dict[str, Job], queued: dict[str, float] | None = None) -> dict[str, str]:
+async def warm(jobs: dict[str, Job], queued: dict[str, float] | None = None, *,
+               failed_ms: dict[str, int] | None = None) -> dict[str, str]:
     """Every job side by side: name -> "<ms>ms" or the error's class name. ``queued`` (when given) gets each
-    job's longest wait for a prewarm worker, in ms - a job's time is its queue plus its own work."""
+    job's longest wait for a prewarm worker, in ms. ``failed_ms`` captures elapsed time through a failure,
+    including its queue, while the job's result keeps the error class."""
     async def one(name: str, job: Job) -> str:
         waits: list[float] = []
         _WAITS.set(waits)                   # this job's task only (gather runs each in its own context)
@@ -78,6 +80,8 @@ async def warm(jobs: dict[str, Job], queued: dict[str, float] | None = None) -> 
         try:
             await job()
         except Exception as exc:  # noqa: BLE001 - a cache that cannot be warmed now is asked next pass
+            if failed_ms is not None:
+                failed_ms[name] = round((time.perf_counter() - start) * 1000)
             return type(exc).__name__
         finally:
             if queued is not None:
@@ -89,9 +93,11 @@ async def warm(jobs: dict[str, Job], queued: dict[str, float] | None = None) -> 
     return dict(zip(names, got, strict=True))
 
 
-def _line(took: dict[str, str], queued: dict[str, float]) -> str:
+def _line(took: dict[str, str], queued: dict[str, float], failed_ms: dict[str, int] | None = None) -> str:
     """``sectors=9152ms(q5400)`` - the queue named only where it is worth reading."""
+    failed_ms = failed_ms or {}
     return " ".join(f"{k}={v}" + (f"(q{queued[k]:.0f})" if queued.get(k, 0) >= QUEUED_MIN_MS else "")
+                    + (f"(elapsed{failed_ms[k]}ms)" if k in failed_ms else "")
                     for k, v in took.items())
 
 
@@ -118,13 +124,21 @@ async def run(jobs: Callable[[], dict[str, Job]], tickers: Callable[[], list[str
             start = time.monotonic()
             try:
                 queued: dict[str, float] = {}
-                took = await warm(jobs(), queued)
+                failed_ms: dict[str, int] = {}
+                took = await warm(jobs(), queued, failed_ms=failed_ms)
                 if then is not None:
-                    took.update(await warm(then(), queued))
-                log.info("prewarm: %s", _line(took, queued))
+                    took.update(await warm(then(), queued, failed_ms=failed_ms))
+                log.info("prewarm: %s", _line(took, queued, failed_ms))
+                snapshot = {
+                    "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                    "ms": round((time.monotonic() - start) * 1000),
+                    "jobs": took,
+                    "queued": queued,
+                }
+                if failed_ms:
+                    snapshot["failed_ms"] = failed_ms
                 LAST.clear()
-                LAST.update(at=datetime.now(UTC).isoformat(timespec="seconds"),
-                            ms=round((time.monotonic() - start) * 1000), jobs=took, queued=queued)
+                LAST.update(snapshot)
                 if aside is not None:
                     task = asyncio.ensure_future(aside())
                     beside.add(task)

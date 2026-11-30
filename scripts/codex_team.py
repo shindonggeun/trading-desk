@@ -186,7 +186,7 @@ class Team:
         self.db.execute("UPDATE members SET token=NULL,heartbeat=NULL WHERE role=? AND token=?",
                         (role, token))
 
-    def send(self, sender, thread, recipient, body, task_key=None):
+    def send(self, sender, thread, recipient, body, task_key=None, *, live_delivery=False):
         if not body.strip() or len(body.encode("utf-8")) > 32768:
             raise ValueError("메시지는 비어 있지 않은 UTF8 32KiB 이하여야 합니다")
         with self.transaction():
@@ -199,10 +199,11 @@ class Team:
                                    " AND state!='completed'", (recipient,)).fetchone():
                     raise ValueError("작업자에게 미완료 배정이 남아 있습니다")
             mid, now = str(uuid.uuid4()), time.time()
+            transport = "live_pending" if live_delivery else "pending"
             try:
                 self.db.execute("""INSERT INTO messages
-                    (id,sender,recipient,body,task_key,created,updated) VALUES(?,?,?,?,?,?,?)
-                    """, (mid, sender, recipient, body, task_key, now, now))
+                    (id,sender,recipient,body,task_key,transport,created,updated) VALUES(?,?,?,?,?,?,?,?)
+                    """, (mid, sender, recipient, body, task_key, transport, now, now))
             except sqlite3.IntegrityError as exc:
                 raise ValueError("같은 작업이 다른 세션에 배정되어 있습니다") from exc
         return mid
@@ -260,7 +261,7 @@ class Team:
     def deliver_live(self, mid, client):
         from codex_live import recipient_cwd, same_repo
         row = self.db.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
-        if row is None or row["transport"] != "pending" or row["state"] != "pending":
+        if row is None or row["transport"] != "live_pending" or row["state"] != "pending":
             raise ValueError("이미 전달했거나 확인한 메시지를 다시 보내지 않습니다")
         member = self.member(row["recipient"])
         target = client.target(member["thread"])
@@ -270,7 +271,7 @@ class Team:
             if current["thread"] != member["thread"] or current["generation"] != member["generation"]:
                 raise ValueError("수신 역할 소유자가 바뀌었습니다")
             changed = self.db.execute("UPDATE messages SET transport='dispatching' WHERE id=?"
-                " AND transport='pending' AND state='pending'", (mid,)).rowcount
+                " AND transport='live_pending' AND state='pending'", (mid,)).rowcount
             if changed != 1:
                 raise ValueError("이미 전달했거나 확인한 메시지를 다시 보내지 않습니다")
         text = (f"[프로젝트 팀 메시지 {mid}] {row['sender']} → {row['recipient']}\n"
@@ -473,7 +474,7 @@ def main():
             return launch(team, args.role, cwd, args.thread)
         elif args.command == "send":
             body = args.message if args.message is not None else args.message_file.read_text(encoding="utf-8")
-            mid = team.send(args.from_role, thread, args.recipient, body, args.task_key)
+            mid = team.send(args.from_role, thread, args.recipient, body, args.task_key, live_delivery=args.live)
             print(mid, flush=True)
             if args.live:
                 from codex_live import Client, LiveError

@@ -58,7 +58,7 @@ class WireTests(unittest.TestCase):
                 owner, worker, other = (str(uuid.uuid4()) for _ in range(3))
                 store.join("supervisor", owner, team.ROOT)
                 store.join("S1", worker, team.ROOT)
-                mid = store.send("supervisor", owner, "S1", "시험용 배정", "test")
+                mid = store.send("supervisor", owner, "S1", "시험용 배정", "test", live_delivery=True)
                 row = {"id": worker, "cwd": str(team.ROOT),
                        "status": {"type": "idle" if mode == "idle" else "active"}}
                 replies = [{"result": {"data": [other, worker]}}, {"result": {"thread": row}}] * 2
@@ -369,6 +369,43 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual({"threadId": ide, "expectedTurnId": "ide-turn", "input": params["input"]}, params)
             self.assertIn("격리 시험", params["input"][0]["text"])
 
+    def test_live_cli_message_cannot_be_queued_during_target_lookup(self):
+        with TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "team.sqlite"
+            owner, worker = str(uuid.uuid4()), str(uuid.uuid4())
+            with closing(team.Team(db_path)) as store:
+                store.join("supervisor", owner, tmp)
+                store.join("S1", worker, tmp)
+                token, _ = store.reserve("S1", tmp)
+
+            row = {"id": worker, "cwd": tmp}
+            client = Mock()
+
+            def target(thread):
+                self.assertEqual(worker, thread)
+                with closing(team.Team(db_path)) as store:
+                    store.deliver("S1", token)
+                return row
+
+            client.target.side_effect = target
+            client.push.return_value = ("turn", live.recipient_evidence(row))
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(team, "state_path", return_value=db_path), \
+                 patch.object(live, "Client", return_value=client), \
+                 patch.object(live, "same_repo"), \
+                 patch.object(team, "codex", return_value="codex"), \
+                 patch.object(team.subprocess, "run", return_value=Mock(returncode=0)) as queue, \
+                 patch.dict(os.environ, {"CODEX_THREAD_ID": owner}), \
+                 patch.object(team.sys, "argv", ["codex_team.py", "send", "S1", "--from-role", "supervisor",
+                              "--live", "--message", "시험"]), redirect_stdout(out), redirect_stderr(err):
+                code = team.main()
+            queue.assert_not_called()
+            self.assertEqual(0, code, err.getvalue())
+            client.push.assert_called_once()
+            with closing(team.Team(db_path)) as store:
+                saved, = store.inbox("S1", worker)
+                self.assertEqual(("pending", "live_accepted"), (saved["state"], saved["transport"]))
+
     def test_live_cli_failure_guides_to_the_same_saved_message(self):
         for mode in ("preflight", "dispatch"):
             with self.subTest(mode=mode), TemporaryDirectory() as tmp:
@@ -377,6 +414,7 @@ class RoutingTests(unittest.TestCase):
                 with closing(team.Team(db_path)) as store:
                     store.join("supervisor", owner, tmp)
                     store.join("S1", worker, tmp)
+                    token, _ = store.reserve("S1", tmp)
                 row = {"id": worker, "cwd": tmp}
                 replies = ([{"data": [worker]}, {"thread": {"id": worker}}] if mode == "preflight"
                            else [{"data": [worker]}, {"thread": row}] * 2)
@@ -399,8 +437,11 @@ class RoutingTests(unittest.TestCase):
                 self.assertEqual(len(replies), self.client.call.call_count)
                 with closing(team.Team(db_path)) as store:
                     saved, = store.inbox("S1", worker)
-                    self.assertEqual((mid, "pending" if mode == "preflight" else "unknown", "pending"),
+                    self.assertEqual((mid, "live_pending" if mode == "preflight" else "unknown", "pending"),
                                      (saved["id"], saved["transport"], saved["state"]))
+                    with patch.object(team.subprocess, "run") as queue:
+                        store.deliver("S1", token)
+                    queue.assert_not_called()
                     store.ack("S1", worker, mid, "received")
                     with self.assertRaisesRegex(ValueError, "다시 보내지"):
                         store.deliver_live(mid, self.client)
@@ -481,7 +522,7 @@ class RoutingTests(unittest.TestCase):
                 owner, worker = str(uuid.uuid4()), str(uuid.uuid4())
                 store.join("supervisor", owner, tmp)
                 store.join("S1", worker, tmp)
-                mid = store.send("supervisor", owner, "S1", "한국어", "test")
+                mid = store.send("supervisor", owner, "S1", "한국어", "test", live_delivery=True)
                 client = Mock()
                 client.target.return_value = {"cwd": tmp}
                 client.push.return_value = ("turn", live.recipient_evidence({"cwd": tmp}))
@@ -502,7 +543,7 @@ class RoutingTests(unittest.TestCase):
                 owner, worker = str(uuid.uuid4()), str(uuid.uuid4())
                 store.join("supervisor", owner, tmp)
                 store.join("S1", worker, tmp)
-                mid = store.send("supervisor", owner, "S1", "인계")
+                mid = store.send("supervisor", owner, "S1", "인계", live_delivery=True)
                 client = Mock()
                 client.target.return_value = {"cwd": tmp}
                 client.push.side_effect = live.LiveError("lost response")
@@ -523,7 +564,7 @@ class RoutingTests(unittest.TestCase):
                 owner, worker, replacement = [str(uuid.uuid4()) for _ in range(3)]
                 store.join("supervisor", owner, tmp)
                 store.join("S1", worker, tmp)
-                mid = store.send("supervisor", owner, "S1", "시험")
+                mid = store.send("supervisor", owner, "S1", "시험", live_delivery=True)
                 def push(*args):
                     other = team.Team(Path(tmp) / "team.sqlite")
                     try:

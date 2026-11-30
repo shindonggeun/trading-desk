@@ -8,10 +8,11 @@ are folded into days and upserted into the files desk.news_history reads
 them as they are. The directory sits next to the macro_news snapshot (the ``tradingagents_home``
 volume on the server); ``python -m desk.cli news-history export --dir ...`` copies it out.
 
-The UTC day at each request window's lower edge is left out so a later pass cannot overwrite a whole
-day with a partial one. Sparse responses may begin after that edge and their first observed day is
-kept. Today is written and rewritten by every pass, so the day's last pass leaves the most of it -
-and the next day's window covers it whole.
+The UTC day at each request window's lower edge is left out. A sparse response can fill a missing
+day after that edge, and today's UTC value can be refreshed as articles arrive. Revising a saved
+past day requires 24 buckets spaced one hour apart. Revising tone also requires the matching article
+counts used to weight it. The year files contain only daily values, so a sparse correction for a
+saved past day leaves the existing value in place.
 
 #485 (2): this address's GDELT mostly refuses, and a refused pass reads Google News RSS instead. Those
 passes are kept too, by day, in the same layout under ``<dir>/google-news/``: the day's count of the
@@ -29,6 +30,7 @@ import logging
 import shutil
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 SOURCES = ("gdelt", "google-news")
@@ -86,22 +88,56 @@ def daily(volume: list[dict], tones: list[dict], *, at: datetime) -> tuple[Serie
     return vol, tone
 
 
-def _upsert(path: Path, series: Series) -> None:
+def _complete_days(points: list[dict]) -> dict[str, set[str]]:
+    buckets: dict[str, list[str]] = defaultdict(list)
+    for point in points:
+        stamp = str(point.get("date") or "")
+        if day := _day(stamp):
+            buckets[day].append(stamp)
+
+    complete = {}
+    one_hour = timedelta(hours=1)
+    for day, stamps in buckets.items():
+        if len(stamps) != 24 or any(len(stamp) != 16 for stamp in stamps):
+            continue
+        try:
+            times = sorted(datetime.strptime(stamp, "%Y%m%dT%H%M%SZ") for stamp in stamps)
+        except ValueError:
+            continue
+        if all(later - earlier == one_hour for earlier, later in pairwise(times)):
+            complete[day] = set(stamps)
+    return complete
+
+
+def _upsert(path: Path, series: Series, replace_days: set[str] | None) -> int:
     try:
         old = json.loads(path.read_text(encoding="utf-8"))
         old = old if isinstance(old, dict) else {}
     except (OSError, ValueError):
         old = {}
+    if replace_days is not None:
+        series = {day: value for day, value in series.items() if day in replace_days or day not in old}
+    if not series:
+        return 0
     old.update(series)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(old, sort_keys=True), encoding="utf-8")
     tmp.replace(path)
+    return len(series)
 
 
 def record(root: Path | str, theme_id: str, volume: list[dict], tones: list[dict], *, at: datetime) -> int:
     """Upsert one theme's GDELT pass into the year files; returns the days written (both modes)."""
-    return record_daily(root, theme_id, *daily(volume, tones, at=at))
+    today = at.astimezone(UTC).date().isoformat()
+    complete_volume = _complete_days(volume)
+    complete_tone = _complete_days(tones)
+    # A complete tone grid can still produce a partial aggregate if its volume weights are missing.
+    weighted_days = {day for day, stamps in complete_tone.items() if stamps == complete_volume.get(day)}
+    return record_daily(
+        root, theme_id, *daily(volume, tones, at=at),
+        replace_days={"vol": set(complete_volume) | {today}, "tone": weighted_days | {today}},
+    )
 
 
 def rss_daily(dated: list[tuple[str, str]], tone_of) -> tuple[Series, Series]:
@@ -117,16 +153,17 @@ def rss_daily(dated: list[tuple[str, str]], tone_of) -> tuple[Series, Series]:
     return vol, tone
 
 
-def record_daily(root: Path | str, theme_id: str, vol: Series, tone: Series) -> int:
-    """Upsert one theme's day values into the year files under ``root``; returns the days written."""
+def record_daily(
+    root: Path | str, theme_id: str, vol: Series, tone: Series, *, replace_days: dict[str, set[str]] | None = None,
+) -> int:
+    """Upsert daily values and return the days written. ``replace_days`` limits revisions by mode."""
     written = 0
     for mode, series in (("vol", vol), ("tone", tone)):
         by_year: dict[int, Series] = defaultdict(dict)
         for d, v in series.items():
             by_year[int(d[:4])][d] = v
         for year, part in by_year.items():
-            _upsert(path_for(root, theme_id, mode, year), part)
-            written += len(part)
+            written += _upsert(path_for(root, theme_id, mode, year), part, replace_days[mode] if replace_days else None)
     return written
 
 

@@ -272,6 +272,61 @@ def test_a_pass_skips_closed_markets_and_one_holding_failing(watch, monkeypatch)
     assert prices.asked == ["BAD", "AAA", "BAD"]                     # AAA's daily bars: once a market date
 
 
+def test_an_incomplete_daily_series_does_not_hide_a_recovered_range_alert(watch, monkeypatch):
+    async def opened(calendar, ticker, now=None):
+        return ticker != "005930.KS"
+
+    monkeypatch.setattr(holding_watch.live, "is_open", opened)
+    watch.save({"enabled": True})
+    bars = _range()
+    _, ln = _lines(bars, average=97.0)
+    book = _Book([{"yahoo_ticker": "AAA", "last_price": ln["take_profit"], "average_price": 97.0}])
+    prices, sent = _Prices([]), []
+
+    def dispatch(alerts):
+        sent.extend(alerts)
+        return alerts
+
+    async def run():
+        for i, response in enumerate(([], bars[:regime_live.MIN_BARS - 1], bars)):
+            prices.bars = response
+            count = await watch.run_pass(book, prices, None, dispatch, NOW + timedelta(minutes=i))
+            assert count == (1 if i == 2 else 0)
+
+    asyncio.run(run())
+    assert [(alert["rule"], alert["regime"]) for alert in sent] == [("hold_take_profit", "range")]
+
+
+def test_a_restart_keeps_the_us_session_stop_deduplicated(watch, monkeypatch):
+    async def opened(calendar, ticker, now=None):
+        return ticker != "005930.KS"
+
+    monkeypatch.setattr(holding_watch.live, "is_open", opened)
+    monkeypatch.setattr(market_alerts, "publish_market_event", lambda *_: None)
+    monkeypatch.setattr(market_alerts.MarketAlerts, "owner", lambda self: 1)
+    watch.save({"enabled": True})
+    book = _Book([{"yahoo_ticker": "AAA", "last_price": 80.0, "average_price": 97.0}])
+    prices, sent = _Prices(_range()), []
+    first = NOW - timedelta(minutes=15)  # 23:45 KST, the US regular session has already opened
+    after_midnight = NOW + timedelta(minutes=15)
+
+    def notice(_pusher, _kind, _tone, *, user_id, payload):
+        sent.append((user_id, payload["rule"]))
+
+    async def run():
+        alerts = market_alerts.MarketAlerts(watch.engine, send_notice=notice)
+        assert await watch.run_pass(book, prices, None, alerts.dispatch, first) == 1
+        restarted = holding_watch.HoldingWatch(watch.engine)
+        alerts = market_alerts.MarketAlerts(watch.engine, send_notice=notice)
+        assert await restarted.run_pass(book, prices, None, alerts.dispatch, after_midnight) == 0
+        prices.bars = _trend()
+        assert await restarted.run_pass(book, prices, None, alerts.dispatch, first + timedelta(days=1)) == 1
+        assert restarted.last["AAA"]["regime"] == "trend_up"
+
+    asyncio.run(run())
+    assert sent == [(1, "hold_stop"), (1, "hold_stop")]
+
+
 def test_settings_merge_a_tickers_fields_and_null_removes_it(watch):
     watch.save({"tickers": {"AAA": {"enabled": False}}})
     watch.save({"tickers": {"AAA": {"max_loss_pct": 6}}})

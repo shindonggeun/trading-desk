@@ -234,6 +234,84 @@ def _client(db_url):
     return client
 
 
+@pytest.mark.parametrize("delivery", ["sent", "disabled", "failed"])
+def test_scheduled_brief_is_saved_before_web_push_and_not_repeated(db_url, monkeypatch, delivery):
+    from desk import api, jobs, push
+    from desk.auth import Auth
+    from desk.runner import make_fake_runner
+    from desk.settings import Settings
+
+    day = date(2026, 11, 18)
+    at = datetime(2026, 11, 18, 7, tzinfo=mb.KST)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+    class ScheduledBriefs(mb.Briefs):
+        def __init__(self, engine, at=None):
+            # Enable the scheduler while keeping fake_runs' fixture data and rules-only writing.
+            super().__init__(engine, at=mb.DEFAULT_AT)
+
+    scheduled = {}
+
+    def capture_job(self, name, step, retry, failed=None):
+        if name == "briefs":
+            scheduled[name] = step
+        return asyncio.Event().wait()
+
+    monkeypatch.setattr(api, "datetime", Clock)
+    monkeypatch.setattr(mb, "datetime", Clock)
+    monkeypatch.setattr(mb, "Briefs", ScheduledBriefs)
+    monkeypatch.setattr(mb, "fake_sources", _sources)
+    monkeypatch.setattr(jobs.Jobs, "run_forever", capture_job)
+
+    attempts = []
+
+    def transport(sub, data, _private, _subject):
+        attempts.append((sub["device"], json.loads(data), briefs.latest(day)))
+        if delivery == "failed":
+            raise TimeoutError("fixture delivery failure")
+        return 201
+
+    monkeypatch.setattr(push, "_webpush", transport)
+    settings = Settings(database_url=db_url, role="all", fake_runs=True, fake_delay=0,
+                        vapid_public_key="fixture-public" if delivery != "disabled" else "",
+                        vapid_private_key="fixture-private", vapid_subject="mailto:fixture@example.test",
+                        telegram_bot_token="", telegram_chat_id="", redis_url="", redis_sentinels=())
+    app = api.create_app(settings, runner=make_fake_runner(0))
+    store = app.state.pusher.store
+    briefs = ScheduledBriefs(store.engine)
+    try:
+        auth = Auth(store.engine, timedelta(hours=1), timedelta(hours=1))
+        auth.create_user("fixture-owner", "fixture-password")
+        user_id = auth.authenticate("fixture-owner", "fixture-password").id
+        for kind in ("morning_brief", "flow"):
+            store.subscribe(user_id, f"https://fcm.googleapis.com/fcm/send/fixture-{kind}",
+                            {"p256dh": "fixture", "auth": "fixture"}, kind, {k: k == kind for k in push.KINDS})
+
+        with TestClient(app) as client:
+            step = scheduled["briefs"]
+            assert briefs.latest(day) is None
+            assert client.portal.call(step) == 0
+            saved = briefs.latest(day)
+            assert saved["date"] == str(day) and saved["trigger"] == "auto" and saved["source"] == "rules"
+            assert set(mb.FIELDS) <= saved.keys()
+            assert saved["title"] and saved["numbers"] and saved["closing"]
+            expected = [] if delivery == "disabled" else [("morning_brief", {
+                "title": f"아침 시황 · {saved['title']}", "body": saved["numbers"][0],
+                "tag": "morning_brief", "url": f"/#/briefs/morning?date={day}",
+            }, saved)]
+            assert attempts == expected
+
+            assert client.portal.call(step) == 3600
+            assert briefs.count(day, "auto") == 1 and briefs.latest(day) == saved
+            assert attempts == expected
+    finally:
+        store.engine.dispose()
+
+
 def test_the_api_writes_lists_and_pushes_a_brief_and_guards_the_quota(db_url):
     pushed = []
     with _client(db_url) as client:

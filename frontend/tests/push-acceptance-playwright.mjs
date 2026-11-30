@@ -19,16 +19,42 @@ const intraday = {
   futures: times.map((t, i) => ({ t, foreign_contracts: 12 * (i + 1), institution_contracts: -8 * (i + 1),
     individual_contracts: -4 * (i + 1), price: 420, ...deltas })),
 };
-const payload = {
+const flowPayload = {
   title: "Test fixture: flow turn", body: "Local synthetic push acceptance", tag: `desk-362-test-${randomUUID()}`,
   url: "/#/?flow=intraday&view=flow",
+};
+const briefPath = "/api/briefs/morning";
+const notifiedDate = "2026-11-27";
+const briefs = [
+  { date, title: "합성 최신 브리핑" },
+  { date: notifiedDate, title: "합성 금요일 브리핑" },
+].map(({ date, title }) => ({
+  id: `fixture-${date}`, date, title, created_at: new Date(`${date}T07:00:00+09:00`).toISOString(), source: "rules", trigger: "auto",
+  model: null, numbers: ["합성 지수 100"], kr_flow: null, done: [], pending: [], schedule: ["합성 다음 거래일 일정"],
+  good: [], bad: [], closing: null, day_call: null, missing: [], version: 1, generating: false, next_due: null,
+}));
+const [latestBrief, notifiedBrief] = briefs;
+// Mirrors the payload sent with the backend's morning_brief preference kind.
+const briefPayload = {
+  title: `아침 시황 · ${notifiedBrief.title}`, body: notifiedBrief.numbers[0], tag: "morning_brief",
+  url: `/#/briefs/morning?date=${notifiedDate}`,
 };
 const { chromium } = await import(pathToFileURL(resolve(playwrightPath)));
 
 const requests = [];
-const server = await startFixturePreview(port, (req, res, { pathname }) => {
+const server = await startFixturePreview(port, (req, res, { pathname, searchParams }) => {
   requests.push([req.method, pathname]);
-  if (req.method === "GET" && pathname === "/api/market/flow/intraday") return fixtureJson(res, intraday);
+  if (req.method !== "GET") return;
+  if (pathname === "/api/market/flow/intraday") return fixtureJson(res, intraday);
+  if (pathname === briefPath) {
+    const wanted = searchParams.get("date");
+    const brief = wanted === null ? latestBrief : briefs.find(({ date }) => date === wanted);
+    return brief ? fixtureJson(res, brief) : fixtureJson(res, { detail: "No fixture brief for this date" }, 404);
+  }
+  if (pathname === `${briefPath}/list`) {
+    const items = briefs.map(({ id, date, created_at, title, source, trigger }) => ({ id, date, created_at, title, source, trigger }));
+    return fixtureJson(res, { items, generating: false });
+  }
 });
 const { origin } = server;
 
@@ -93,23 +119,37 @@ try {
       prototype.focus = focus;
     }
   }
-  const [, { notification, click }] = await Promise.all([
-    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/market/flow/intraday" && response.ok()),
-    worker.evaluate(observeAndClick, payload.tag),
-    cdp.send("ServiceWorker.deliverPushMessage", { origin, registrationId, data: JSON.stringify(payload) }),
-  ]);
-  assert.deepEqual(notification, {
-    title: payload.title, body: payload.body, tag: payload.tag, data: { url: origin + payload.url }, icon: origin + "/icons/icon-192.png",
-  });
-  console.log("Chrome notification created by the product worker: title, body, tag, icon and target matched");
-  assert.deepEqual(click, { trusted: false, focusCalls: 1, closeCalls: 1, handlers: 1 });
+  async function deliverAndClick(payload, matchesResponse) {
+    const [, { notification, click }] = await Promise.all([
+      page.waitForResponse((response) => response.ok() && matchesResponse(new URL(response.url()))),
+      worker.evaluate(observeAndClick, payload.tag),
+      cdp.send("ServiceWorker.deliverPushMessage", { origin, registrationId, data: JSON.stringify(payload) }),
+    ]);
+    assert.deepEqual(notification, {
+      title: payload.title, body: payload.body, tag: payload.tag, data: { url: origin + payload.url }, icon: origin + "/icons/icon-192.png",
+    });
+    assert.deepEqual(click, { trusted: false, focusCalls: 1, closeCalls: 1, handlers: 1 });
+    await page.waitForFunction(async (tag) => (await (await navigator.serviceWorker.ready).getNotifications({ tag })).length === 0, payload.tag);
+    assert.equal(page.url(), origin + payload.url);
+    assert.equal(context.pages().length, 1, "The click should navigate the existing tab");
+  }
+
+  await deliverAndClick(briefPayload, ({ pathname, searchParams }) => pathname === briefPath && searchParams.get("date") === notifiedDate);
+  await page.getByRole("heading", { name: "아침 시황", exact: true }).waitFor();
+  const brief = page.getByRole("article", { name: `${notifiedDate} 아침 시황`, exact: true });
+  await brief.getByRole("heading", { name: notifiedBrief.title, exact: true }).waitFor();
+  await brief.getByRole("button", { name: "접기", expanded: true }).waitFor();
+  await brief.getByText(notifiedBrief.schedule[0], { exact: true }).waitFor();
+  assert.equal(await page.getByRole("article", { name: `${date} 아침 시황`, exact: true }).count(), 0);
+  assert.ok(!requests.some(([, path]) => path === "/api/market/flow/intraday"), "The briefing click should not load the intraday flow API");
+  console.log("Morning briefing notification opened the dated briefing, expanded, in the existing tab");
+
+  await deliverAndClick(flowPayload, ({ pathname }) => pathname === "/api/market/flow/intraday");
   const flow = page.locator("#market-flow");
   await flow.getByRole("button", { name: "오늘 장중", pressed: true }).waitFor();
   await flow.getByLabel("오늘 장중 현물 수급 차트(억원)").locator("canvas").first().waitFor();
-  await page.waitForFunction(async (tag) => (await (await navigator.serviceWorker.ready).getNotifications({ tag })).length === 0, payload.tag);
-  assert.equal(context.pages().length, 1, "The click should navigate the existing tab");
   assert.ok(!requests.some(([, path]) => path.startsWith("/api/push/")), "The test must never subscribe or send via the API");
-  console.log("Synthetic notification click navigated the existing tab, rendered the intraday chart and closed the notification");
+  console.log("Flow notification opened the intraday chart in the existing tab");
 } finally {
   try {
     await browser?.close();

@@ -57,6 +57,55 @@ def test_equal_timestamps_after_close_or_wrong_record_date_do_not_make_a_common_
     assert _run(sample, tmp_path, capsys)[1]["reason"] == "outside_krx_regular_session"
 
 
+@pytest.mark.parametrize(("feed", "start", "reason"), [
+    ("toss", "2026-11-30T08:00:00+09:00", "cumulative_window_mismatch"),
+    ("kis", "2026-11-30T09:01:00+09:00", "cumulative_window_mismatch"),
+    ("kis", "2026-11-27T09:00:00+09:00", "cumulative_window_mismatch"),
+    ("kis", None, "cumulative_start_unconfirmed"),
+    ("toss", None, "cumulative_start_unconfirmed"),
+    ("toss", "2026-11-30T09:00:00", "cumulative_start_unconfirmed"),
+    ("toss", "not-a-timestamp", "cumulative_start_unconfirmed"),
+])
+def test_cumulative_window_must_be_evidenced_by_both_feeds(sample, tmp_path, capsys, feed, start, reason):
+    sample["kis"]["cumulative_from"] = "2026-11-30T09:00:00+09:00"
+    sample["toss"]["cumulative_from"] = "2026-11-30T00:00:00+00:00"
+    if start is None:
+        sample[feed].pop("cumulative_from")
+    else:
+        sample[feed]["cumulative_from"] = start
+    assert _run(sample, tmp_path, capsys) == (1, {"status": "not_comparable", "reason": reason})
+
+
+def test_equal_cumulative_starts_before_regular_open_do_not_match(sample, tmp_path, capsys):
+    for feed in ("kis", "toss"):
+        sample[feed]["cumulative_from"] = "2026-11-30T08:00:00+09:00"
+    assert _run(sample, tmp_path, capsys) == (
+        1, {"status": "not_comparable", "reason": "cumulative_window_mismatch"},
+    )
+
+
+def test_cumulative_start_uses_the_exchange_late_open(sample, tmp_path, capsys):
+    sample["kis"].update(source_at="2026-11-19T10:30:00+09:00", cumulative_from="2026-11-19T10:00:00+09:00")
+    sample["toss"].update(source_at="2026-11-19T01:30:00+00:00", cumulative_from="2026-11-19T01:00:00+00:00")
+    sample["toss"]["record"]["date"] = "2026-11-19"
+    assert _run(sample, tmp_path, capsys)[0] == 0
+    sample["toss"]["cumulative_from"] = "2026-11-19T09:00:00+09:00"
+    assert _run(sample, tmp_path, capsys) == (
+        1, {"status": "not_comparable", "reason": "cumulative_window_mismatch"},
+    )
+
+
+def test_conflicting_exchange_scope_keys_cannot_be_overwritten(sample, tmp_path, capsys):
+    path = tmp_path / "duplicate-scope.json"
+    raw = json.dumps(sample).replace(
+        '"toss": {"market": "KOSPI",',
+        '"toss": {"market": "KOSPI", "exchange_scope": "krx_nxt_with_etp",',
+    )
+    path.write_text(raw, encoding="utf-8")
+    assert main(["--input", str(path)]) == 2
+    assert json.loads(capsys.readouterr().out) == {"status": "invalid", "reason": "invalid_capture_file"}
+
+
 @pytest.mark.parametrize(("kis_mn", "toss_krw", "expected"), [
     (9, 10_000_000, "within_tolerance"),
     (11, 10_000_000, "within_tolerance"),

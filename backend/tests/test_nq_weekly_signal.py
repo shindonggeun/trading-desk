@@ -159,6 +159,43 @@ def test_replay_keeps_matching_markers_but_measures_only_new_edges():
     assert trailing["study"]["horizons"]["4w"]["sample_count"] == 0
 
 
+@pytest.mark.parametrize(("horizon", "low"), [(4, 70), (12, 45)])
+def test_follow_up_opens_only_after_its_own_final_week_is_confirmed(horizon, low):
+    edge = 41
+    end = edge + horizon
+    key = f"{horizon}w"
+    confirmed_at = _scheduled_confirmation(end)
+    before = confirmed_at - timedelta(seconds=1)
+    rows = _rows()[:end + 2]
+    rows[end]["low"] = low
+    rows[end + 1]["low"] = 1
+
+    waiting = signal.view(_source(rows, before), _rules(), before)
+    waiting_marker = next(marker for marker in waiting["markers"] if marker["edge"])
+    assert waiting_marker["week"]["start"] == rows[edge]["at"]
+    assert waiting_marker["follow_up"][key] == {
+        "status": "unverified", "through_week": None, "return_pct": None, "max_additional_decline_pct": None,
+    }
+    assert waiting["study"]["horizons"][key]["observed_count"] == 0
+
+    ready = signal.view(_source(rows, confirmed_at), _rules(), confirmed_at)
+    ready_marker = next(marker for marker in ready["markers"] if marker["edge"])
+    outcome = ready_marker["follow_up"][key]
+    assert outcome["status"] == "observed"
+    assert outcome["through_week"] == rows[end]["at"]
+    assert outcome["return_pct"] == pytest.approx(100 * (rows[end]["close"] / rows[edge]["close"] - 1))
+    assert outcome["max_additional_decline_pct"] == pytest.approx(100 * (1 - low / rows[edge]["close"]))
+    summary = ready["study"]["horizons"][key]
+    assert summary["observed_count"] == 1
+    assert summary["max_additional_decline_pct"] == outcome["max_additional_decline_pct"]
+
+    if horizon == 4:
+        assert ready_marker["follow_up"]["12w"]["status"] == "unverified"
+        assert ready["study"]["horizons"]["12w"]["observed_count"] == 0
+    else:
+        assert ready_marker["follow_up"]["4w"] == waiting_marker["follow_up"]["4w"]
+
+
 def test_unknown_week_does_not_create_a_replay_sample(monkeypatch):
     rows = _rows()[:9]
     now = _scheduled_confirmation(7)

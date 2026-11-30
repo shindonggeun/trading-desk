@@ -55,7 +55,7 @@ function goesBack(before: ReplayStamp[], after: ReplayStamp[]): boolean {
 }
 
 /** 다시 얹을 메시지 기억 — key 는 이 패널의 요청(poll key), skey 는 스트림 키, at 은 받은 시각(ms) */
-export type Applied<M> = { key: string; skey: string; at: number; m: M };
+export type Applied<M> = { key: string; skey: string; at: number; m: M; sampleAt?: number };
 
 export const REPLAY_KEEP_MS = 60_000;   // 이보다 오래 받은 메시지는 잊는다(새 메시지가 올 때 정리)
 export const REPLAY_MAX = 200;
@@ -63,9 +63,13 @@ export const REPLAY_MAX = 200;
 /** 받은 메시지 하나를 기억에 더한다. 시각이 있는 채널(stamped: 최신값만 의미 — 시세 · 수급 · 선물)은 스트림 키마다
  *  마지막 하나만 둔다(30종목 시세판의 초당 메시지가 상한을 채워 다른 종목을 밀어내지 않게). 알림은 모두 둔다 */
 export function remember<M>(list: Applied<M>[], key: string, skey: string, m: M, stamped: boolean,
-                            now: number): Applied<M>[] {
-  const kept = list.filter((a) => now - a.at < REPLAY_KEEP_MS && !(stamped && a.key === key && a.skey === skey));
-  return [...kept, { key, skey, at: now, m }].slice(-REPLAY_MAX);
+                            now: number, sampleAt?: number): Applied<M>[] {
+  const kept = list.filter((a) => now - a.at < REPLAY_KEEP_MS);
+  const same = (a: Applied<M>) => a.key === key && a.skey === skey;
+  if (sampleAt !== undefined && (!Number.isFinite(sampleAt)
+    || kept.some((a) => same(a) && a.sampleAt !== undefined && a.sampleAt > sampleAt))) return kept;
+  const candidates = stamped ? kept.filter((a) => !same(a)) : kept;
+  return [...candidates, { key, skey, at: now, m, sampleAt }].slice(-REPLAY_MAX);
 }
 
 /** 그 요청(startedAt 에 보냄)의 응답 위에 다시 얹을 메시지, 받은 순서대로 — before: 요청 전에 받은 것(시각이 있는

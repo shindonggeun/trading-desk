@@ -326,6 +326,27 @@ class Gdelt:
 class RateLimited(Exception):
     """GDELT said no (429 or its plain-text limit note): use the fallback for this pass."""
 
+    def __init__(self, retry_after: str | None = None) -> None:
+        super().__init__()
+        self.retry_after = retry_after
+
+
+def _resume_after(at: datetime, header: str | None) -> datetime:
+    minimum = at + timedelta(seconds=RATE_LIMIT_COOL_SEC)
+    if not header:
+        return minimum
+    header = header.strip()
+    if header.isascii() and header.isdecimal():
+        try:
+            return max(minimum, at + timedelta(seconds=int(header)))
+        except (ValueError, OverflowError):
+            return datetime.max.replace(tzinfo=UTC)
+    try:
+        retry_at = parsedate_to_datetime(header)
+    except (ValueError, OverflowError):
+        return minimum
+    return max(minimum, retry_at) if retry_at.utcoffset() is not None else minimum
+
 
 def market_hours(now: datetime) -> bool:
     """#485 Korean or US regular session (holidays aside): headlines are fetched only then."""
@@ -354,7 +375,7 @@ async def fetch_theme(gdelt: Gdelt, theme: Theme, now: datetime, *, headlines_to
                     if headlines_too else None)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 429:
-            raise RateLimited from exc
+            raise RateLimited(exc.response.headers.get("Retry-After")) from exc
         raise
     except ValueError as exc:
         if "limit" in str(exc).lower():
@@ -506,6 +527,7 @@ class Cache:
     restored: bool = False                    # #428: the themes are the snapshot saved before a restart
     cache_file: Path | None = None            # tests; CACHE_FILE otherwise
     saved: bool = True                        # the last snapshot written reached its file (#996)
+    gdelt_next_theme: str | None = None        # first unfinished theme after a rate-limited pass (#485)
 
     def history_dir(self) -> Path:
         """#485 the kept tone · article-count files, next to the snapshot."""
@@ -518,6 +540,7 @@ class Cache:
         start = now or datetime.now(UTC)
         error_before = self.error
         use_gdelt = self.gdelt_resume_at is None or start >= self.gdelt_resume_at
+        cooling_down = not use_gdelt
         limited = False                # #485 a 429 this pass: the rest keep their last GDELT values
         with_headlines = market_hours(start)
         history = self.history_dir()
@@ -525,26 +548,37 @@ class Cache:
         # Built aside and swapped in at the end: a run reading mid-pass sees the last full snapshot,
         # never un-rebased Google News surges.
         fresh = dict(self.themes)
-        for theme in THEMES:
+        first = next((i for i, t in enumerate(THEMES) if t.id == self.gdelt_next_theme), 0) if use_gdelt else 0
+        ok += sum(theme.id in fresh for theme in THEMES[:first])
+        for i, theme in enumerate(THEMES[first:], start=first):
             at = now or datetime.now(UTC)
             try:
                 if use_gdelt:
+                    timelines_kept = False
+
+                    def keep(tid, volume, tones):
+                        nonlocal timelines_kept
+                        macro_history.record(history, tid, volume, tones)
+                        timelines_kept = True
+
                     try:
                         fresh[theme.id] = await fetch_theme(
                             gdelt, theme, at, headlines_too=with_headlines, previous=self.themes.get(theme.id),
-                            keep=lambda tid, vol, tones: macro_history.record(history, tid, vol, tones))
+                            keep=keep)
                         ok += 1
                         continue
                     except Exception as exc:  # noqa: BLE001 - 429, timeout, outage: Google News instead
                         use_gdelt = False
                         if isinstance(exc, RateLimited):
                             limited = True
-                            # from the refusal itself. With the default 30-minute pass interval the next
-                            # pass is past it anyway; it matters for shorter intervals and manual refreshes.
-                            self.gdelt_resume_at = at + timedelta(seconds=RATE_LIMIT_COOL_SEC)
+                            # ArtList can be refused after the two timelines reached disk. Continue
+                            # beyond that theme, otherwise retry the first unfinished pair.
+                            next_index = i + int(timelines_kept)
+                            self.gdelt_next_theme = THEMES[next_index].id if next_index < len(THEMES) else None
+                            self.gdelt_resume_at = _resume_after(now or datetime.now(UTC), exc.retry_after)
                         log.info("GDELT unavailable (%s); macro news falls back to Google News RSS",
                                  type(exc.__cause__ or exc).__name__)
-                if limited and (self.themes.get(theme.id) or {}).get("source") == "gdelt":
+                if (limited or cooling_down) and (self.themes.get(theme.id) or {}).get("source") == "gdelt":
                     ok += 1                    # keep the last GDELT value rather than mixing sources (#485)
                     continue
                 got = await rss(theme, at)
@@ -560,19 +594,21 @@ class Cache:
             except Exception as exc:  # noqa: BLE001 - one theme down must not stop the others
                 failures.append(f"{theme.id}: {type(exc).__name__}")
                 log.info("macro news %s failed: %s", theme.id, exc)
+        if use_gdelt:
+            self.gdelt_next_theme = None  # a completed sweep starts a new one on the next scheduled pass
         _relative_rss_spikes(fresh)
         # warning, not info: the app sets no logging config, so production shows WARNING and up only - this
         # line is how the GDELT request count per pass is checked there (#485)
         log.warning("macro news: %d GDELT request(s) this pass%s%s", getattr(gdelt, "sent", 0) - sent_before,
-                 "" if with_headlines else " (no headlines: outside market hours)", " - rate limited" if limited else "")
+                 "" if with_headlines else " (no headlines: outside market hours)",
+                 " - rate limited" if limited else " - cooldown" if cooling_down else "")
         self.themes = fresh
         if ok:
             self.refreshed_at = (now or datetime.now(UTC)).isoformat()
             self.restored = False
         self.error = "; ".join(failures) or None
-        # #859 the snapshot file, off the loop; #996 a failed pass too when its error is new (what others follow),
-        # as long as there are themes to keep (#428: nothing good, no file)
-        if ok or (self.themes and self.error != error_before):
+        # A new cooldown must survive a restart even before there is a display snapshot.
+        if ok or limited or (self.themes and self.error != error_before):
             self.saved = await asyncio.to_thread(self.save)
         return ok
 
@@ -592,10 +628,10 @@ class Cache:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            # #996 error and the GDELT pause too: what the api and the analyst follow (load() reads neither)
             resume = self.gdelt_resume_at
             tmp.write_text(json.dumps({"themes": self.themes, "refreshed_at": self.refreshed_at, "error": self.error,
-                                       "gdelt_resume_at": resume.isoformat() if resume else None},
+                                       "gdelt_resume_at": resume.isoformat() if resume else None,
+                                       "gdelt_next_theme": self.gdelt_next_theme},
                                       ensure_ascii=False, default=str), encoding="utf-8")
             tmp.replace(path)          # a stop mid-write leaves the last whole file
         except OSError as exc:
@@ -618,7 +654,10 @@ class Cache:
             log.warning("macro news snapshot unreadable (%s): %s", path, exc)
             return False
         themes = data.get("themes") if isinstance(data, dict) else None
-        if not isinstance(themes, dict) or not themes:
+        if not isinstance(themes, dict):
+            return False
+        self._take_gdelt_state(data)
+        if not themes:
             return False
         self.themes = _kept(themes)
         self.refreshed_at = data.get("refreshed_at")
@@ -631,16 +670,21 @@ class Cache:
         themes = data.get("themes")
         if not isinstance(themes, dict):
             return False
+        self.themes = _kept(themes)
+        self.refreshed_at = data.get("refreshed_at")
+        self.error = data.get("error")
+        self._take_gdelt_state(data)
+        self.restored = False
+        return True
+
+    def _take_gdelt_state(self, data: dict) -> None:
         try:
             resume = datetime.fromisoformat(data["gdelt_resume_at"]) if data.get("gdelt_resume_at") else None
         except (TypeError, ValueError):
             resume = None
-        self.themes = _kept(themes)
-        self.refreshed_at = data.get("refreshed_at")
-        self.error = data.get("error")
-        self.gdelt_resume_at = resume if resume is None or resume.tzinfo else None
-        self.restored = False
-        return True
+        self.gdelt_resume_at = resume if resume is None or resume.utcoffset() is not None else None
+        cursor = data.get("gdelt_next_theme")
+        self.gdelt_next_theme = cursor if any(theme.id == cursor for theme in THEMES) else None
 
     def brief(self, ticker: str | None = None, now: datetime | None = None) -> dict:
         """GET /api/macro/brief: every theme, the ones that matter to ``ticker`` first."""

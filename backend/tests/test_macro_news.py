@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -419,7 +420,8 @@ def test_the_chat_lookup_says_warming_before_the_first_pass_and_error_after_a_fa
     assert asyncio.run(failed.refresh(gdelt=LimitedGdelt(), now=NOW, rss=rss)) == 0
     got = _chat_macro(db_url, monkeypatch, failed)
     assert got["status"] == "error" and got["note"].startswith("수집 실패: ") and "ConnectionError" in got["error"]
-    assert not m.CACHE_FILE.exists()                          # nothing good to keep
+    saved = json.loads(m.CACHE_FILE.read_text(encoding="utf-8"))
+    assert saved["themes"] == {} and saved["gdelt_resume_at"] == failed.gdelt_resume_at.isoformat()
 
 
 def test_the_chat_lookup_keeps_quiet_stale_and_the_times(db_url, monkeypatch):

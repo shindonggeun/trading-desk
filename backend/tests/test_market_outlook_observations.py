@@ -89,6 +89,15 @@ def test_latest_session_and_then_latest_visible_revision_win(tmp_path):
     assert _evidence(_read(archive, later_session + timedelta(minutes=5)))["breadth"]["value"] == 71
 
 
+def test_revision_cannot_reuse_original_publication_instant_without_original_row(tmp_path):
+    publication = LAST_CLOSE + timedelta(minutes=5)
+    same_instant = publication.astimezone(UTC)
+    with pytest.raises(ValueError, match="publication order"):
+        _load(tmp_path, breadth=_series(
+            _row(published=publication, revised=same_instant, value=20, direction="negative"),
+        ))
+
+
 def test_explicit_missing_revision_does_not_fall_back_to_another_value(tmp_path):
     older_session = LAST_CLOSE - timedelta(days=1)
     archive = _load(tmp_path, breadth=_series(

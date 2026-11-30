@@ -32,6 +32,20 @@ def test_public_views_keep_disagreement_and_dates_with_dedup_and_aging():
     assert read_views(date(2026, 11, 16)) == []
 
 
+def test_public_views_ignore_reverse_dates_and_future_position_evidence():
+    earlier = {"asset": "채권", "side": "long", "status": "self_reported", "as_of": "2026-11-17"}
+    future = {**earlier, "asset": "주식", "as_of": "2026-11-24"}
+    undated, = VIEWS[0]["positions"]
+    view = {**VIEWS[0], "positions": [earlier, future, undated]}
+    invalid = {**view, "published_on": "2026-11-16", "summary": "잘못된 선행 공표"}
+
+    before, = read_views(TODAY.date(), (invalid, view))
+    assert before["summary"] == view["summary"]
+    assert before["positions"] == [earlier, undated]
+    after, = read_views(date(2026, 11, 24), (view,))
+    assert after["positions"] == [earlier, future, undated]
+
+
 def _put_filing(pages: dict, accession: str, shares: int, amendment: str | None = None) -> None:
     directory = _archive(CIK, accession)
     pages[directory + "index.json"] = _index("infotable.xml")

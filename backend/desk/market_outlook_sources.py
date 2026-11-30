@@ -50,16 +50,22 @@ def read_views(today: date, entries=VIEWS) -> list[dict]:
     seen = set()
     out = []
     for item in entries:
-        dates = [date.fromisoformat(item[key]) for key in ("spoken_on", "published_on") if item[key]]
-        if not item["source_url"] or (dates and max(dates) > today):
+        spoken = date.fromisoformat(item["spoken_on"]) if item["spoken_on"] else None
+        published = date.fromisoformat(item["published_on"]) if item["published_on"] else None
+        dates = [day for day in (spoken, published) if day is not None]
+        if (not item["source_url"] or (dates and max(dates) > today)
+                or (spoken is not None and published is not None and published < spoken)):
             continue
         key = (item["expert"], item["source_url"])
         if key in seen:
             continue
         seen.add(key)
         age = (today - min(dates)).days if dates else None
+        view = deepcopy(item)
+        view["positions"] = [position for position in view["positions"]
+                             if not position["as_of"] or date.fromisoformat(position["as_of"]) <= today]
         out.append({
-            **deepcopy(item),
+            **view,
             "market": "us",
             "age_days": age,
             "status": "unverified" if age is None else "stale" if age > VIEWS_STALE_DAYS else "available",

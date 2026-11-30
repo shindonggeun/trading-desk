@@ -89,29 +89,40 @@ async def compare(sample: dict) -> dict:
     now = datetime.fromisoformat(sample["observed_at"])
     if now.utcoffset() is None:
         raise ValueError("observed_at requires a time zone")
-    trades = parse_kis_trades(sample["kis_response"])
+    response = sample["kis_response"]
+    failed = "rt_cd" in response and str(response["rt_cd"]) != "0"
+    trades = None if failed else parse_kis_trades(response)
     balance = sample.get("balance_input")
+    balance_issue = None
     balances = []
     if balance is not None:
         if balance["unit"] != "percent" or type(balance["published"]) is not bool:
             raise ValueError("balance_input requires a percentage and a publication flag")
-        ratio = balance["ratio_pct"]
-        balances.append(BalanceRow(
-            _day(balance["as_of"]), None if ratio is None else _ratio(ratio), balance["published"],
-        ))
+        balance_ticker = balance.get("ticker")
+        if balance_ticker is None:
+            balance_issue = "ticker_unconfirmed"
+        elif balance_ticker != ticker:
+            balance_issue = "ticker_mismatch"
+        else:
+            ratio = balance["ratio_pct"]
+            balances.append(BalanceRow(
+                _day(balance["as_of"]), None if ratio is None else _ratio(ratio), balance["published"],
+            ))
 
     async def fixed_source(_ticker: str, _start: date, _end: date) -> Publication:
         return Publication(trades, balances)
 
-    adapter = await KrxShortSales(fixed_source, balances=balance is not None, name="kis").get(ticker, now)
+    adapter = await KrxShortSales(fixed_source, balances=bool(balances), name="kis").get(ticker, now)
     trade_ref = sample.get("krx_trade")
     trade = _compare_point(adapter["trade"], trade_ref)
-    if trade["comparison"] == "ready":
+    if trade["comparison"] == "ready" and trades is not None:
         trade = _compare_trade(trade, ticker, sample.get("kis_scope"), trade_ref, trades)
 
     balance_ref = sample.get("krx_balance")
     net = _compare_point(adapter["balance"], balance_ref)
-    if net["comparison"] == "ready":
+    if balance_ref is not None and balance_issue is not None:
+        net["comparison"] = balance_issue
+    elif net["comparison"] == "ready":
         reason = _basis(ticker, balance.get("scope"), balance_ref, _BALANCE_SCOPES)
         if reason or balance_ref["unit"] != "percent":
             net["comparison"] = reason or "unit_unconfirmed"

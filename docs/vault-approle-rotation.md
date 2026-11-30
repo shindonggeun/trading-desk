@@ -30,7 +30,7 @@ VAULT_AUTH_PATH=approle VAULT_PATH=kv/trading-desk/frontend/prod/env \
   COMPOSE_FILES=frontend/docker-compose-frontend.yml bash scripts/jenkins/vault-env.sh --check
 ```
 
-검증은 경로별로 AppRole 로그인, KV 읽기, 실제 Compose의 필수 키와 값 형식 검사, 로그인 토큰의 `revoke-self` 성공을 확인한다. 검증은 Compose env 파일을 내보내지 않으며 컨테이너 교체도 실행하지 않는다. 두 명령이 모두 종료 코드 0이어야 검증을 통과한다. 명령이 끝나면 셸 환경에서 자격을 제거한다. [Vault 토큰 폐기](https://developer.hashicorp.com/vault/api-docs/auth/token#revoke-a-token-self)
+검증은 경로별로 AppRole 로그인, KV 읽기, 실제 Compose의 필수 키와 값 형식 검사, 로그인 토큰의 `revoke-self` 성공을 확인한다. AppRole 요청과 Vault 응답은 파이프와 메모리로 처리하고 임시 경로에는 검사에 필요한 키 이름만 둔다. 두 명령이 모두 종료 코드 0이어야 검증을 통과한다. 명령이 끝나면 셸 환경에서 자격을 제거한다. [Vault 토큰 폐기](https://developer.hashicorp.com/vault/api-docs/auth/token#revoke-a-token-self)
 
 ## 실패와 복구
 
@@ -44,4 +44,4 @@ VAULT_AUTH_PATH=approle VAULT_PATH=kv/trading-desk/frontend/prod/env \
 
 ## 로컬 모의 검증
 
-`bash scripts/tests/jenkins-scripts.test.sh`는 가짜 `curl`로 AppRole 로그인, 교체한 자격으로 백엔드·웹 env 생성, 구 자격으로 로그인 실패 시 KV 읽기 전 중단, 읽기 실패 시 `revoke-self` 요청을 검사한다. `--check`는 두 경로의 env 파일 미생성, 실패 시 정리, 토큰 폐기 거절 처리까지 검사한다. jq 설치가 필요하다. 공용 발급 스크립트는 Vault CLI 대역으로 명시 role의 요청 경로와 발급 실패를 별도로 검증한다. 실제 Jenkins 자격 교체, Vault 토큰과 구 Secret ID 폐기, 운영 컨테이너 기동 확인은 운영 검증으로 남는다.
+`bash scripts/tests/jenkins-scripts.test.sh`는 가짜 `curl`로 AppRole 로그인, 교체한 자격으로 백엔드·웹 env 생성, 구 자격으로 로그인 실패 시 KV 읽기 전 중단, 읽기 실패 시 `revoke-self` 요청을 검사한다. `--check`는 두 경로의 env 파일 미생성, 실행 중 Vault 원문 파일 미생성, 실패 시 정리와 토큰 폐기 거절 처리를 검사한다. jq 설치가 필요하다. 공용 발급 스크립트는 Vault CLI 대역으로 명시 role의 요청 경로와 발급 실패를 별도로 검증한다. 실제 Jenkins 자격 교체, Vault 토큰과 구 Secret ID 폐기, 운영 컨테이너 기동 확인은 운영 검증으로 남는다.

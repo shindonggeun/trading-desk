@@ -31,13 +31,15 @@ case "$VAULT_PATH" in */*/*) ;; *) echo "VAULT_PATH 는 <mount>/<경로> 여야 
 API_PATH="${VAULT_PATH%%/*}/data/${VAULT_PATH#*/}"   # KV v2: kv/a/b → kv/data/a/b
 
 # 배포 시 파이프라인이 단계 시작 · finally 에서 정리하는 .deploy-secrets 아래에 임시 파일을 둔다.
-# 검증만 할 때는 검증 호스트의 TMPDIR 아래에 비공개 작업 폴더를 만든다.
+# 검증만 할 때는 TMPDIR 아래에 Compose 키 목록만 둔다. Vault 응답은 파이프와 셸 메모리로 처리한다.
 if [ "$CHECK_ONLY" = 1 ]; then
   WORK="$(mktemp -d)"
 else
   mkdir -p "$(dirname "$ENV_FILE")"
   WORK="$(mktemp -d -p "$(dirname "$ENV_FILE")")"
 fi
+# 변수를 상속받았더라도 새 토큰과 응답 원문은 자식 프로세스 환경에 내보내지 않는다.
+unset TOKEN check_secret
 TOKEN=
 cleanup() {
   local rc=$? status
@@ -64,35 +66,60 @@ grep -hvE '^[[:space:]]*#' $COMPOSE_FILES | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*
 grep -hvE '^[[:space:]]*#' $COMPOSE_FILES | grep -oE '\$\{[A-Za-z_][A-Za-z0-9_]*:\?' | sed 's/^..//; s/:?$//' | sort -u > "$WORK/required"
 [ -s "$WORK/used" ] || { echo "compose 파일에서 \${KEY} 를 하나도 찾지 못했다: $COMPOSE_FILES" >&2; exit 1; }
 
-if ! jq -n '{role_id: env.VAULT_ROLE_ID, secret_id: env.VAULT_SECRET_ID}' \
-     | curl -q -sS --fail --connect-timeout 10 --max-time 30 -X POST --data @- \
-         "$VAULT_BASE/v1/auth/$AUTH_PATH/login" > "$WORK/login.json"; then
-  echo "Vault 로그인 실패($VAULT_BASE, auth/$AUTH_PATH) — 배포하지 않는다. 운영 컨테이너는 그대로다" >&2
-  exit 1
+vault_login() {
+  if ! jq -n '{role_id: env.VAULT_ROLE_ID, secret_id: env.VAULT_SECRET_ID}' \
+       | curl -q -sS --fail --connect-timeout 10 --max-time 30 -X POST --data @- \
+           "$VAULT_BASE/v1/auth/$AUTH_PATH/login"; then
+    echo "Vault 로그인 실패($VAULT_BASE, auth/$AUTH_PATH) — 배포하지 않는다. 운영 컨테이너는 그대로다" >&2
+    return 1
+  fi
+}
+
+if [ "$CHECK_ONLY" = 1 ]; then
+  TOKEN="$(vault_login | jq -r '.auth.client_token // empty')"
+else
+  vault_login > "$WORK/login.json"
+  TOKEN="$(jq -r '.auth.client_token // empty' "$WORK/login.json")"
+  rm -f "$WORK/login.json"
 fi
-TOKEN="$(jq -r '.auth.client_token // empty' "$WORK/login.json")"
-rm -f "$WORK/login.json"
 [ -n "$TOKEN" ] || { echo "Vault 로그인 응답에 토큰이 없다 — 배포하지 않는다" >&2; exit 1; }
 
-if ! printf 'X-Vault-Token: %s\n' "$TOKEN" \
-     | curl -q -sS --fail --connect-timeout 10 --max-time 30 --header @- "$VAULT_BASE/v1/$API_PATH" > "$WORK/secret.json"; then
-  echo "Vault 에서 $VAULT_PATH 를 읽지 못했다(없음 · 권한) — 배포하지 않는다. 운영 컨테이너는 그대로다" >&2
-  exit 1
+vault_read() {
+  if ! printf 'X-Vault-Token: %s\n' "$TOKEN" \
+       | curl -q -sS --fail --connect-timeout 10 --max-time 30 --header @- "$VAULT_BASE/v1/$API_PATH"; then
+    echo "Vault 에서 $VAULT_PATH 를 읽지 못했다(없음 · 권한) — 배포하지 않는다. 운영 컨테이너는 그대로다" >&2
+    return 1
+  fi
+}
+
+if [ "$CHECK_ONLY" = 1 ]; then
+  check_secret="$(vault_read)"
+else
+  vault_read > "$WORK/secret.json"
 fi
-jq -e '.data.data | type == "object" and length > 0' "$WORK/secret.json" > /dev/null \
+
+jq_secret() {
+  if [ "$CHECK_ONLY" = 1 ]; then
+    printf '%s' "$check_secret" | jq "$@"
+  else
+    jq "$@" "$WORK/secret.json"
+  fi
+}
+
+jq_secret -e '.data.data | type == "object" and length > 0' > /dev/null \
   || { echo "$VAULT_PATH 가 비었거나 KV v2 형식이 아니다" >&2; exit 1; }
 
 # 형식 검사 — 걸린 키의 이름만 찍는다(이름 형식이 틀린 키는 이름도 찍지 않는다: 값을 키 자리에 붙여 넣은 실수일 수 있다)
-bad="$(jq -r '([39] | implode) as $q | .data.data | to_entries[]
+bad="$(jq_secret -r '([39] | implode) as $q | .data.data | to_entries[]
   | select((.key | test("^[A-Za-z_][A-Za-z0-9_]*$") | not) or (.value | type != "string")
            or (.value | contains($q) or contains("\\") or contains("\n") or contains("\r")))
-  | if (.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) then .key else "(이름 형식이 틀린 키)" end' "$WORK/secret.json")"
+  | if (.key | test("^[A-Za-z_][A-Za-z0-9_]*$")) then .key else "(이름 형식이 틀린 키)" end')"
 if [ -n "$bad" ]; then
   echo "Vault $VAULT_PATH 에 쓸 수 없는 값이 있다(문자열이 아님 · 작은따옴표 · 역슬래시 · 줄바꿈): ${bad//$'\n'/ }" >&2
   exit 1
 fi
 
-jq -r '.data.data | to_entries[] | select(.value != "") | .key' "$WORK/secret.json" | sort -u > "$WORK/present"
+jq_secret -r '.data.data | to_entries[] | select(.value != "") | .key' | sort -u > "$WORK/present"
 missing="$(comm -23 "$WORK/required" "$WORK/present" | tr '\n' ' ')"
 [ -z "${missing// }" ] || { echo "Vault $VAULT_PATH 에 필수 키가 없거나 비었다: $missing" >&2; exit 1; }
 

@@ -501,7 +501,6 @@ class BinanceEstimator:
         self._clock = clock
         self._us: dict[str, str] = {}
         self._us_loaded = -CONTRACTS_TTL_SEC
-        self._contracts_lock = asyncio.Lock()
         # ticker (and "candles:<ticker>:<interval>") -> Estimate | bars | None for "no contract" | Exception for a
         # recent failure; an estimate lives ESTIMATE_TTL_SEC, bars CANDLES_TTL_SEC, a failure ESTIMATE_TTL_SEC
         self._cache: TTLCache[str, object] = TTLCache(CACHE_MAX, ESTIMATE_TTL_SEC, clock=lambda: self._clock())
@@ -557,17 +556,20 @@ class BinanceEstimator:
         fixed = self._fixed_contract(ticker)
         if fixed is not True:
             return fixed or None
-        async with self._contracts_lock:
-            if self._clock() - self._us_loaded >= CONTRACTS_TTL_SEC:
-                info = await self._get("/fapi/v1/exchangeInfo")
-                self._us = {
-                    s["baseAsset"]: s["symbol"] for s in info.get("symbols", [])
-                    if s.get("contractType") == "TRADIFI_PERPETUAL" and s.get("underlyingType") == "EQUITY"
-                    and s.get("quoteAsset") == "USDT" and s.get("status") == "TRADING"
-                }
-                self._us_loaded = self._clock()
+        if self._clock() - self._us_loaded >= CONTRACTS_TTL_SEC:
+            # All callers share the same failure too, allowing their existing retry policy to run.
+            await self._flights.run(("exchangeInfo",), self._load_contracts)
         # BRK-B (Yahoo) / BRK.B (Toss) is BRKB on Binance.
         return self._us.get(ticker.replace("-", "").replace(".", ""))
+
+    async def _load_contracts(self) -> None:
+        info = await self._get("/fapi/v1/exchangeInfo")
+        self._us = {
+            s["baseAsset"]: s["symbol"] for s in info.get("symbols", [])
+            if s.get("contractType") == "TRADIFI_PERPETUAL" and s.get("underlyingType") == "EQUITY"
+            and s.get("quoteAsset") == "USDT" and s.get("status") == "TRADING"
+        }
+        self._us_loaded = self._clock()
 
     def _anchor_close(self, ticker: str, session: Session, now: datetime) -> tuple[date, float, datetime, bool]:
         """(session date, close, close moment, open now) for the last session that has ended."""

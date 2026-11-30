@@ -1,6 +1,7 @@
 """#271: Binance futures traders' long / short split per ticker."""
 
 import asyncio
+import time
 from datetime import timedelta
 
 import httpx
@@ -10,6 +11,7 @@ from desk import longshort
 from desk.api import create_app
 from desk.auth import Auth
 from desk.db import make_engine
+from desk.estimate import BinanceEstimator
 from desk.longshort import LongShort
 from desk.runner import make_fake_runner
 from desk.settings import Settings
@@ -35,7 +37,7 @@ CONTRACTS = {"NVDA": ("NVDAUSDT", "binance_perp_mark", None, 1.0),
              "005930.KS": ("SAMSUNGUSDT", "binance_perp_mark", None, 1.0)}
 
 
-def _source(fail=(), calls=None, accounts=None):
+def _source(fail=(), calls=None, accounts=None, resolver=None):
     def handler(request: httpx.Request) -> httpx.Response:
         symbol = request.url.params["symbol"]
         if calls is not None:
@@ -53,7 +55,7 @@ def _source(fail=(), calls=None, accounts=None):
         return CONTRACTS.get(ticker.upper())
 
     now = [0.0]
-    ls = LongShort(resolve, httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://b"),
+    ls = LongShort(resolver or resolve, httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://b"),
                    clock=lambda: now[0])
     return ls, now
 
@@ -157,6 +159,52 @@ def test_a_failing_contract_list_is_not_retried_for_every_ticker():
     asyncio.run(ls.get("TSLA"))
     assert asked == ["NVDA", "TSLA"]
 
+
+def test_the_endpoint_shares_a_failed_contract_list_and_recovers_after_backoff(db_url):
+    tickers = "NVDA,TSLA,AAPL,MSFT,AMZN,GOOGL,BRK-B,META"
+    reads = 0
+    unavailable = True
+    contract = {"baseAsset": "NVDA", "symbol": "NVDAUSDT", "contractType": "TRADIFI_PERPETUAL",
+                "underlyingType": "EQUITY", "quoteAsset": "USDT", "status": "TRADING"}
+
+    async def exchange_info(request):
+        nonlocal reads
+        assert request.url.path == "/fapi/v1/exchangeInfo"
+        reads += 1
+        await asyncio.sleep(0.2)
+        if unavailable:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"symbols": [contract]})
+
+    estimator_http = httpx.AsyncClient(transport=httpx.MockTransport(exchange_info), base_url="https://b")
+    estimator = BinanceEstimator(http=estimator_http)
+    ls, clock = _source(resolver=estimator.resolve)
+    settings = Settings(database_url=db_url, fake_runs=True, fake_delay=0)
+    with TestClient(create_app(settings, runner=make_fake_runner(0), estimator=estimator, longshort=ls),
+                    base_url="https://testserver") as client:
+        engine = make_engine(db_url)
+        try:
+            Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+        finally:
+            engine.dispose()
+        assert client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204
+
+        start = time.perf_counter()
+        first = client.get("/api/longshort", params={"tickers": tickers})
+        elapsed = time.perf_counter() - start
+        assert first.status_code == 200
+        items = first.json()["items"]
+        assert [item["ticker"] for item in items] == tickers.split(",")
+        assert all(item["contract"] is None and item["error"] for item in items)
+        assert reads == 1, f"{reads} exchangeInfo requests in {elapsed:.3f}s"
+
+        unavailable = False
+        still_backing_off = client.get("/api/longshort", params={"tickers": "NVDA"}).json()["items"]
+        assert still_backing_off == items[:1] and reads == 1
+        clock[0] += longshort.FAIL_TTL_SEC
+        nvda, aapl = client.get("/api/longshort", params={"tickers": "NVDA,AAPL"}).json()["items"]
+        assert nvda["accounts"]["long_pct"] == 74.0 and aapl["contract"] is None
+        assert reads == 2
 
 
 def test_past_five_minutes_a_reader_gets_the_last_summary_while_one_refresh_runs():

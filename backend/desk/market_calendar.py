@@ -22,6 +22,7 @@ import json
 from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from zoneinfo import ZoneInfo
 
 import holidays
@@ -273,6 +274,9 @@ def expiries(year: int, month: int) -> list[dict]:
     ]
 
 
+_KR_DATA_LOCK = Lock()
+
+
 @lru_cache(maxsize=1)
 def _kr_data() -> dict:
     try:
@@ -282,8 +286,11 @@ def _kr_data() -> dict:
 
 
 def kr_events(first: date, last: date) -> list[dict]:
+    # Concurrent cold month views share the same static data read.
+    with _KR_DATA_LOCK:
+        rows = _kr_data().get("events") or []
     out = []
-    for row in _kr_data().get("events") or []:
+    for row in rows:
         try:
             d = date.fromisoformat(row["date"])
             t = time.fromisoformat(row.get("time") or "10:00")

@@ -454,8 +454,8 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
     const key = bar ? (intraday ? kstStamp(bar.at) : kstDay(bar.at)) : null;
     const saved = beforeEstimate.current?.drawn === drawn ? beforeEstimate.current : null;
     if (!saved) beforeEstimate.current = null;
-    if (saved && live.source === "yahoo" && live.live === false) {
-      // #653 재개 후 지연 실봉이 들어오면 장외 추정봉 전체를 걷고 직전에 그린 실제 봉을 되돌린다.
+    if (saved && !live.estimated) {
+      // #653 장외 추정이 끝나면 추정봉을 걷고 원천 봉이 이어질 시간축을 복원한다.
       series.setData([...saved.candles]);
       volume.setData([...saved.volume]);
       prev = saved.painted;
@@ -481,7 +481,7 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
       if (key >= lastKey) {   // 더 앞 봉이면(원천이 막 바뀐 때 등) 건드리지 않는다 — update 가 throw 한다
         try {
           if (prev && prev.key < key) series.update({ time: time(prev.key), ...ohlc(prev.bar) }, true);
-          if (bar.estimated && (live.ticker === "NQ=F" || live.ticker === "ES=F") && !saved) {
+          if (bar.estimated && !beforeEstimate.current) {
             beforeEstimate.current = { drawn, painted: prev, candles: series.data(), volume: volume.data() };
           }
           const c = css(bar.close >= bar.open ? "--up" : "--down");

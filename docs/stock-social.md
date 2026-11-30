@@ -62,6 +62,96 @@ SOXX·SOXL에서는 두 회사 공시를 반도체 산업의 간접 근거로 �
 캐시는 프로세스 안에서 회사 단위로 공유하며, 성공 5분·실패 1분 동안 재요청하지 않는다. 동시 조회는
 회사마다 한 요청으로 합치며, 기간과 종목 관계는 각 조회마다 적용한다.
 
+### 발행사 메타데이터 오프라인 인수 (#934)
+
+승인 기록에서 발행사 또는 운용사, 메타데이터 원천과 허용 도메인, 허용 필드, 서버 조회·캐시·
+앱 표시 범위와 보존 기간을 확인한다. 공식 도메인이나 공개 RSS라는 사실만으로 사용 범위를
+판정할 수 없다. 운영 앱의 `issuer_ir`는 `unavailable/not_configured`다. 운영 연결에는
+승인된 파일과 별도 검토가 필요하다.
+
+시험할 파일은 제목, 원문 URL, 발행사 식별자와 시간대가 있는 최초 공표 시각을 포함한다.
+수집 시각은 파일에 별도로 기록한다. 공표 시각이 없거나 수집 시각보다 늦으면 해당 행을
+보류한다. 제목은 공백 정리 후 비어 있지 않아야 한다. HTTPS 원문 링크의 호스트를 승인 기록과
+정확히 비교한다. 승인 호스트가 URL의 접두사나 중간 문자열로 등장하는 경우는 일치하지 않는다.
+기사 전문, 게시물 작성자 정보, 인증 정보가 붙은 링크는 인수 자료에서 제외한다.
+
+표시 대상은 발행사와 증권의 관계 및 실제 제목에 따라 대조한다. ETF 자체 발표와 업종·구성
+기업 뉴스의 관련도를 각각 직접·간접으로 구분한다. 파일의 발행사 식별자를 제목에 덧붙여
+관련도를 강제로 바꾸지 않는다. 동일 링크의 추적 쿼리·프래그먼트 변형과 제목이 중복된 재게시
+자료도 실제 근거 목록과 대조한다.
+
+다음 예시는 합성 파일을 임시 캐시 형식으로 투영해 현재 `stock_social.read`의 제목, 시각,
+관련도와 중복 제거를 재현한다. 예시에서만 공표 시각을 `seen`에 넣으며, 응답의
+`gdelt_seen`은 기존 캐시 계약의 표시다. 실제 IR 공표 시각을 뜻하는 앱 필드는 아직 없다.
+발행사 식별자와 허용 호스트 대조는 파일 인수 조건이며 앱의 URL 검사와 별도로 수행한다.
+
+```python
+import asyncio
+import json
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from desk import macro_news, stock_social
+
+now = datetime.fromisoformat("2026-11-24T14:00:00+00:00")
+published = "2026-11-24T12:00:00+00:00"
+allowed = {"SOXX": "ir.fund.example.com", "NVDA": "ir.issuer.example.com"}
+rows = [
+    ["SOXX", "SOXX  synthetic portfolio notice",
+     "https://ir.fund.example.com/portfolio?utm_source=fixture#example", published],
+    ["SOXX", "SOXX duplicate at the same URL",
+     "https://ir.fund.example.com/portfolio", "2026-11-24T11:00:00+00:00"],
+    ["NVDA", "NVIDIA synthetic quarterly release",
+     "https://ir.issuer.example.com/quarterly", published],
+    ["NVDA", "NVIDIA host mismatch",
+     "https://ir.issuer.example.com.other.example.com/quarterly", published],
+    ["NVDA", "NVIDIA published after capture",
+     "https://ir.issuer.example.com/future", "2026-11-24T13:05:00+00:00"],
+    ["NVDA", "NVIDIA publication missing its timezone",
+     "https://ir.issuer.example.com/no-zone", "2026-11-24T12:00:00"],
+]
+with TemporaryDirectory() as directory:
+    root = Path(directory)
+    path = root / "synthetic-issuer-metadata.json"
+    data = {"fetched_at": "2026-11-24T13:00:00+00:00", "items": rows}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    captured = datetime.fromisoformat(data["fetched_at"])
+    assert captured.utcoffset() is not None and captured <= now
+    headlines = []
+    for issuer, title, url, stamp in data["items"]:
+        link = urlsplit(url)
+        published_at = datetime.fromisoformat(stamp)
+        if (link.scheme == "https" and link.hostname == allowed[issuer]
+                and published_at.utcoffset() is not None and published_at <= captured):
+            headlines.append({"title": title, "url": url, "seen": stamp})
+
+    macro_news.CACHE = macro_news.Cache(cache_file=root / "macro_news.json")
+    macro_news.CACHE.themes["chips"] = {
+        "source": "gdelt", "fetched_at": data["fetched_at"], "headlines": headlines,
+    }
+    soxx = asyncio.run(stock_social.read("SOXX", 7, now=now, include_filings=False))
+    nvda = asyncio.run(stock_social.read("NVDA", 7, now=now, include_filings=False))
+    by_host = {item["publisher"]: item for item in soxx["items"]}
+    assert len(soxx["items"]) == 2 and set(by_host) == set(allowed.values())
+    fund = by_host[allowed["SOXX"]]
+    assert (fund["title"], fund["url"], fund["at"], fund["relevance"]) == (
+        "SOXX synthetic portfolio notice", "https://ir.fund.example.com/portfolio", published, "direct"
+    )
+    assert by_host[allowed["NVDA"]]["relevance"] == "indirect"
+    assert [item["relevance"] for item in nvda["items"]] == ["direct"]
+    assert next(s["reason"] for s in soxx["sources"] if s["id"] == "issuer_ir") == "not_configured"
+```
+
+백엔드 가상환경의 `backend` 디렉터리에서 예시는 독립 Python 프로세스로 실행하고 아래 회귀를 확인한다. 예시는 중복 제거 후 근거 두 건과
+발행사 IR 미설정을 함께 확인한다.
+
+```text
+python -m pytest -q tests/test_stock_social.py tests/test_stock_social_api.py tests/test_dart_rss.py
+```
+
 ## 점수 표기
 
 중복을 제거한 관련 헤드라인에 긍정(+1), 부정(-1), 중립(0)을 부여한다. 같은 제목에 긍정과 부정

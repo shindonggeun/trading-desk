@@ -261,8 +261,7 @@ class TokenSlot:
         return got if issued else None
 
     async def _decide(self, refused, ahead: float, gap: Gap):
-        """(row, token in the row, use it?) after counting a fresh refusal; raises while the gap holds and the
-        row has nothing usable."""
+        """Under the lease, return (row, token, use it?), counting fresh refusals and enforcing the issue gap."""
         store = self._store
         row, cur = await self._read()
         now = store._clock()
@@ -290,9 +289,10 @@ class TokenSlot:
             lease = aware(row.get("lease_until"))
             if lease is not None and lease > now:
                 return await self._wait(refused=refused, ahead=0.0), False   # another minter is issuing
-            row, cur, use = await self._decide(refused, ahead, gap)
-            if use:
+            if self._usable(cur, refused, ahead, now) and not self._asked_for(row, cur):
                 return cur, False
+            # A peer can stamp asked_at just after our read. Only the lease owner applies the gap;
+            # a contender should wait for that in-flight issue instead of rejecting it as a second ask.
             owner = secrets.token_hex(8)
             if not await asyncio.to_thread(store._take_lease, self.name, owner, now):
                 return await self._wait(refused=refused, ahead=0.0), False

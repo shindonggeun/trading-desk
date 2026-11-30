@@ -106,16 +106,60 @@ def test_a_refused_token_is_one_request_and_one_issue_after_the_gap(engine):
     assert _row(engine)["refresh_for"] is None
 
 
-def test_two_minters_at_once_issue_one_token(engine):
-    clock, issue = Clock(), Issuer(delay=0.15)
-    a = _store(engine, "all", clock).slot("toss", SECRET)
-    b = _store(engine, "all", clock).slot("toss", SECRET)
+@pytest.mark.parametrize("publish_first", [False, True], ids=["lease-held", "cache-published"])
+def test_two_minters_at_once_issue_one_token(engine, monkeypatch, publish_first):
+    clock = Clock()
+    leader = _store(engine, "collector", clock).slot("toss", SECRET)
+    follower = _store(engine, "all", clock).slot("toss", SECRET)
 
     async def both():
-        return await asyncio.gather(a.get(issue), b.get(issue))
+        read_empty = asyncio.Event()
+        issuing = asyncio.Event()
+        published = asyncio.Event()
+        follower_waiting = asyncio.Event()
+        read, wait = follower._read, follower._wait
+        waited = False
+        issue = Issuer()
 
-    got = asyncio.run(both())
-    assert issue.count == 1 and got[0][0] == got[1][0] == "tok-1"
+        async def read_before_the_lease():
+            row, token = await read()
+            if not read_empty.is_set():
+                assert row["lease_until"] is None and token is None
+                read_empty.set()
+                await (published if publish_first else issuing).wait()
+            return row, token
+
+        async def wait_for_leader(**kwargs):
+            nonlocal waited
+            waited = True
+            follower_waiting.set()
+            await published.wait()                   # exercise the fresh cache read without a scheduler-dependent poll
+            return await wait(**kwargs)
+
+        async def issue_once():
+            issuing.set()                            # the lease and asked_at have been written
+            if not publish_first:
+                await follower_waiting.wait()
+            return await issue()
+
+        async def mint_first():
+            result = await leader.get(issue_once)
+            published.set()                          # the token is committed and the lease is released
+            return result
+
+        monkeypatch.setattr(follower, "_read", read_before_the_lease)
+        monkeypatch.setattr(follower, "_wait", wait_for_leader)
+        async with asyncio.timeout(5):
+            follower_task = asyncio.create_task(follower.get(issue_once))
+            # Release the fake issuer even if the follower raises before it ever starts waiting.
+            follower_task.add_done_callback(lambda _: follower_waiting.set())
+            await read_empty.wait()
+            first, second = await asyncio.gather(mint_first(), follower_task)
+        assert waited is not publish_first
+        assert issue.count == 1 and first == second
+        return first
+
+    assert asyncio.run(both())[0] == "tok-1"
     assert _row(engine)["lease_until"] is None
 
 

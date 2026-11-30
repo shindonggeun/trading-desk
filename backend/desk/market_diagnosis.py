@@ -175,7 +175,12 @@ def _monday(day: date) -> date:
     return day - timedelta(days=day.weekday())
 
 
-def _days(lines: Iterable[str], sessions: set[date]) -> Iterator[DailyInput]:
+def _sessions(market: str, first: date, last: date) -> list[date]:
+    return [day for i in range((last - first).days + 1)
+            if market_calendar.is_open(market, day := first + timedelta(days=i))]
+
+
+def _days(lines: Iterable[str], sessions: set[date], export_as_of: date) -> Iterator[DailyInput]:
     prior = date.min
     for line in lines:
         if not line.strip():
@@ -183,6 +188,8 @@ def _days(lines: Iterable[str], sessions: set[date]) -> Iterator[DailyInput]:
         row = DailyInput.model_validate_json(line)
         if row.date <= prior or row.date not in sessions:
             raise ValueError("Daily rows must be unique exchange sessions in ascending order")
+        if row.date > export_as_of:
+            raise ValueError("Daily row after export as-of date")
         prior = row.date
         yield row
 
@@ -197,18 +204,19 @@ def build(lines: Iterable[str], as_of: date | None = None) -> Snapshot:
     if as_of > header.as_of or header.baseline_start > as_of:
         raise ValueError("The as-of date must fall within the export and on or after the baseline start")
 
-    if MARKETS[header.index] == "us":
-        # A missing price row is fine. A missing exchange session would shorten the lookback.
-        first = header.sessions[0]
-        last = _monday(header.as_of) + timedelta(days=6)
-        expected = [first + timedelta(days=i) for i in range((last - first).days + 1)
-                    if market_calendar.is_open("us", first + timedelta(days=i))]
-        if first > as_of or header.sessions != expected:
-            raise ValueError("US calendar must include all open sessions through the export's week")
+    # The date sequence, unlike observations, must be complete so the lookback cannot skip a missing day.
+    market = MARKETS[header.index]
+    first = header.sessions[0]
+    last = _monday(header.as_of) + timedelta(days=6)
+    if first > as_of or header.sessions != _sessions(market, first, last):
+        raise ValueError(f"{market.upper()} calendar must include all open sessions through the export's week")
 
-    daily = _days(rows, set(header.sessions))
+    daily = _days(rows, set(header.sessions), header.as_of)
     row = next(daily, None)
     weeks: dict[date, WeekCounts] = defaultdict(WeekCounts)
+    # The export may start midweek. Count preceding sessions as missing so that week cannot enter the baseline.
+    first_week = _monday(first)
+    weeks[first_week].expected = len(_sessions(market, first_week, first - timedelta(days=1)))
     windows: dict[str, PriceWindow] = {}
     for number, day in enumerate(header.sessions):
         week = _monday(day)
@@ -228,6 +236,9 @@ def build(lines: Iterable[str], as_of: date | None = None) -> Snapshot:
             counts.pbr_at = day
         row = next(daily, None)
 
+    # Validate the rest of the export without using its observations for a historical replay.
+    for _ in daily:
+        pass
     return Snapshot(index=header.index, version=header.version, as_of=as_of, baseline_start=header.baseline_start,
                     breadth_source=header.breadth_source, pbr_source=header.pbr_source,
                     breadth=[c.breadth(w) for w, c in weeks.items() if c.expected and header.breadth_source],

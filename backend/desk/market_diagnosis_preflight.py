@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TextIO
 
 from . import market_calendar
-from .market_diagnosis import LOOKBACK, MARKETS, DailyInput, InputHeader, _monday
+from .market_diagnosis import LOOKBACK, MARKETS, DailyInput, InputHeader, _monday, _sessions
 
 
 class InvalidExport(ValueError):
@@ -102,11 +102,6 @@ def _previous_window(market: str, start: date) -> date:
 def _span(days: set[date]) -> dict:
     return {"count": len(days), "from": min(days).isoformat() if days else None,
             "to": max(days).isoformat() if days else None}
-
-
-def _sessions(market: str, first: date, last: date) -> list[date]:
-    return [day for i in range((last - first).days + 1)
-            if market_calendar.is_open(market, day := first + timedelta(days=i))]
 
 
 def _history_gaps(

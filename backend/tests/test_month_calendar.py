@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 
@@ -128,6 +133,52 @@ def test_the_api_needs_a_session_validates_the_month_and_watches_favorites(db_ur
         body = client.get("/api/calendar").json()
         assert len(body["days"]) >= 28 and {"kr", "us", "events", "earnings"} <= set(body["days"][0])
     assert "000660.KS" in earnings.CACHE.want_kr
+
+
+def test_concurrent_month_requests_share_the_cold_economic_calendar_read(db_url, monkeypatch):
+    from tests.test_api import OWNER, PASSWORD, _client
+
+    first = datetime.now(mc.KST).date().replace(day=1)
+    next_month = (first + timedelta(days=32)).replace(day=1)
+    months = [first.strftime("%Y-%m"), next_month.strftime("%Y-%m")]
+    dates = [month.replace(day=6) for month in (first, next_month)]
+    calls = []
+    start = threading.Barrier(2, timeout=5)
+    kr_events = mc.kr_events
+
+    def read_text(*, encoding):
+        calls.append(encoding)
+        time.sleep(.15)
+        return json.dumps({"events": [{"date": day.isoformat(), "id": "fixture-kr", "label": "금통위"} for day in dates]})
+
+    def concurrent_kr_events(first, last):
+        start.wait()
+        return kr_events(first, last)
+
+    reports = earnings.Earnings()
+    reports.us = {day.isoformat(): earnings.parse_nasdaq(NASDAQ, day) for day in dates}
+    events = _calendar(*(events_calendar.Event("fixture-us", "CPI", datetime(day.year, day.month, day.day, 13, tzinfo=UTC),
+                                              2, "bls") for day in dates))
+    monkeypatch.setattr(mc, "DATA", SimpleNamespace(read_text=read_text))
+    monkeypatch.setattr(mc, "kr_events", concurrent_kr_events)
+    monkeypatch.setattr(earnings, "CACHE", reports)
+    monkeypatch.setattr(events_calendar, "CACHE", events)
+    mc._kr_data.cache_clear()
+    try:
+        with _client(db_url, login=False) as client, ThreadPoolExecutor(max_workers=2) as pool:
+            assert client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204
+            assert client.post("/api/favorites", json={"ticker": "TINY"}).status_code in (200, 201)
+            responses = list(pool.map(lambda month: client.get("/api/calendar", params={"month": month}), months))
+        for response, month, day in zip(responses, months, dates, strict=True):
+            assert response.status_code == 200
+            body = response.json()
+            assert body["month"] == month
+            result = _day(body, day.isoformat())
+            assert {e["id"] for e in result["events"]} >= {"fixture-kr", "fixture-us"}
+            assert result["earnings"][0]["ticker"] == "TINY" and result["earnings"][0]["watched"] is True
+        assert calls == ["utf-8"]
+    finally:
+        mc._kr_data.cache_clear()
 
 
 def test_a_stalled_nasdaq_stops_the_pass_and_want_takes_only_korean_tickers():

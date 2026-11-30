@@ -33,12 +33,20 @@ case "$url" in
       jq -e '.role_id == "role-SECRET" and .secret_id == env.FAKE_EXPECT_SECRET_ID' "$FAKE_DIR/stdin" >/dev/null || exit 22
     fi
     echo '{"auth":{"client_token":"tok-SECRET-123"}}'
+    [ -z "${FAKE_LOGIN_TRANSFER_FAIL:-}" ] || exit 18
     ;;
   */auth/token/revoke-self)
     touch "$FAKE_DIR/revoked"
     printf '%s' "${FAKE_REVOKE_STATUS:-204}"
     ;;
-  */v1/kv/data/*) [ -z "${FAKE_READ_FAIL:-}" ] || exit 22; cat "$FAKE_DIR/secret.json" ;;
+  */v1/kv/data/*)
+    [ -z "${FAKE_READ_FAIL:-}" ] || exit 22
+    if [ -n "${FAKE_CHECK_GROUP:-}" ]; then
+      kill -TERM -- "-$FAKE_CHECK_GROUP"
+      exit 143
+    fi
+    cat "$FAKE_DIR/secret.json"
+    ;;
   https://api.github.com/repos/*/git/ref/heads/*)     # develop 머리(#752): 파일이 없으면 API 오류
     [ -f "$FAKE_DIR/head.json" ] || exit 22; cat "$FAKE_DIR/head.json" ;;
   https://api.github.com/*head_sha=def456*)           # 더 새 커밋의 실행: FAIL 이면 API 오류
@@ -52,6 +60,7 @@ esac
 FAKE
 chmod +x "$TMP/bin/curl"
 export PATH="$TMP/bin:$PATH" FAKE_DIR="$TMP/fake"
+unset FAKE_CHECK_GROUP
 
 # ================= Jenkinsfile 의 sh 블록은 /bin/sh(dash)로 돈다 (#692: `${running:0:12}` → Bad substitution)
 # 블록을 모두 뽑아 dash -n 과 bash 전용 문법 검사를 하고, 배포 대상 확인 블록은 dash 로 실제로 돌린다.
@@ -119,15 +128,37 @@ check "운영 라벨을 못 읽으면 알리지 않는다" 0 "$(deploy_dry 5d5d4
 command -v jq > /dev/null || { echo "jq 가 없어 vault-env · wait-ci 검사를 건너뛴다"; [ "$FAILS" = 0 ] && exit 0; echo "${FAILS}개 실패"; exit 1; }
 
 # ================= vault-env.sh
-vault_env() {  # [--check] secret.json 내용, 나머지 = 추가 env
+TEST_REAL_JQ=$(command -v jq)
+export TEST_REAL_JQ
+cat > "$TMP/bin/jq" <<'FAKE_JQ'
+#!/usr/bin/env bash
+if [[ ${1:-} == -r && ${2:-} == --rawfile && -n ${FAKE_ENV_RENDER:-} ]]; then
+  printf "%s\n" "DESK_DATABASE_URL='synthetic-partial'"
+  if [ "$FAKE_ENV_RENDER" = terminate ]; then
+    kill -TERM "$PPID"
+    exit 143
+  fi
+  exit 19
+fi
+exec "$TEST_REAL_JQ" "$@"
+FAKE_JQ
+chmod +x "$TMP/bin/jq"
+
+vault_env() {  # [--check|--check-term] secret.json 내용, 나머지 = 추가 env
   local check_no_raw=0
-  local -a mode=()
-  if [ "$1" = --check ]; then mode=(--check); check_no_raw=1; shift; fi
+  local -a mode=() launcher=(bash)
+  case "$1" in
+    --check-term)
+      # 그룹 TERM은 새 세션 안의 합성 요청과 vault-env에만 전달한다.
+      launcher=(setsid --wait bash -c 'export FAKE_CHECK_GROUP=$$; exec bash "$@"' bash)
+      mode=(--check); check_no_raw=1; shift ;;
+    --check) mode=(--check); check_no_raw=1; shift ;;
+  esac
   rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"; printf '%s' "$1" > "$FAKE_DIR/secret.json"; shift
   env FAKE_CHECK_NO_RAW="$check_no_raw" TMPDIR="$TMP" \
       VAULT_BASE=https://vault.example/ VAULT_PATH=kv/trading-desk/backend/prod/env ENV_FILE="$TMP/out.env" \
       COMPOSE_FILES="$REPO_ROOT/backend/docker-compose-backend.yml" VAULT_ROLE_ID=role-SECRET VAULT_SECRET_ID=sid-SECRET "$@" \
-      bash "$REPO_ROOT/scripts/jenkins/vault-env.sh" "${mode[@]}" > "$TMP/out" 2>&1
+      "${launcher[@]}" "$REPO_ROOT/scripts/jenkins/vault-env.sh" "${mode[@]}" > "$TMP/out" 2>&1
   echo $?
 }
 GOOD='{"data":{"data":{"DESK_DATABASE_URL":"postgresql+psycopg://u:p%40ss$word@h:5432/d?options=-csearch_path%3Ddesk","DESK_DOCKER_NETWORK":"trading-desk-prod","TOSS_CLIENT_SECRET":"tossSECRETvalue","DESK_WEB_PORT":"10088","NOT_USED_BY_COMPOSE":"x"}}}'
@@ -162,6 +193,44 @@ rm -f "$TMP/out.env"
 rc=$(vault_env "$GOOD" FAKE_LOGIN_FAIL=1); check "로그인 실패면 멈추고 파일을 쓰지 않는다" "1 no" "$rc $([ -f "$TMP/out.env" ] && echo yes || echo no)"
 rc=$(vault_env "$GOOD" FAKE_READ_FAIL=1); check "읽기 실패면 멈추고 토큰은 폐기" "1 yes" "$rc $([ -f "$FAKE_DIR/revoked" ] && echo yes)"
 rc=$(vault_env '{"data":{"data":{}}}'); check "빈 secret 은 멈춘다" 1 "$rc"
+
+printf '%s\n' 'SYNTHETIC_PREVIOUS=1' > "$TMP/out.env"
+chmod 644 "$TMP/out.env"
+rc=$(vault_env "$GOOD" FAKE_ENV_RENDER=fail)
+check "부분 렌더링이 실패하면 기존 env 내용과 권한을 보존한다" "19 SYNTHETIC_PREVIOUS=1 644" \
+  "$rc $(cat "$TMP/out.env") $(stat -c %a "$TMP/out.env")"
+check "렌더링 실패에도 발급받은 토큰을 한 번 폐기한다" "1 X-Vault-Token: tok-SECRET-123" \
+  "$(grep -c '/auth/token/revoke-self' "$FAKE_DIR/calls") $(tail -n 1 "$FAKE_DIR/stdin")"
+
+printf '%s\n' 'SYNTHETIC_PREVIOUS=1' > "$TMP/out.env"
+chmod 600 "$TMP/out.env"
+rc=$(vault_env "$GOOD" FAKE_ENV_RENDER=terminate)
+check "렌더링 중 TERM에도 기존 env 내용과 권한을 보존한다" "143 SYNTHETIC_PREVIOUS=1 600" \
+  "$rc $(cat "$TMP/out.env") $(stat -c %a "$TMP/out.env")"
+check "렌더링 중 TERM에도 발급받은 토큰을 한 번 폐기한다" "1 X-Vault-Token: tok-SECRET-123" \
+  "$(grep -c '/auth/token/revoke-self' "$FAKE_DIR/calls") $(tail -n 1 "$FAKE_DIR/stdin")"
+
+printf '%s\n' 'SYNTHETIC_PREVIOUS=1' > "$TMP/out.env"
+rc=$(vault_env "$GOOD" FAKE_LOGIN_TRANSFER_FAIL=1)
+check "로그인 전송 실패면 KV와 기존 env를 건드리지 않는다" "1 0 SYNTHETIC_PREVIOUS=1 600" \
+  "$rc $(grep -c '/v1/kv/data/' "$FAKE_DIR/calls") $(cat "$TMP/out.env") $(stat -c %a "$TMP/out.env")"
+check "로그인 전송 실패에도 응답에서 읽은 토큰은 한 번 폐기한다" "1 X-Vault-Token: tok-SECRET-123" \
+  "$(grep -c '/auth/token/revoke-self' "$FAKE_DIR/calls") $(tail -n 1 "$FAKE_DIR/stdin")"
+
+if command -v setsid > /dev/null; then
+  rc=$(vault_env --check-term "$GOOD")
+  check "검증 중 그룹 TERM은 실패로 끝나며 성공을 기록하지 않는다" "143 0 SYNTHETIC_PREVIOUS=1 600" \
+    "$rc $(grep -c '토큰 폐기 확인$' "$TMP/out") $(cat "$TMP/out.env") $(stat -c %a "$TMP/out.env")"
+  check "검증 중 그룹 TERM에서 원문 파일 없이 토큰을 한 번 폐기한다" "1 X-Vault-Token: tok-SECRET-123 no" \
+    "$(grep -c '/auth/token/revoke-self' "$FAKE_DIR/calls") $(tail -n 1 "$FAKE_DIR/stdin") $([ -e "$FAKE_DIR/raw-file-seen" ] && echo yes || echo no)"
+fi
+
+chmod 644 "$TMP/out.env"
+exec {previous_env}< "$TMP/out.env"
+rc=$(vault_env "$GOOD")
+check "성공 시 기존 파일을 덮어쓰지 않고 권한 600의 완성 파일로 교체한다" "0 SYNTHETIC_PREVIOUS=1 600 1" \
+  "$rc $(cat <&"$previous_env") $(stat -c %a "$TMP/out.env") $(grep -c '^DESK_DATABASE_URL=' "$TMP/out.env")"
+exec {previous_env}<&-
 
 FRONT_GOOD='{"data":{"data":{"DESK_DOCKER_NETWORK":"trading-desk-prod","DESK_WEB_BIND":"192.168.0.9","DESK_WEB_PORT":"10088"}}}'
 FRONT=$(rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"; printf '%s' "$FRONT_GOOD" > "$FAKE_DIR/secret.json"

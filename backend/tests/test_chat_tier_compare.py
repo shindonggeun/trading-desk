@@ -57,6 +57,13 @@ def test_provider_rate_limit_and_cooldown_are_distinguished(tmp_path):
     assert all(row["answer"] is None and row["model"] is None for row in (provider, cooldown))
 
 
+def test_factory_ignores_an_unknown_chat_effort_and_a_retired_default_model(tmp_path):
+    with _client(tmp_path / "old-settings.db", "deep", effort="unknown", default_model="fixture-retired") as client:
+        assert client.get("/api/chat/models").json()["default"] == MODELS["deep"]
+        row = _sample(client, "macro")
+    assert (row["status"], row["model"]) == ("ok", MODELS["deep"])
+
+
 def test_report_and_logs_exclude_raw_errors_and_partial_answers(tmp_path, caplog, capsys):
     with _client(tmp_path / "failure.db", "deep", RuntimeError("fixture-raw-error")) as client:
         row = _sample(client, "long_short")

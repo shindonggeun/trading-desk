@@ -13,7 +13,7 @@ export const chatApi = {
   messages: (id: string) =>
     api.raw<{ thread: ChatThread; items: ChatMessageRow[] }>(`/api/chat/threads/${encodeURIComponent(id)}/messages`),
   /** #415 고를 수 있는 모델(#414) */
-  models: () => api.raw<ChatModels>("/api/chat/models"),
+  models: (signal: AbortSignal) => api.raw<ChatModels>("/api/chat/models", { signal, cache: "no-store" }),
 };
 
 /** #415 마지막으로 고른 모델 — 이 브라우저에만. 목록에 없어졌으면 기본으로 */

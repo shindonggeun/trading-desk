@@ -70,7 +70,7 @@ class Settings:
     # its model is the default when DESK_CHAT_MODEL is empty and it is offered), and the chat's own
     # reasoning effort (empty = the tier's). The model itself is picked from DESK_CHAT_MODELS (#414).
     chat_model_tier: str = field(default_factory=lambda: _tier(os.getenv("DESK_CHAT_MODEL_TIER")))
-    chat_reasoning_effort: str = field(default_factory=lambda: _effort(os.getenv("DESK_CHAT_REASONING_EFFORT")))
+    chat_reasoning_effort: str = field(default_factory=lambda: os.getenv("DESK_CHAT_REASONING_EFFORT", ""))
     # #171: a run of the same ticker, day, horizon and language within this many minutes reuses the
     # news and fundamentals reports of the earlier one (price and technical work is always fresh). 0 = off.
     reuse_reports_min: float = field(default_factory=lambda: float(os.getenv("DESK_REUSE_REPORTS_MIN") or "0"))
@@ -141,6 +141,7 @@ class Settings:
     def __post_init__(self) -> None:
         # #688 a role passed in code (tests, cli) is checked like DESK_ROLE
         object.__setattr__(self, "role", roles.parse(self.role))
+        object.__setattr__(self, "chat_reasoning_effort", _effort(self.chat_reasoning_effort))
 
 
 def load() -> Settings:

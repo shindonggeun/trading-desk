@@ -90,7 +90,7 @@ def _serve(role: str):
     _loopback_only()
     import uvicorn
 
-    from desk import api, demand, roles, sessions
+    from desk import api, demand, market_bus, roles, sessions
     from desk.estimate import SHARED_NS, BinanceEstimator
     from desk.settings import Settings
     from tests.test_estimate import CLOSES, SATURDAY_KST_10AM
@@ -149,6 +149,7 @@ def _serve(role: str):
         patch.object(api, "trading_soon", lambda ticker, _now, look: trading_soon(ticker, SATURDAY_KST_10AM, look)),
         patch.object(sessions, "session", lambda calendar, ticker: session(calendar, ticker, SATURDAY_KST_10AM)),
         patch.object(demand, "serve", record_pass),
+        patch.object(market_bus, "BUS", market_bus.Bus(wall=lambda: SATURDAY_KST_10AM)),
         socket.socket() as listener,
     ):
         listener.bind((LOOPBACK, 0))

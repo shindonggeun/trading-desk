@@ -46,7 +46,7 @@ def _worker(role):
     _loopback_only()
     import uvicorn
 
-    from desk import api, demand, estimate, roles, sessions
+    from desk import api, demand, estimate, market_bus, roles, sessions
     from desk.settings import Settings
     from tests.test_estimate import CLOSES, FakeBinance
 
@@ -97,6 +97,7 @@ def _worker(role):
         patch.object(api, "trading_soon", lambda ticker, _now, look: trading_soon(ticker, _wall(), look)),
         patch.object(demand, "serve", collect_stage),
         patch.object(estimate, "SHARED_KEEP_SEC", 2),
+        patch.object(market_bus, "BUS", market_bus.Bus(wall=_wall)),
         socket.socket() as listener,
     ):
         listener.bind((LOOPBACK, 0))

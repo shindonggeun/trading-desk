@@ -31,7 +31,8 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from . import shared_cache
+from . import market_calendar, shared_cache
+from .live import calendar_market
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +58,27 @@ ESTIMATE_REPLAY_SEC = 27.0
 def _slot(event: dict) -> str:
     """A quote event's limit and latest-value slot: the ticker, or (#999) the ticker's estimate."""
     return event["key"] + ESTIMATE_SLOT if event.get("source") == ESTIMATE_SOURCE else event["key"]
+
+
+def _current_estimate(event: dict, now: datetime, max_age: float) -> bool:
+    """A retained estimate must still belong to the same side of the exchange session boundaries."""
+    try:
+        # Relay time can be later than calculation time. A legacy event has only observation time.
+        calculated = datetime.fromisoformat(event["payload"].get("fetched_at", event["observed_at"]))
+    except (TypeError, ValueError):
+        return False
+    if calculated.tzinfo is None or not now - timedelta(seconds=max_age) <= calculated <= now:
+        return False
+    market = calendar_market(event["key"])
+    if market is None:
+        return True
+    market = market.lower()
+    days = {market_calendar.local_today(market, at) for at in (calculated, now)}
+    return not any(
+        calculated < boundary <= now
+        for day in days if market_calendar.is_open(market, day)
+        for boundary in market_calendar.session_bounds(market, day)
+    )
 
 
 class Subscription:
@@ -90,12 +112,14 @@ OWNER_ONLY = frozenset({"holding_alert"})   # desk.market_alerts.OWNER_ONLY: a h
 
 
 class Bus:
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic, *,
+                 wall: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
         self.on = False
         self.mode = "local"            # local | redis
         self.subscribe_remote = False
         self._remote_required = False
         self._clock = clock
+        self._wall = wall
         self._loop: asyncio.AbstractEventLoop | None = None
         self._origin = uuid.uuid4().hex[:12]
         self._subs: set[Subscription] = set()
@@ -170,6 +194,10 @@ class Bus:
         if event["kind"] != "quote":
             self._emit(event, relay)
             return
+        if not relay and event.get("source") == ESTIMATE_SOURCE and not _current_estimate(
+                event, self._wall(), ESTIMATE_REPLAY_SEC):
+            self._counts["dropped"] += 1
+            return
         key, now = _slot(event), self._clock()
         latest = self._latest.get(("quote", key))
         if latest is not None and event["observed_at"] < latest["observed_at"]:
@@ -190,8 +218,12 @@ class Bus:
     def _flush_quote(self, key: str) -> None:
         pending = self._quote_pending.pop(key, None)
         if pending is not None and self.on:
+            event, relay = pending
+            if event.get("source") == ESTIMATE_SOURCE and not _current_estimate(event, self._wall(), ESTIMATE_REPLAY_SEC):
+                self._counts["dropped"] += 1
+                return
             self._quote_sent[key] = self._clock()
-            self._emit(*pending)
+            self._emit(event, relay)
 
     def _emit(self, event: dict, relay: bool) -> None:
         self._deliver(event)
@@ -297,7 +329,8 @@ class Bus:
 
     def snapshot(self, sub: Subscription) -> list[dict]:
         """The latest event of every key the stream asked for (alerts are not replayed: REST timeline; #999 an
-        estimate only within ESTIMATE_REPLAY_SEC)."""
+        estimate only within ESTIMATE_REPLAY_SEC and before the next regular session boundary)."""
+        now = self._wall()
         oldest = (datetime.now(UTC) - timedelta(seconds=ESTIMATE_REPLAY_SEC)).isoformat(timespec="milliseconds")
         latest = list(self._latest.items())
 
@@ -309,7 +342,8 @@ class Bus:
             # an estimate older than the ticker's live quote is over (the market opened): a page must not put it
             # on a live row - nor one kept past the shared estimate's life
             live = self._latest.get(("quote", event["key"]))
-            return event["observed_at"] >= oldest and (live is None or live["observed_at"] <= event["observed_at"])
+            return (event["observed_at"] >= oldest and (live is None or live["observed_at"] <= event["observed_at"])
+                    and _current_estimate(event, now, ESTIMATE_REPLAY_SEC))
 
         return [e for (kind, key), e in latest if replayed(kind, key, e)]
 
@@ -319,11 +353,18 @@ class Bus:
         if self._remote_required and self._bus_down:
             out, reason = list(REMOTE_KINDS), "bus_down"
         now = self._clock()
+        wall_now = self._wall()
+
+        def quote_stale(ticker: str) -> bool:
+            if now - self._quote_sent.get(ticker, -math.inf) <= QUOTE_STALE_SEC:
+                return False
+            slot = ticker + ESTIMATE_SLOT
+            last = self._latest.get(("quote", slot))
+            return (last is None or now - self._quote_sent.get(slot, -math.inf) > QUOTE_STALE_SEC
+                    or not _current_estimate(last, wall_now, QUOTE_STALE_SEC))
+
         # a ticker's live quote or (#999) its estimate keeps it fresh: off hours the estimate is what moves
-        if sub is not None and "quote" in sub.channels and any(
-                now - max(self._quote_sent.get(ticker, -math.inf),
-                          self._quote_sent.get(ticker + ESTIMATE_SLOT, -math.inf)) > QUOTE_STALE_SEC
-                for ticker in sub.tickers):
+        if sub is not None and "quote" in sub.channels and any(quote_stale(ticker) for ticker in sub.tickers):
             out.append("quote")
             reason = reason or "stale"
         for kind, live in self._expect.items():

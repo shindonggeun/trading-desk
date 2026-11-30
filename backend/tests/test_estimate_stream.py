@@ -220,7 +220,7 @@ def test_korean_off_hours_estimate_stream_matches_rest_and_replays(
         return session
 
     monkeypatch.setattr(sessions, "session", session_of)
-    monkeypatch.setattr(market_bus, "BUS", Bus())
+    monkeypatch.setattr(market_bus, "BUS", Bus(wall=lambda: now))
     with _client(db_url, est) as client:
         client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})
         row = client.get(f"/api/estimates?tickers={ticker}").json()["items"][0]

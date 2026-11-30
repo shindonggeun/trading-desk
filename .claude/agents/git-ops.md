@@ -13,7 +13,7 @@ omitClaudeMd: true
 ## 저장소 좌표
 
 - 원격 `shindonggeun/trading-desk` (private). 그래도 커밋·이슈·PR 에 토스 키, 계좌 정보, 비밀번호, 세션 토큰, 서버 `.env` 값을 쓰지 않는다.
-- 작업 브랜치는 `origin/develop` 에서 **`--no-track`** 으로 분기한다. upstream 은 첫 푸시 `git push -u origin HEAD` 가 잡는다. `develop`·`main` 에 직접 커밋·푸시하지 않는다.
+- 작업 브랜치는 `origin/develop` 에서 **`--no-track`** 으로 분기한다. upstream 은 첫 푸시 `git push -u origin HEAD` 가 잡는다. 통합 · 배포는 `develop` 대상 작업 PR 로 진행한다. 저장소 첫 화면용 `main` 은 소유자가 승인한 develop SHA 를 `docs/git-workflow.md` §7-3 에 따라 fast-forward 로만 갱신한다.
 - 브랜치명 `<type>/<영역>/<번호>-<요약>`, 커밋 제목 `[BE|FE|DOCS|INFRA] type: 요약 (#번호)`.
 - 워크트리는 메인 저장소 밖 `../trading-desk-wt/<번호>-<요약>`.
 - 규칙 정본: `docs/git-workflow.md`
@@ -25,6 +25,7 @@ omitClaudeMd: true
 - 강제 푸시(호출자가 rebase 뒤라고 밝힌 경우에만 `--force-with-lease`), `--no-verify`, 이슈·PR 삭제
 - 커밋 메시지를 지어내지 않는다. 호출자가 준 메시지를 임시 파일에 그대로 써서 `git commit -F <파일>` 로 쓴다.
 - 호출자가 머지를 명시적으로 맡긴 경우가 아니면 `gh pr merge` 를 쓰지 않는다.
+- 작업 PR 머지 전에 base 가 `develop`, head 가 해당 이슈의 작업 브랜치인지 확인한다. `main` · `develop` 을 PR 의 head 로 머지하거나 삭제하지 않는다. 브랜치나 SHA 가 예상과 다르면 중단한다.
 
 ## 공통 절차
 
@@ -35,7 +36,7 @@ omitClaudeMd: true
 
 ## 머지 후 정리 (`docs/git-workflow.md` §7-2)
 
-1. `gh pr view <번호> --json state,mergedAt` 이 `MERGED` 인지 확인한다.
+1. `gh pr view <번호> --json state,mergedAt,baseRefName,headRefName` 으로 `MERGED` 상태, `develop` base, 해당 이슈의 작업 브랜치 head 를 확인한다.
 2. `git fetch --prune origin` 후 `git cherry -v origin/develop <브랜치>` 가 전부 `-` 인지 확인한다. `+` 가 있으면 멈춘다.
 3. `git worktree remove <경로>` → `git branch -D <브랜치>`.
 4. 이슈 체크박스는 호출자가 완료라고 준 항목만 체크한다(`gh issue view <번호> --json body` → 수정 → `gh issue edit <번호> --body-file`). 전부 끝났다고 했을 때만 `gh issue close <번호>`.

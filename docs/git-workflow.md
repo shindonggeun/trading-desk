@@ -7,7 +7,8 @@
 
 ```text
 이슈(/issue) → 브랜치(/issue-start) → 작업 · 커밋 → PR(/pr) → CI 통과 → Rebase and merge → 브랜치 정리 → 이슈 갱신
-                                                                          └→ develop 머지 뒤 Jenkins 가 자동 배포(§8)
+                                                                          ├→ develop 머지 뒤 Jenkins 가 자동 배포(§8)
+                                                                          └→ 필요할 때 승인된 develop SHA 를 main 에 반영(§7-3)
 ```
 
 **이슈 없이 브랜치를 만들지 않는다.** 이슈가 작업 단위이자 추적 지점이다.
@@ -15,7 +16,7 @@
 | 브랜치 | 용도 |
 |--------|------|
 | `develop` | 통합 브랜치이자 **배포본**. 모든 작업 PR 의 base, 머지된 커밋을 그대로 서버에 올린다(§8) |
-| `main` | GitHub 기본 브랜치일 뿐 쓰지 않는다. 커밋 · 머지 · 배포 대상이 아니다 |
+| `main` | GitHub 기본 브랜치이자 저장소 첫 화면(README)용. 승인된 develop 커밋만 fast-forward 로 반영한다(§7-3). 직접 커밋 · PR 머지 · 배포 대상에서 제외한다 |
 | `<type>/<영역>/<번호>-<요약>` | 이슈 하나의 작업 브랜치 |
 
 ## 2. 이슈
@@ -111,20 +112,23 @@ gh pr create --base develop --title "<이슈 제목>" --body-file <본문> --ass
 
 ## 7. 머지 · 이슈 갱신
 
-- 작업 PR: **`gh pr merge <번호> --rebase`** (CI 통과 후). 원격 브랜치는 GitHub 가 자동으로 지운다.
+- 작업 PR: CI 통과 후 `gh pr view <번호> --json baseRefName,headRefName` 로 base 가 `develop`, head 가 해당 이슈의 작업 브랜치인지 확인하고 **`gh pr merge <번호> --rebase`** 한다. `main` 또는 `develop` 이 head 면 머지 · 삭제를 중단한다. GitHub 의 자동 삭제는 작업 PR 의 head 에 적용된다.
 - 이슈는 develop 머지로 자동으로 닫히지 않는다(기본 브랜치가 `main`). 체크박스를 갱신하고 `gh issue close <번호>`.
-- 릴리스 단계는 없다. 머지된 develop 커밋을 배포한다(§8).
+- 앱 배포는 develop 머지로 시작한다(§8). 저장소 소개를 갱신할 때는 §7-3 을 따른다.
 
 ### 7-1. 저장소 설정
 
 | 설정 | 값 |
 |------|-----|
 | Allow rebase merging | 켬 — 작업 PR 의 유일한 머지 방식 |
-| Allow merge commits | 켬 — 지금은 쓰지 않는다(예전 릴리스용) |
+| Allow merge commits | 켬 — 작업 PR 머지와 main 반영에는 사용하지 않는다 |
 | Allow squash merging | 끔 |
 | Automatically delete head branches | 켬 |
+| 브랜치 보호 | `main` · `develop` 에 적용된 보호 규칙 없음. 머지 · 삭제 전에 대상 브랜치를 확인한다 |
 
 ### 7-2. 로컬 정리
+
+머지된 작업 PR 의 head 브랜치와 해당 워크트리만 정리한다. `main` · `develop` 은 정리 대상에서 제외한다.
 
 ```bash
 git fetch --prune origin
@@ -133,6 +137,52 @@ git worktree remove <워크트리 경로>     # 워크트리였다면
 git cherry -v origin/develop <브랜치>   # 전부 '-' 인지 확인한 뒤
 git branch -D <브랜치>                  # 리베이스 머지라 SHA 가 달라 -d 는 거부된다
 ```
+
+### 7-3. 저장소 첫 화면 갱신 (develop → main)
+
+README · 소개 문서를 develop 에 머지한 뒤 첫 화면 갱신이 필요할 때 진행한다. #1030 에서는 969개 커밋의 Rebase and merge 가 막혀 fast-forward 로 반영했고, 이후 PR 의 head 였던 `develop` ref 가 삭제됐다가 복구됐다. 두 장기 브랜치 사이에는 PR 을 만들어 머지하거나 head 를 삭제하지 않는다. [#1030](https://github.com/shindonggeun/trading-desk/pull/1030)
+
+GitHub 의 Rebase and merge 는 새 SHA 를 만들어 main 과 develop 을 갈라놓는다. Merge commit 도 main 에만 있는 커밋을 만든다. 둘 다 다음 fast-forward 의 조상 조건을 깨므로 develop 의 기존 SHA 를 그대로 사용한다. [GitHub 머지 방식](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/about-merge-methods-on-github)
+
+1. `origin` 이 `shindonggeun/trading-desk` 를 가리키는지 fetch · push URL 을 확인한다(`git remote get-url --all origin`, `git remote get-url --all --push origin`). Git Bash 에서 아래를 실행해 양쪽 브랜치와 조상 관계를 확인한다. 실패하면 중단한다.
+
+   ```bash
+   (
+     set -e
+     git fetch --prune origin
+     git merge-base --is-ancestor refs/remotes/origin/main refs/remotes/origin/develop
+     git rev-parse --verify refs/remotes/origin/main
+     git rev-parse --verify refs/remotes/origin/develop
+   )
+   ```
+
+2. 앞에서 출력한 현재 main SHA 와 대상 develop SHA 가 같으면 갱신을 마친다. 다르면 `gh run list --workflow ci.yml --branch develop --commit <대상-SHA> --event push` 로 대상 develop 커밋의 CI 성공을 확인하고, 두 SHA 로 저장소 소유자의 반영 승인을 받는다.
+
+3. 원격 ref 조회와 푸시는 별개이므로 반영 중에는 다른 머지와 브랜치 정리를 잠시 멈춘다. `gh pr list --repo shindonggeun/trading-desk --state open --base main --head develop --json number,url` 조회가 성공하고 결과가 `[]` 일 때 진행한다. 직접 푸시로 head 커밋이 기본 브랜치에 포함되면 열린 PR 도 머지된 것으로 처리될 수 있다. develop 이 head 인 열린 PR 이 있으면 소유자에게 알리고 멈춘다. [GitHub 간접 머지](https://docs.github.com/en/pull-requests/reference/pull-request-merges#indirect-merges)
+
+   아래의 값을 승인받은 전체 SHA 로 바꿔 실행한다. 브랜치가 없거나 승인 뒤 어느 한쪽이라도 바뀌었으면 중단하고 다시 확인한다.
+
+   ```bash
+   (
+     set -e
+     main_sha='<승인 시 확인한 main SHA>'
+     target_sha='<승인된 develop SHA>'
+
+     refs_match() {
+       refs=$(git ls-remote --exit-code --refs origin refs/heads/main refs/heads/develop) || return 1
+       test "$(awk '$2 == "refs/heads/main" { print $1 }' <<< "$refs")" = "$1" &&
+       test "$(awk '$2 == "refs/heads/develop" { print $1 }' <<< "$refs")" = "$2"
+     }
+
+     git merge-base --is-ancestor "$main_sha" "$target_sha"
+     refs_match "$main_sha" "$target_sha" || { echo '원격 브랜치 누락 또는 SHA 변경'; exit 1; }
+     git push --no-follow-tags origin "$target_sha:refs/heads/main"
+     refs_match "$target_sha" "$target_sha" || { echo '반영 후 원격 브랜치 또는 SHA 불일치'; exit 1; }
+     printf '%s\n' "$refs"
+   )
+   ```
+
+4. 강제 푸시는 사용하지 않는다. 두 장기 브랜치는 GitHub 의 Delete branch, `gh pr merge --delete-branch`, `git push --delete` 의 대상에서 제외한다. 성공 기준은 원격 `main` 과 `develop` 이 모두 존재하고 승인된 SHA 를 가리키는 것이다. 푸시가 거절되거나 결과가 다르면 추가 푸시나 정리를 중단하고 실제 원격 상태를 기록한다. `develop` 이 없으면 마지막으로 확인한 SHA 와 삭제 기록을 소유자에게 전달하고 복구 판단을 맡긴다.
 
 ## 8. 배포
 
@@ -147,4 +197,4 @@ CI 는 GitHub Actions(`.github/workflows/ci.yml` — 백엔드 ruff · pytest, �
 | `develop` | 머지하면 Jenkins 가 그 커밋의 CI 성공을 기다려 `backend-server`(`192.168.0.9`)에 올린다. 손 배포 `scripts/deploy.sh <커밋>` 은 대체 경로 — 정본 [docs/deploy.md](deploy.md) |
 | 그 외 | 없음 (`main` 포함) |
 
-1인 운영이라 develop → main 릴리스를 두지 않는다. 되돌릴 때는 서버의 직전 배포본(`src.old`)이나 이전 develop 커밋을 다시 올린다.
+되돌릴 때는 서버의 직전 배포본(`src.old`)이나 이전 develop 커밋을 다시 올린다.

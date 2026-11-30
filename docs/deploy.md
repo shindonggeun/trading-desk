@@ -35,7 +35,7 @@ compose 프로젝트 이름은 `trading-desk-backend-prod` · `trading-desk-web-
 
 ## 2. 배포
 
-**`develop` 이 배포본이다**(`docs/git-workflow.md` §8 — `main` 은 쓰지 않는다). develop 에 머지하면 Jenkins 가 CI 성공을 기다렸다가 올린다(2-1).
+**`develop` 이 배포본이다**. develop 에 머지하면 Jenkins 가 CI 성공을 기다렸다가 올린다(2-1). GitHub 첫 화면을 위한 `main` 갱신은 배포를 시작하지 않는다. [Git 워크플로](git-workflow.md#7-3-저장소-첫-화면-갱신-develop--main)
 손 배포(2-4)는 Jenkins · Vault 를 쓸 수 없을 때의 대체 경로다. 두 경로 모두 서버에서 같은 `scripts/deploy-compose.sh` 가 빌드 · 교체 · 확인 · 되돌림을 한다.
 
 ### 2-1. 자동 배포 — Jenkins (#692)

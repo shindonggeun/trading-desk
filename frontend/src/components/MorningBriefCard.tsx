@@ -20,8 +20,11 @@ function List({ title, items, mark, cls }: { title: string; items: string[]; mar
  * #573 아침 시황(#571) — 오늘 브리핑의 헤드라인 · 핵심 숫자, 펼치면 수급 · 끝난/남은 재료 · 일정 · 좋게/잘못 읽기 쉬운 것 · 마무리.
  * 지난 브리핑은 날짜로 고른다. `open` 이면 처음부터 펼친다(알림으로 연 화면).
  */
-export default function MorningBriefCard({ date: wanted, open = false }: { date?: string; open?: boolean }) {
-  const [date, setDate] = useState<string | undefined>(wanted);
+export default function MorningBriefCard({ date: wanted, open = false, onDateChange }: {
+  date?: string; open?: boolean; onDateChange?: (date: string) => void;
+}) {
+  const [selected, setSelected] = useState<string | undefined>(wanted);
+  const date = onDateChange ? wanted : selected;
   const [brief, setBrief] = useState<MorningBrief | null>(null);
   const [state, setState] = useState<"loading" | "ok" | "none" | "failed">("loading");
   const [list, setList] = useState<MorningBriefItem[]>([]);
@@ -51,7 +54,7 @@ export default function MorningBriefCard({ date: wanted, open = false }: { date?
   const picker = list.length > 1 && (
     <label className="brief-pick small">
       <span className="muted">지난 브리핑</span>
-      <select value={date ?? brief?.date ?? ""} onChange={(e) => setDate(e.target.value || undefined)}>
+      <select value={date ?? brief?.date ?? ""} onChange={(e) => (onDateChange ?? setSelected)(e.target.value)}>
         {list.map((it) => <option key={it.id} value={it.date}>{it.date}</option>)}
       </select>
     </label>

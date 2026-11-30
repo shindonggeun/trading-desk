@@ -3,7 +3,9 @@
 from datetime import date, datetime, timedelta
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from desk import day_call_krx, krx
 from desk.api import create_app
@@ -25,7 +27,10 @@ def _rows(code: str, day: date, close: str = "4,012.35") -> dict:
     return {"OutBlock_1": [{**raw, "IDX_NM": code, "BAS_DD": day.strftime("%Y%m%d"), "CLSPRC_IDX": close}]}
 
 
-def test_collector_first_pass_survives_partial_response_and_resumes_from_the_persisted_day(db_url, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["refused", "stale_date"])
+def test_collector_first_pass_survives_partial_response_and_resumes_from_the_persisted_day(
+    db_url, tmp_path, monkeypatch, failure,
+):
     _accounts(db_url)
     _run_only(monkeypatch, "krx")
     client_class, collector_class = krx.Client, krx.KrxDaily
@@ -35,9 +40,11 @@ def test_collector_first_pass_survives_partial_response_and_resumes_from_the_per
     for api, code in SERVICES.items():
         fake.answers[(api, THURSDAY.strftime("%Y%m%d"))] = _rows(code, THURSDAY)
         fake.answers[(api, MONDAY.strftime("%Y%m%d"))] = _rows(code, MONDAY, "4,019.00")
-    refused = ("kosdaq_dd_trd", THURSDAY.strftime("%Y%m%d"))
-    thursday_kosdaq = fake.answers[refused]
-    fake.answers[refused] = _fixture("refused")
+    failed_call = ("kosdaq_dd_trd", THURSDAY.strftime("%Y%m%d"))
+    thursday_kosdaq = fake.answers[failed_call]
+    fake.answers[failed_call] = (
+        _fixture("refused") if failure == "refused" else _rows("코스닥", THURSDAY - timedelta(days=1), "3,999.00")
+    )
 
     def offline(*_args, **_kwargs):
         raise AssertionError("only the mock KRX transport is allowed")
@@ -73,6 +80,12 @@ def test_collector_first_pass_survives_partial_response_and_resumes_from_the_per
         fake.calls.clear()
         return routes
 
+    def stored_thursday(api):
+        with engine.connect() as conn:
+            return conn.execute(select(krx_daily.c.payload, krx_daily.c.fetched_at).where(
+                krx_daily.c.api == api, krx_daily.c.bas_dd == THURSDAY,
+            )).one()
+
     try:
         # Begin with the archive caught up through Wednesday.
         seed = collector_class(engine, fake_client(KEY), clock=lambda: clock)
@@ -85,16 +98,22 @@ def test_collector_first_pass_survives_partial_response_and_resumes_from_the_per
         assert boot(MONDAY, key="", state="off") == []
         assert _count(engine, krx_days, bas_dd=THURSDAY) == 0
 
-        assert boot(MONDAY, state="error") == [
+        assert boot(MONDAY, state="error" if failure == "refused" else "fresh") == [
             ("kospi_dd_trd", "20261008"), ("kosdaq_dd_trd", "20261008"),
         ]
         assert _count(engine, krx_days, api="kospi_dd_trd", bas_dd=THURSDAY, rows=1) == 1
         assert _count(engine, krx_days, api="kosdaq_dd_trd", bas_dd=THURSDAY) == 0
+        assert _count(engine, krx_daily, api="kosdaq_dd_trd", bas_dd=THURSDAY) == 0
         assert _count(engine, krx_daily, bas_dd=MONDAY) == 0
+        kospi_before = stored_thursday("kospi_dd_trd")
 
-        fake.answers[refused] = thursday_kosdaq
+        fake.answers[failed_call] = thursday_kosdaq
         assert boot(MONDAY, 45) == [("kosdaq_dd_trd", "20261008")]
         assert _count(engine, krx_days, bas_dd=THURSDAY, rows=1) == 2
+        assert stored_thursday("kospi_dd_trd") == kospi_before
+        kosdaq_after = stored_thursday("kosdaq_dd_trd")
+        assert kosdaq_after.payload == thursday_kosdaq["OutBlock_1"][0]
+        assert kosdaq_after.fetched_at - kospi_before.fetched_at == timedelta(minutes=15)
         assert boot(MONDAY, 59) == []
         assert boot(TUESDAY) == [("kospi_dd_trd", "20261012"), ("kosdaq_dd_trd", "20261012")]
         for day in (THURSDAY, MONDAY):

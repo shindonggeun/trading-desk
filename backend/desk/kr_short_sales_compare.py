@@ -1,0 +1,142 @@
+"""Compare fixed Korean short-sale samples offline using the positioning adapter."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import math
+from datetime import date, datetime
+from pathlib import Path
+
+from .kr_short_sales import BalanceRow, KrxShortSales, Publication, TradeRow, is_kr_ticker, parse_kis_trades
+
+_MAX_BYTES = 2 * 1024 * 1024
+_WON = {"KRW": 1, "thousand_KRW": 1_000, "million_KRW": 1_000_000}
+_TRADE_SCOPES = {"krx_regular", "krx_all", "krx_nxt_all"}
+_BALANCE_SCOPES = {"reportable_net_short"}
+_RATIO_TOLERANCE_PP = 0.005000000001  # half the last place of a two-decimal percentage
+
+
+def _day(value: str) -> date:
+    result = date.fromisoformat(value)
+    if result.isoformat() != value:
+        raise ValueError("expected an ISO calendar date")
+    return result
+
+
+def _ratio(value: object) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 100:
+        raise ValueError("expected a percentage from 0 to 100")
+    return float(value)
+
+
+def _basis(ticker: str, captured_scope: str | None, reference: dict, scopes: set[str]) -> str | None:
+    if reference["ticker"] != ticker:
+        return "ticker_mismatch"
+    if captured_scope not in scopes or reference["scope"] not in scopes:
+        return "scope_unconfirmed"
+    if captured_scope != reference["scope"]:
+        return "scope_mismatch"
+    return None
+
+
+def _compare_point(series: dict, reference: dict | None) -> dict:
+    point = series["latest"]
+    result = {"adapter_status": series["status"], "adapter_stale": series["stale"], "adapter_latest": point}
+    if reference is None:
+        return {**result, "comparison": "reference_missing"}
+    result["reference_as_of"] = _day(reference["as_of"]).isoformat()
+    if point is None:
+        return {**result, "comparison": "adapter_unavailable"}
+    if point["as_of"] != result["reference_as_of"]:
+        return {**result, "comparison": "date_mismatch"}
+    if series["stale"]:
+        return {**result, "comparison": "adapter_unavailable"}
+    return {**result, "comparison": "ready"}
+
+
+def _compare_ratio(result: dict, reference: dict) -> dict:
+    ratio = _ratio(reference["ratio_pct"])
+    delta = result["adapter_latest"]["ratio_pct"] - ratio
+    return {**result, "reference_ratio_pct": ratio, "delta_pct_points": round(delta, 12),
+            "comparison": "match" if abs(delta) <= _RATIO_TOLERANCE_PP else "ratio_mismatch"}
+
+
+def _compare_trade(result: dict, ticker: str, scope: str | None, reference: dict, trades: list[TradeRow]) -> dict:
+    reason = _basis(ticker, scope, reference, _TRADE_SCOPES)
+    unit = _WON.get(reference["unit"])
+    if reason or unit is None:
+        return {**result, "comparison": reason or "unit_unconfirmed"}
+    short, total = reference["short_value"], reference["total_value"]
+    if type(short) is not int or type(total) is not int or not 0 <= short <= total:
+        raise ValueError("invalid reference turnover")
+    if total == 0:
+        return {**result, "comparison": "reference_zero_denominator"}
+    row = next(row for row in trades if row.as_of.isoformat() == result["reference_as_of"])
+    amounts = {"adapter_won": {"short": row.short_value_krw, "total": row.total_value_krw},
+               "reference_won": {"short": short * unit, "total": total * unit}}
+    result = _compare_ratio({**result, **amounts}, reference)
+    if amounts["adapter_won"] != amounts["reference_won"]:
+        result["comparison"] = "turnover_mismatch"
+    return result
+
+
+async def compare(sample: dict) -> dict:
+    ticker = sample["ticker"]
+    if not is_kr_ticker(ticker) or ticker != ticker.strip().upper():
+        raise ValueError("expected a canonical Korean ticker")
+    now = datetime.fromisoformat(sample["observed_at"])
+    if now.utcoffset() is None:
+        raise ValueError("observed_at requires a time zone")
+    trades = parse_kis_trades(sample["kis_response"])
+    balance = sample.get("balance_input")
+    balances = []
+    if balance is not None:
+        if balance["unit"] != "percent" or type(balance["published"]) is not bool:
+            raise ValueError("balance_input requires a percentage and a publication flag")
+        ratio = balance["ratio_pct"]
+        balances.append(BalanceRow(
+            _day(balance["as_of"]), None if ratio is None else _ratio(ratio), balance["published"],
+        ))
+
+    async def fixed_source(_ticker: str, _start: date, _end: date) -> Publication:
+        return Publication(trades, balances)
+
+    adapter = await KrxShortSales(fixed_source, balances=balance is not None, name="kis").get(ticker, now)
+    trade_ref = sample.get("krx_trade")
+    trade = _compare_point(adapter["trade"], trade_ref)
+    if trade["comparison"] == "ready":
+        trade = _compare_trade(trade, ticker, sample.get("kis_scope"), trade_ref, trades)
+
+    balance_ref = sample.get("krx_balance")
+    net = _compare_point(adapter["balance"], balance_ref)
+    if net["comparison"] == "ready":
+        reason = _basis(ticker, balance.get("scope"), balance_ref, _BALANCE_SCOPES)
+        if reason or balance_ref["unit"] != "percent":
+            net["comparison"] = reason or "unit_unconfirmed"
+        else:
+            net = _compare_ratio(net, balance_ref)
+    return {"ticker": ticker, "market": adapter["market"], "observed_at": now.isoformat(),
+            "trade": trade, "balance": net}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", required=True, type=Path)
+    args = parser.parse_args(argv)
+    try:
+        with args.input.open("rb") as stream:
+            raw = stream.read(_MAX_BYTES + 1)
+        if len(raw) > _MAX_BYTES:
+            raise ValueError("sample exceeds size limit")
+        result = asyncio.run(compare(json.loads(raw)))
+    except (AttributeError, KeyError, OSError, OverflowError, RecursionError, TypeError, ValueError):
+        print("invalid sample file")
+        return 2
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return int(any(result[series]["comparison"] != "match" for series in ("trade", "balance")))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

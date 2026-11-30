@@ -1,0 +1,38 @@
+{
+  "ticker": "005930.KS",
+  "observed_at": "2026-11-24T21:00:00+09:00",
+  "kis_scope": "krx_all",
+  "kis_response": {
+    "output2": [
+      {
+        "stck_bsop_date": "20261124",
+        "ssts_tr_pbmn": "1176000",
+        "acml_tr_pbmn": "100000000",
+        "ssts_tr_pbmn_rlim": "1.18"
+      }
+    ]
+  },
+  "krx_trade": {
+    "ticker": "005930.KS",
+    "as_of": "2026-11-24",
+    "scope": "krx_all",
+    "unit": "thousand_KRW",
+    "short_value": 1176,
+    "total_value": 100000,
+    "ratio_pct": 1.18
+  },
+  "balance_input": {
+    "as_of": "2026-11-20",
+    "scope": "reportable_net_short",
+    "unit": "percent",
+    "ratio_pct": 0.42,
+    "published": true
+  },
+  "krx_balance": {
+    "ticker": "005930.KS",
+    "as_of": "2026-11-20",
+    "scope": "reportable_net_short",
+    "unit": "percent",
+    "ratio_pct": 0.42
+  }
+}

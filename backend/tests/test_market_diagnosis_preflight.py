@@ -70,6 +70,16 @@ def test_reports_warmup_gap_and_current_member_id_mismatch_separately(tmp_path, 
     assert report["member_price_history_gaps"] == {str(FIRST): {"A": 1}, str(LAST): {"PRE_ENTRY": 1}}
 
 
+def test_boolean_warmup_price_counts_as_a_member_history_gap(tmp_path, capsys):
+    inputs = _fixture("nasdaq100")
+    entry_warmup = next(row for row in inputs["bars"][1:] if row["date"] == FIRST)
+    entry_warmup["bars"]["PRE_ENTRY"] = [11, True]
+    code, report = _cli(inputs, tmp_path, capsys, index="nasdaq100")
+    assert (code, report["status"]) == (1, "incomplete")
+    assert report["member_price_history_gaps"] == {str(LAST): {"PRE_ENTRY": 1}}
+    assert report["member_ids_without_daily_bar"] == {}
+
+
 def test_stale_pbr_and_null_membership_are_distinguished(tmp_path, capsys):
     inputs = _fixture("sp500")
     inputs["pbr"][0].update(as_of=FIRST, sessions=[FIRST])

@@ -182,6 +182,7 @@ class MarketAlerts:
             day = datetime.fromisoformat(alert["t"]).astimezone(KST).date().isoformat()
             row = {**alert, "trade_date": day, "text": text(alert), "pushed": alert["severity"] in PUSHED,
                    "tone": alert_tone.tone(alert)}
+            nq_timing = row.pop("_nq_timing", None)
             owner = None
             try:
                 with self._lock, self.engine.begin() as conn:
@@ -197,6 +198,15 @@ class MarketAlerts:
                         trade_date=day, kind=alert["kind"], rule=alert["rule"], market=alert["market"],
                         who=alert["who"], severity=alert["severity"], at=alert["t"], value=alert.get("value"),
                         prev=alert.get("prev"), text=row["text"], pushed=row["pushed"], created_at=now()))
+                if nq_timing is not None:
+                    log.info(
+                        "nq_signal_timing rule=%s source=%s alert_at=%s bar_end_at=%s provider_confirmed_at=unknown "
+                        "observed_at=%s judged_at=%s stored_at=%s",
+                        alert["rule"], alert["source"], alert["t"],
+                        nq_timing.bar_end_at.isoformat() if nq_timing.bar_end_at is not None else "unknown",
+                        nq_timing.observed_at.isoformat() if nq_timing.observed_at is not None else "unknown",
+                        nq_timing.judged_at.isoformat(), datetime.now(UTC).isoformat(),
+                    )
             except IntegrityError:            # another pass recorded it first (the transaction rolled back)
                 continue
             except SQLAlchemyError as exc:    # #743 one alert the database refuses never costs the others
@@ -274,11 +284,15 @@ class MarketAlerts:
             log.exception("program turn judge failed")
         return self.dispatch(alerts)
 
-    def nq_pass(self, bars: list[dict], now: datetime | None = None) -> list[dict]:
+    def nq_pass(self, bars: list[dict], now: datetime | None = None, *,
+                observed_at: datetime | None = None) -> list[dict]:
         """The NQ=F loop calls this with Yahoo's 5-minute bars: since #674 the late check - a move the
         1-minute pass (desk.nq_fast) already sent is held back by the waits above (same rules)."""
         now = now or datetime.now(UTC)
         got = nq_watch.judge(bars, now)
+        judged_at = datetime.now(UTC)
         for a in got:
-            a.update(source="yahoo", delay_sec=max(0, round((now - datetime.fromisoformat(a["t"])).total_seconds())))
+            end = datetime.fromisoformat(a["t"]).astimezone(UTC)
+            a.update(source="yahoo", delay_sec=max(0, round((now - end).total_seconds())),
+                     _nq_timing=nq_watch.SignalTiming(observed_at, judged_at, end))
         return self.dispatch(got)

@@ -43,16 +43,37 @@ def _stored(ledger) -> tuple[str, datetime, datetime]:
     return rule, datetime.fromisoformat(stamp), db.aware(created_at)
 
 
-def test_fast_completed_mark_reaches_storage_on_the_first_eligible_pass(ledger, monkeypatch):
+def _signal_logs(caplog) -> list[dict[str, str]]:
+    return [
+        dict(field.split("=", 1) for field in message.split()[1:])
+        for message in caplog.messages if message.startswith("nq_signal_timing ")
+    ]
+
+
+def _set_storage_clock(monkeypatch, *times):
+    stamps = iter(times)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return next(stamps)
+
+    monkeypatch.setattr(market_alerts, "datetime", Clock)
+
+
+def test_fast_completed_mark_reaches_storage_on_the_first_eligible_pass(ledger, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="desk.market_alerts")
     bars = _bars(nq_fast.STEP, 1150)
     assert not nq_fast.qqq_hours(BAR_END)
     mark_feed = SimpleNamespace(minute_marks=AsyncMock(return_value=bars[:-1]))
-    watcher = nq_fast.NqFast(None, mark_feed, None, None)
 
     movement = BAR_END - timedelta(seconds=8)
     observed = BAR_END + timedelta(seconds=3)
     judged = BAR_END + timedelta(seconds=5)
     stored = BAR_END + timedelta(seconds=6)
+    committed = stored + timedelta(milliseconds=100)
+    clock = iter((movement, observed, judged))
+    watcher = nq_fast.NqFast(None, mark_feed, None, None, now=lambda: next(clock))
     assert asyncio.run(watcher.run_pass(movement))[1] == []
 
     mark_feed.minute_marks.return_value = bars[-1:]
@@ -60,7 +81,10 @@ def test_fast_completed_mark_reaches_storage_on_the_first_eligible_pass(ledger, 
     assert source == "binance"
     assert [(a["rule"], a["delay_sec"]) for a in alerts] == [("nq_drop", 5)]
     monkeypatch.setattr(market_alerts, "now", lambda: stored)
-    ledger.dispatch(alerts)
+    _set_storage_clock(monkeypatch, committed)
+    row, = ledger.dispatch(alerts)
+    assert "_nq_timing" not in row
+    assert ledger.dispatch(alerts) == []  # a duplicate emits no second timing line
 
     rule, stamp, created = _stored(ledger)
     assert (rule, stamp, created) == ("nq_drop", BAR_END, stored)
@@ -70,10 +94,35 @@ def test_fast_completed_mark_reaches_storage_on_the_first_eligible_pass(ledger, 
         (judged - observed).total_seconds(),
         (created - judged).total_seconds(),
     ) == (8, 3, 2, 1)
+    assert _signal_logs(caplog) == [{
+        "rule": "nq_drop",
+        "source": "binance",
+        "alert_at": stamp.astimezone(nq_watch.KST).isoformat(),
+        "bar_end_at": BAR_END.isoformat(),
+        "provider_confirmed_at": "unknown",
+        "observed_at": observed.isoformat(),
+        "judged_at": judged.isoformat(),
+        "stored_at": committed.isoformat(),
+    }]
+
+
+def test_fast_forming_mark_does_not_supply_a_completed_bar_clock(ledger, caplog, monkeypatch):
+    caplog.set_level("INFO", logger="desk.market_alerts")
+    bars = _bars(nq_fast.STEP, 1150)
+    mark_feed = SimpleNamespace(minute_marks=AsyncMock(return_value=bars))
+    when = BAR_END - timedelta(seconds=8)
+    _set_storage_clock(monkeypatch, when)
+    watcher = nq_fast.NqFast(None, mark_feed, None, None, now=lambda: when)
+    _, alerts = asyncio.run(watcher.run_pass())
+    ledger.dispatch(alerts)
+    trace, = _signal_logs(caplog)
+    assert trace["bar_end_at"] == trace["provider_confirmed_at"] == "unknown"
+    assert trace["observed_at"] == when.isoformat()
 
 
 @pytest.mark.parametrize("late_observation", [True, False], ids=["next-poll", "after-judgment"])
-def test_same_yahoo_anchor_to_db_time_can_come_from_different_stages(ledger, monkeypatch, late_observation):
+def test_same_yahoo_anchor_to_db_time_can_come_from_different_stages(ledger, monkeypatch, late_observation, caplog):
+    caplog.set_level("INFO", logger="desk.market_alerts")
     # Ordinary volume blocks the 5-minute rule. The 15-minute comparison uses the
     # last three 5-minute intervals and first becomes eligible with the final close.
     bars = _bars(nq_watch.BAR, 2100)
@@ -92,7 +141,9 @@ def test_same_yahoo_anchor_to_db_time_can_come_from_different_stages(ledger, mon
     # Keep the same stored timestamp, with a slow observation or an injected
     # wait after judgment. This clock substitution makes no claim about DB speed.
     monkeypatch.setattr(market_alerts, "now", lambda: next_poll)
-    alerts = ledger.nq_pass(bars, observed)
+    committed = next_poll + timedelta(milliseconds=100)
+    _set_storage_clock(monkeypatch, observed, committed)
+    alerts = ledger.nq_pass(bars, observed, observed_at=observed)
     assert [(a["rule"], a["source"], a["delay_sec"]) for a in alerts] == [
         ("nq_drop15", "yahoo", 320 if late_observation else 20),
     ]
@@ -103,3 +154,21 @@ def test_same_yahoo_anchor_to_db_time_can_come_from_different_stages(ledger, mon
     assert (stamp - movement).total_seconds() == 36
     expected_stages = (320, 0) if late_observation else (20, 300)
     assert ((observed - stamp).total_seconds(), (created - observed).total_seconds()) == expected_stages
+    assert _signal_logs(caplog) == [{
+        "rule": "nq_drop15",
+        "source": "yahoo",
+        "alert_at": stamp.isoformat(),
+        "bar_end_at": BAR_END.isoformat(),
+        "provider_confirmed_at": "unknown",
+        "observed_at": observed.isoformat(),
+        "judged_at": observed.isoformat(),
+        "stored_at": committed.isoformat(),
+    }]
+
+
+def test_yahoo_without_a_captured_lookup_clock_keeps_it_unknown(ledger, caplog, monkeypatch):
+    caplog.set_level("INFO", logger="desk.market_alerts")
+    _set_storage_clock(monkeypatch, BAR_END, BAR_END)
+    assert ledger.nq_pass(_bars(nq_watch.BAR, 2100), BAR_END)
+    trace, = _signal_logs(caplog)
+    assert trace["observed_at"] == trace["provider_confirmed_at"] == "unknown"

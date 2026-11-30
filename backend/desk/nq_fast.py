@@ -164,6 +164,10 @@ class NqFast:
     async def _binance_bars(self, now: datetime) -> list[dict]:
         since = (_at(self._minutes[-1]) if self._minutes else now - HISTORY)
         fresh = await self.estimator.minute_marks(nq_watch.TICKER, since)
+        observed_at = self._now()
+        latest = next((bar for bar in reversed(fresh) if bar.get("close")), None)
+        if latest is not None:
+            latest["_observed_at"] = observed_at
         for b in fresh:
             b["_t"] = datetime.fromisoformat(b["at"]).astimezone(UTC)
         merged = {b["at"]: b for b in self._minutes}
@@ -172,13 +176,14 @@ class NqFast:
         self._minutes = [b for _, b in sorted(merged.items()) if _at(b) >= cut]
         return self._minutes
 
-    async def _qqq(self, now: datetime) -> tuple[list[dict], float, datetime] | None:
+    async def _qqq(self, now: datetime) -> tuple[list[dict], float, datetime, datetime] | None:
         """QQQ's 1-minute bars and live price, when its regular session runs, the price is live and the
         bars can judge it (thresholds, and the closes 5 and 15 minutes back) - else the contract judges."""
         if not (qqq_hours(now) and await self.qqq_regular()):
             return None
         try:
             live = await self.qqq_price()
+            observed_at = self._now()
             at = datetime.fromisoformat(live["at"]).astimezone(UTC)
             if not live.get("live") or live.get("estimated") or now - at > timedelta(seconds=FRESH_SEC):
                 self._state("qqq", False, f"price {live.get('source')} not live")
@@ -194,7 +199,7 @@ class NqFast:
             self._state("qqq", False, "1-minute bars too thin or behind")
             return None
         self._state("qqq", True)
-        return bars, float(live["price"]), at
+        return bars, float(live["price"]), at, observed_at
 
     async def run_pass(self, now: datetime | None = None) -> tuple[str | None, list[dict]]:
         """(the source the drops were judged on or None, the alerts) - for desk.market_alerts' dispatch.
@@ -209,24 +214,41 @@ class NqFast:
             self._state("binance", True)
         except Exception as exc:  # noqa: BLE001 - Binance down: QQQ may still judge
             self._state("binance", False, type(exc).__name__)
-        forming = [b for b in marks if b.get("close")]
-        mark = (float(forming[-1]["close"]), min(now, _at(forming[-1]) + STEP)) if forming else None
+        latest = next((bar for bar in reversed(marks) if bar.get("close")), None)
+        mark = mark_observed = completed_end = None
+        if latest is not None:
+            end = _at(latest) + STEP
+            mark = (float(latest["close"]), min(now, end))
+            mark_observed = latest.get("_observed_at")
+            if mark_observed is not None and end <= min(now, mark_observed):
+                completed_end = end
         if mark is not None and now - mark[1] > timedelta(seconds=FRESH_SEC):
             mark = None                         # the minutes stopped coming: no price to judge or confirm
         qqq = await self._qqq(now)
         if qqq is not None:
-            bars, price, at = qqq
+            bars, price, at, observed_at = qqq
             got = [a for a in self._judged("qqq", bars, price, at, now, qqq_hours, False)
                    if confirmed(a, marks, mark, now)]
+            self._stamp(got, observed_at)
             self.last["alerts"] = len(got)
             if mark is not None:
-                got += [a for a in judge(marks, *mark, now, "binance", nq_watch.cme_open,
-                                         self._cached_limits("binance", marks, now, nq_watch.cme_open), True)
-                        if a["rule"] == "nq_from_high"]
+                highs = [a for a in judge(marks, *mark, now, "binance", nq_watch.cme_open,
+                                          self._cached_limits("binance", marks, now, nq_watch.cme_open), True)
+                         if a["rule"] == "nq_from_high"]
+                self._stamp(highs, mark_observed, completed_end)
+                got += highs
             return "qqq", got
         if mark is None:
             return None, []
-        return "binance", self._judged("binance", marks, *mark, now, nq_watch.cme_open, True)
+        got = self._judged("binance", marks, *mark, now, nq_watch.cme_open, True)
+        self._stamp(got, mark_observed, completed_end)
+        return "binance", got
+
+    def _stamp(self, alerts: list[dict], observed_at: datetime | None, bar_end_at: datetime | None = None) -> None:
+        if alerts:
+            timing = nq_watch.SignalTiming(observed_at, self._now(), bar_end_at)
+            for alert in alerts:
+                alert["_nq_timing"] = timing
 
     def _judged(self, source, bars, price, price_at, now, keep, from_high) -> list[dict]:
         limits = self._cached_limits(source, bars, now, keep)

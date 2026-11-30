@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -137,10 +138,25 @@ def _validate_calendar(sessions: list[extreme_fear.Session], as_of: datetime) ->
     expected = [day for day in days if market_calendar.is_open("us", day)]
     if [session.day for session in sessions] != expected:
         raise ValueError("calendar contains a missing, extra or unordered NYSE session")
+    if any(session.opens_at >= session.closes_at
+           or session.opens_at.astimezone(market_calendar.ET).date() != session.day
+           or session.closes_at.astimezone(market_calendar.ET).date() != session.day for session in sessions):
+        raise ValueError("session hours must be ordered and on the stated New York date")
 
 
-def build(raw: bytes, symbol: str) -> dict:
-    """Run against an explicitly supplied dataset; inputs are never fetched by this command."""
+@dataclass(frozen=True)
+class ResearchInput:
+    as_of: datetime
+    sessions: list[extreme_fear.Session]
+    bars: dict[str, list[extreme_fear.Bar]]
+    cnn: list[extreme_fear.Fixing]
+    vix: list[extreme_fear.Fixing]
+    cost_bps: float
+    metadata: dict
+
+
+def load_input(raw: bytes) -> ResearchInput:
+    """Read the shared offline research dataset with its declared provenance."""
     data = json.loads(raw)
     if data.get("schema_version") != VERSION or data.get("kind") not in ("approved", "synthetic"):
         raise ValueError("unknown dataset version or kind")
@@ -173,15 +189,21 @@ def build(raw: bytes, symbol: str) -> dict:
          for row in data[key]]
         for key in ("cnn", "vix")
     )
+    metadata = {"kind": data["kind"], "sha256": hashlib.sha256(raw).hexdigest(),
+                "price_adjustment": PRICE_ADJUSTMENT,
+                "start": sessions[0].day.isoformat(), "end": sessions[-1].day.isoformat(),
+                "sources": {key: {field: sources[key][field] for field in ("name", "version")}
+                            for key in INPUT_SOURCES}}
+    return ResearchInput(as_of, sessions, bars, cnn, vix, data.get("cost_bps", 10.0), metadata)
+
+
+def build(raw: bytes, symbol: str) -> dict:
+    """Run against an explicitly supplied dataset; inputs are never fetched by this command."""
+    data = load_input(raw)
     report = extreme_fear.evaluate(
-        symbol, sessions, bars, cnn, vix, as_of=as_of, cost_bps=data.get("cost_bps", 10.0),
+        symbol, data.sessions, data.bars, data.cnn, data.vix, as_of=data.as_of, cost_bps=data.cost_bps,
     )
-    return {**report, "schema_version": VERSION, "rules_sha256": _rules_hash(),
-            "dataset": {"kind": data["kind"], "sha256": hashlib.sha256(raw).hexdigest(),
-                        "price_adjustment": PRICE_ADJUSTMENT,
-                        "start": sessions[0].day.isoformat(), "end": sessions[-1].day.isoformat(),
-                        "sources": {key: {field: sources[key][field] for field in ("name", "version")}
-                                    for key in INPUT_SOURCES}}}
+    return {**report, "schema_version": VERSION, "rules_sha256": _rules_hash(), "dataset": data.metadata}
 
 
 def main() -> None:

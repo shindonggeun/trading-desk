@@ -224,16 +224,17 @@ class HoldingWatch:
         return self.settings()
 
     async def _bars(self, prices, ticker: str, now: datetime) -> tuple[dict, list[dict]]:
-        """The finished daily bars and their classify, read once a market date (they change only then)."""
+        """Reuse a readable classification for the market date. Incomplete bars can recover later."""
         day = now.astimezone(market_tz(ticker)).date().isoformat()
         hit = self._daily.get(ticker)
         if hit and hit[0] == day:
             return hit[1], hit[2]
         bars = _finished((await prices.candles(ticker, "1d", BARS)).get("bars") or [], now, ticker)
         cls = await asyncio.to_thread(regime_live.classify, bars, "1d")
-        if len(self._daily) > MAX_TICKERS * 2:
-            self._daily.clear()
-        self._daily[ticker] = (day, cls, bars)
+        if cls["readable"]:
+            if len(self._daily) > MAX_TICKERS * 2:
+                self._daily.clear()
+            self._daily[ticker] = (day, cls, bars)
         return cls, bars
 
     async def run_pass(self, book, prices, calendar, dispatch, now: datetime | None = None) -> int:

@@ -71,7 +71,7 @@ def _closes(bars: list[dict], now: datetime) -> dict[datetime, float]:
     out = {}
     for b in bars:
         end = _at(b) + STEP
-        if b.get("close") and end <= now:
+        if b.get("close") and end <= now and not b.get("_forming_at_receipt"):
             out[end] = float(b["close"])
     return out
 
@@ -121,7 +121,7 @@ def judge(bars: list[dict], price: float, price_at: datetime, now: datetime, sou
                                        window_min=mins, **extra))
             break                          # the 15-minute rule only when the 5 did not fire
     if from_high:
-        session = [b for b in bars if _at(b) >= start and _at(b) + STEP <= price_at]
+        session = [b for b in bars if _at(b) >= start and _at(b) + STEP <= price_at and not b.get("_forming_at_receipt")]
         if session:
             high = max(price, *((b.get("high") or b["close"]) for b in session))
             off = price / high - 1
@@ -168,15 +168,22 @@ class NqFast:
         since = (_at(self._minutes[-1]) if self._minutes else now - HISTORY)
         fresh = await self.estimator.minute_marks(nq_watch.TICKER, since)
         observed_at = self._now()
-        latest = next((bar for bar in reversed(fresh) if bar.get("close")), None)
-        if latest is not None:
-            latest["_observed_at"] = observed_at
-        for b in fresh:
-            b["_t"] = datetime.fromisoformat(b["at"]).astimezone(UTC)
-        merged = {b["at"]: b for b in self._minutes}
-        merged.update({b["at"]: b for b in fresh})
         cut = now - HISTORY
-        self._minutes = [b for _, b in sorted(merged.items()) if _at(b) >= cut]
+        cutoff = min(now, observed_at)
+        received = {}
+        for bar in fresh:
+            at = datetime.fromisoformat(bar["at"]).astimezone(UTC)
+            if cut <= at <= cutoff:
+                received[at] = {**bar, "_t": at}
+                if at + STEP > observed_at:
+                    received[at]["_forming_at_receipt"] = True
+        latest = max((at for at, bar in received.items() if bar.get("close")), default=None)
+        if latest is not None:
+            received[latest]["_observed_at"] = observed_at
+        # Only candles eligible for this pass can become the next lookup cursor.
+        merged = {_at(bar): bar for bar in self._minutes}
+        merged.update(received)
+        self._minutes = [bar for at, bar in sorted(merged.items()) if at >= cut]
         return self._minutes
 
     async def _qqq(self, now: datetime) -> tuple[list[dict], float, datetime, datetime] | None:
@@ -188,7 +195,8 @@ class NqFast:
             live = await self.qqq_price()
             observed_at = self._now()
             at = datetime.fromisoformat(live["at"]).astimezone(UTC)
-            if not live.get("live") or live.get("estimated") or now - at > timedelta(seconds=FRESH_SEC):
+            age = observed_at - at
+            if not live.get("live") or live.get("estimated") or not timedelta(0) <= age <= timedelta(seconds=FRESH_SEC):
                 self._state("qqq", False, f"price {live.get('source')} not live")
                 return None
             bars = (await self.prices.candles(QQQ, "1m", QQQ_BARS))["bars"]
@@ -222,9 +230,10 @@ class NqFast:
         mark = mark_observed = completed_end = None
         if latest is not None:
             end = _at(latest) + STEP
-            mark = (float(latest["close"]), min(now, end))
             mark_observed = latest.get("_observed_at")
-            if mark_observed is not None and end <= min(now, mark_observed):
+            price_at = min(now, end, mark_observed or now)
+            mark = (float(latest["close"]), price_at)
+            if mark_observed is not None and price_at == end:
                 completed_end = end
         if mark is not None and now - mark[1] > timedelta(seconds=FRESH_SEC):
             mark = None                         # the minutes stopped coming: no price to judge or confirm

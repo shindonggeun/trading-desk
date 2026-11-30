@@ -151,6 +151,31 @@ def test_a_pass_takes_qqq_live_in_its_hours_else_the_binance_contract(monkeypatc
         assert seen[-1][0] == "binance" and seen[-1][3] is True
 
 
+def test_qqq_falls_back_on_a_quote_from_after_its_receipt(monkeypatch):
+    now = datetime(2026, 11, 17, 15, 0, 10, tzinfo=UTC)
+    at = now + timedelta(seconds=5)
+    live = {"price": 600.0, "at": at.isoformat(), "live": True, "estimated": False}
+    marks = _minutes(301, start=datetime(2026, 11, 17, 10, 0, tzinfo=UTC))
+    watcher, seen = _watch(monkeypatch, now, live, marks=marks)
+
+    assert asyncio.run(watcher.run_pass()) == ("binance", [])
+    assert [entry[0] for entry in seen] == ["binance"] and watcher.prices.asked == []
+
+
+def test_qqq_accepts_a_quote_received_during_the_pass(monkeypatch):
+    now = datetime(2026, 11, 17, 15, 0, 10, tzinfo=UTC)
+    at = now + timedelta(seconds=5)
+    observed = at + timedelta(seconds=1)
+    live = {"price": 600.0, "at": at.isoformat(), "live": True, "estimated": False}
+    marks = _minutes(301, start=datetime(2026, 11, 17, 10, 0, tzinfo=UTC))
+    watcher, seen = _watch(monkeypatch, now, live, marks=marks)
+    clocks = iter((now, observed))  # Binance lookup, then QQQ quote receipt
+    watcher._now = lambda: next(clocks)
+
+    assert asyncio.run(watcher.run_pass(now)) == ("qqq", [])
+    assert seen[0][:4] == ("qqq", 600.0, at, False)
+
+
 def test_the_binance_minutes_are_read_once_then_only_the_new_ones(monkeypatch):
     base = datetime(2026, 11, 17, 3, 0, tzinfo=UTC)                     # 22:00 ET Monday: CME trades
     now = base + timedelta(seconds=10)
@@ -163,6 +188,79 @@ def test_the_binance_minutes_are_read_once_then_only_the_new_ones(monkeypatch):
     asyncio.run(w.run_pass())
     assert w.estimator.since[1] == datetime.fromisoformat(w._minutes[-1]["at"])         # from the last one on
     assert seen[-1][1] == marks[-1]["close"] and seen[-1][2] == now                  # the forming minute: now
+
+
+def test_a_future_binance_bar_cannot_push_the_next_lookup_past_valid_minutes(monkeypatch):
+    opening = datetime(2026, 11, 17, 3, 0, tzinfo=UTC)
+    first = opening + timedelta(seconds=10)
+    second = first + timedelta(minutes=1)
+    current, next_bar = _minutes(2, start=opening)
+    future, = _minutes(1, start=opening + timedelta(minutes=10))
+    watcher, seen = _watch(monkeypatch, first, marks=[current, future])
+    clocks = iter((first, second))
+    watcher._now = lambda: next(clocks)
+
+    assert asyncio.run(watcher.run_pass(first)) == ("binance", [])
+    assert seen[-1][1] == current["close"]
+
+    watcher.estimator.bars = [next_bar, current]
+    assert asyncio.run(watcher.run_pass(second)) == ("binance", [])
+    assert watcher.estimator.since == [first - nq_fast.HISTORY, opening]
+    assert seen[-1][1:3] == (next_bar["close"], second)
+    assert [bar["at"] for bar in watcher._minutes] == [current["at"], next_bar["at"]]
+
+
+def test_reversed_binance_bars_stamp_the_chronologically_latest_close():
+    marks = _minutes()
+    marks[-1] = {**marks[-1], "close": 495.0}
+    end = _end(marks)
+    observed = end + timedelta(seconds=3)
+    judged = end + timedelta(seconds=5)
+    clocks = iter((observed, judged))
+    watcher = nq_fast.NqFast(None, _Estimator(list(reversed(marks))), None, lambda: _async(False),
+                            now=lambda: next(clocks))
+
+    source, alerts = asyncio.run(watcher.run_pass(judged))
+    assert source == "binance"
+    drop = next(alert for alert in alerts if alert["rule"] == "nq_drop")
+    assert drop["_nq_timing"] == nq_watch.SignalTiming(observed, judged, end)
+
+
+def test_a_cached_forming_mark_expires_from_receipt_and_can_later_close(monkeypatch):
+    opening = datetime(2026, 11, 17, 3, 0, tzinfo=UTC)
+    first = opening + timedelta(seconds=10)
+    second = first + timedelta(seconds=nq_fast.FRESH_SEC + 1)
+    bar, = _minutes(1, start=opening)
+    watcher, seen = _watch(monkeypatch, first, marks=[bar])
+    clocks = iter((first, second, second))
+    watcher._now = lambda: next(clocks)
+
+    assert asyncio.run(watcher.run_pass(first)) == ("binance", [])
+    watcher.estimator.bars = []
+    assert asyncio.run(watcher.run_pass(second)) == (None, [])
+
+    final = {**bar, "close": 499.0}
+    watcher.estimator.bars = [final]
+    assert asyncio.run(watcher.run_pass(second)) == ("binance", [])
+    assert seen[-1][1:3] == (final["close"], opening + nq_fast.STEP)
+
+
+def test_a_forming_mark_without_a_final_update_cannot_be_a_reference_or_high(monkeypatch):
+    bar_open = datetime(2026, 11, 17, 3, 0, tzinfo=UTC)
+    now = bar_open + timedelta(seconds=10)
+    bar, = _minutes(1, start=bar_open)
+    marks = _Estimator([{**bar, "close": 520.0, "high": 520.0}])
+    watcher = nq_fast.NqFast(None, marks, None, None, now=lambda: now)
+    monkeypatch.setattr(watcher, "_cached_limits", lambda *_: {5: (-0.002, -0.003), 15: None})
+
+    assert asyncio.run(watcher.run_pass()) == ("binance", [])
+    assert watcher.last["price_at"] == now.isoformat(timespec="seconds")
+
+    # The next reply omits the final value for the cached forming candle.
+    newer_open = bar_open + timedelta(minutes=6)
+    marks.bars = _minutes(1, start=newer_open)
+    now = newer_open + timedelta(seconds=10)
+    assert asyncio.run(watcher.run_pass()) == ("binance", [])
 
 
 def test_a_qqq_drop_goes_out_only_when_the_binance_contract_moved_with_it():

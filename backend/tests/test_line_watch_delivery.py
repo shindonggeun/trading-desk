@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import parse_qs
 
@@ -88,15 +89,8 @@ def _run(watch, prices):
     return sent
 
 
-@pytest.mark.parametrize(("ticker", "frame", "source_tf", "source_minutes", "count", "lag", "label"), [
-    ("NQ=F", "10m", "5m", 5, 800, 10, "10분봉"),
-    ("000660.KS", "10m", "5m", 5, 800, 20, "10분봉"),
-    ("SOXL", "120m", "60m", 60, 820, 15, "2시간봉"),
-])
-def test_symbol_resistance_reaches_telegram_once_per_event(
-    db_url, caplog, ticker, frame, source_tf, source_minutes, count, lag, label,
-):
-    feed = _FixedFeed(ticker, source_tf, source_minutes)
+@contextmanager
+def _mock_delivery(db_url, feed):
     requests = []
 
     def receive(request):
@@ -116,10 +110,26 @@ def test_symbol_resistance_reaches_telegram_once_per_event(
             notify.install([telegram], app.state.notify_store)
             return watch, app.state.notify_store
 
+        try:
+            yield open_watch, requests
+        finally:
+            notify.install([], None)
+
+
+@pytest.mark.parametrize(("ticker", "frame", "source_tf", "source_minutes", "count", "lag", "label"), [
+    ("NQ=F", "10m", "5m", 5, 800, 10, "10분봉"),
+    ("000660.KS", "10m", "5m", 5, 800, 20, "10분봉"),
+    ("SOXL", "120m", "60m", 60, 820, 15, "2시간봉"),
+])
+def test_symbol_resistance_reaches_telegram_once_per_event(
+    db_url, caplog, ticker, frame, source_tf, source_minutes, count, lag, label,
+):
+    feed = _FixedFeed(ticker, source_tf, source_minutes)
+    with _mock_delivery(db_url, feed) as (open_watch, requests):
         watch, channels = open_watch()
         try:
             Auth(watch.engine, timedelta(hours=1), timedelta(hours=1)).create_user("fixture-owner", "fixture-password")
-            channels.set_prefs(telegram.name, True, {"line_signal": True, "tone_neutral": True})
+            channels.set_prefs("telegram", True, {"line_signal": True, "tone_neutral": True})
             watch.save({"enabled": True, "rules": [
                 {"ticker": ticker, "timeframes": [frame], "side": "resistance", "enabled": True},
                 {"ticker": "KORU", "timeframes": ["1w"], "enabled": False},
@@ -192,5 +202,76 @@ def test_symbol_resistance_reaches_telegram_once_per_event(
                 }
                 assert saved["text"] == "\n".join([title, *body])[:600]
         finally:
-            notify.install([], None)
+            watch.engine.dispose()
+
+
+def test_nq_hourly_touch_before_break_and_confirmed_breakout_after_reopen(db_url):
+    class Feed:
+        clock = datetime(2026, 11, 17, 22, 10, 19, tzinfo=UTC)
+        fetch_age = timedelta()
+        calls = 0
+
+        def __init__(self):
+            # CME 18:00–17:00 ET in November, with no 22:00 UTC candle.
+            previous_opens = [datetime(2026, 11, day, 23, tzinfo=UTC) for day in (12, 15, 16)]
+            history = [start + timedelta(hours=i) for start in previous_opens for i in range(23)]
+            reopened = datetime(2026, 11, 17, 23, tzinfo=UTC)
+            stamps = [*history[-(FIRST_TOUCH + 1):], reopened]
+            self.rows = [{**candle, "at": stamp.isoformat()}
+                         for candle, stamp in zip(HOURLY[:len(stamps)], stamps, strict=True)]
+            touch_close = self.rows[-2]["close"]
+            self.rows[-1].update(open=touch_close, high=27_080, low=26_500, close=27_050)
+
+        async def candles(self, ticker, interval, count):
+            assert (ticker, interval, count) == ("NQ=F", "60m", 500)
+            self.calls += 1
+            return {"bars": self.rows, "source": "yahoo", "fetched_at": (self.clock - self.fetch_age).isoformat()}
+
+    feed = Feed()
+    with _mock_delivery(db_url, feed) as (open_watch, requests):
+        watch, channels = open_watch()
+        try:
+            Auth(watch.engine, timedelta(hours=1), timedelta(hours=1)).create_user("fixture-owner", "fixture-password")
+            channels.set_prefs("telegram", True, {"line_signal": True, "tone_neutral": True})
+            watch.save({"enabled": True, "rules": [
+                {"ticker": "NQ=F", "timeframes": ["60m"], "side": "resistance", "enabled": True},
+            ]})
+            owner = watch.owner_snapshot()
+            assert owner is not None
+            assert _run(watch, feed) == 0 and feed.calls == 0
+            feed.clock += timedelta(seconds=1)
+            assert _run(watch, feed) == 1
+            touch_check = feed.clock
+
+            for at in ("2026-11-17T22:30:00+00:00", "2026-11-17T23:00:00+00:00",
+                       "2026-11-18T00:00:00+00:00", "2026-11-18T00:10:19+00:00"):
+                feed.clock = datetime.fromisoformat(at)
+                assert _run(watch, feed) == 0
+            assert len(requests) == feed.calls == 1
+
+            feed.clock += timedelta(seconds=1)
+            feed.fetch_age = timedelta(seconds=21)
+            assert _run(watch, feed) == 0 and len(requests) == 1 and feed.calls == 2
+            feed.fetch_age = timedelta()
+            feed.clock += timedelta(seconds=line_signals.TICK_SEC)
+            assert _run(watch, feed) == 1 and len(requests) == 2 and feed.calls == 3
+
+            breakout, touch = watch.recent(owner=owner)
+            assert (touch["rule"], breakout["rule"]) == ("touch_resistance", "break_up")
+            for row, saved, request, checked, verb in zip(
+                feed.rows[-2:], (touch, breakout), requests, (touch_check, feed.clock), ("닿았어요", "넘었어요"),
+                strict=True,
+            ):
+                assert saved["at"] == row["at"] and saved["price"] == row["close"]
+                closed = datetime.fromisoformat(row["at"]) + timedelta(hours=1)
+                title, *body, link = json.loads(request.content)["text"].splitlines()
+                assert "NQ=F 1시간봉" in title and verb in title
+                assert f"관측가 {row['close']:,.0f}" in body[0]
+                assert f"확정 봉 마감 {closed.isoformat()} · 원천 yahoo · 지연 여유 10분" in body
+                assert f"마감 이후 확인 {checked.isoformat()}" in body
+                prefix = f"{CHART_BASE}/#/charts?"
+                assert link.startswith(prefix)
+                # 60m has a native chart and does not need the synthetic-frame selector.
+                assert parse_qs(link.removeprefix(prefix)) == {"t": ["NQ=F"], "iv": ["60m"]}
+        finally:
             watch.engine.dispose()

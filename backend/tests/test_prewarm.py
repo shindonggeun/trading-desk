@@ -4,8 +4,11 @@ import asyncio
 import threading
 import time
 from contextlib import closing
+from types import SimpleNamespace
 
-from desk import fear, halving, prewarm, risk_regime, tips
+import pytest
+
+from desk import fear, halving, pools, prewarm, risk_regime, tips
 from desk import weekly_map as wm
 from desk.broker.mock import MockBroker
 from desk.prices import Bar, PriceSource
@@ -373,4 +376,70 @@ def test_warm_notes_each_jobs_wait_for_a_prewarm_worker(monkeypatch):
 
 def test_off_outside_a_pass_does_not_measure():
     assert asyncio.run(prewarm.off(lambda: 7)) == 7
+
+
+def test_sector_pass_keeps_queue_and_elapsed_on_failure_then_recovers(db_url, monkeypatch, caplog):
+    now = 0.0
+    passes = []
+    monkeypatch.setattr(prewarm, "LAST", {})
+    monkeypatch.setattr(prewarm, "time", SimpleNamespace(perf_counter=lambda: now, monotonic=lambda: now))
+    caplog.set_level("INFO", logger=prewarm.__name__)
+    run = pools.run
+
+    async def run_worker(pool, fn, *args, **kwargs):
+        nonlocal now
+        if pool is not pools.PREWARM:
+            return await run(pool, fn, *args, **kwargs)
+        now += 0.075
+        return fn(*args, **kwargs)
+
+    def read_sectors():
+        nonlocal now
+        now += 0.125
+        if not passes:
+            raise RuntimeError("internal details")
+
+    async def after_pass(delay):
+        if delay == 0:
+            return
+        response = client.get("/api/status")
+        assert response.status_code == 200
+        passes.append(response.json()["prewarm"])
+        if len(passes) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(pools, "run", run_worker)
+    with _login(_app(db_url)) as client, pytest.raises(asyncio.CancelledError):
+        asyncio.run(prewarm.run(lambda: {"sectors": lambda: prewarm.off(read_sectors)}, list,
+                                lambda _: asyncio.sleep(0), first_delay=0, sleep=after_pass))
+
+    failure, recovery = passes
+    assert failure["jobs"]["sectors"] == "RuntimeError"
+    assert failure["failed_ms"]["sectors"] - failure["queued"]["sectors"] == 125
+    assert "sectors=RuntimeError(q75)(elapsed200ms)" in caplog.text
+    assert "internal details" not in caplog.text
+    assert recovery["jobs"]["sectors"] == "200ms" and recovery["queued"]["sectors"] == 75
+    assert "failed_ms" not in recovery
+
+
+def test_cancelling_a_sector_pass_keeps_the_previous_completed_pass(monkeypatch):
+    previous = {"jobs": {"sectors": "120ms"}, "queued": {"sectors": 10}}
+    monkeypatch.setattr(prewarm, "LAST", previous.copy())
+
+    async def go():
+        started = asyncio.Event()
+
+        async def read_sectors():
+            started.set()
+            await asyncio.Future()
+
+        task = asyncio.create_task(prewarm.run(lambda: {"sectors": read_sectors}, list,
+                                               lambda _: asyncio.sleep(0), first_delay=0))
+        await asyncio.wait_for(started.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert prewarm.LAST == previous
 

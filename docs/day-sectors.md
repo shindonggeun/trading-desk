@@ -159,6 +159,8 @@ python -m pytest -q tests/test_sector_prewarm_evidence.py tests/test_sector_prew
 `prewarm.off` 호출에서 순차 처리하므로 `jobs.sectors - queued.sectors`가 큐 이후의 경과 시간이다.
 전체만 기준을 넘으면 큐가 기준 초과에 기여한 경우, 뺀 값도 넘으면 작업 자체도 기준 초과다. 큐 값이
 없으면 전체 판정은 유지하되 원인 구분은 보류한다. 누락과 작업 오류는 통과 건수에 넣지 않는다.
+작업이 예외로 끝나면 `jobs.sectors`에 예외 종류를 유지하고 `failed_ms.sectors`에 큐 포함 경과 시간을 남긴다.
+실패 로그의 `(elapsed…ms)`도 같은 값이다. 취소된 패스는 직전 완료 관측을 덮어쓰지 않는다.
 
 큐 이후 경과에는 작업 호출의 부대 시간과 내부 잠금 대기, 봉 처리 및 뷰 계산이 들어간다.
 `bars_ms`는 캐시 및 원천 처리를 함께 포함하고, `origin_max_ms`는 가장 긴 단일 원천 호출이다.

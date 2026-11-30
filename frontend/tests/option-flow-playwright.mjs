@@ -80,6 +80,7 @@ try {
   for (const width of [390, 1440]) {
     const mobile = width === 390;
     const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: mobile, hasTouch: mobile });
+    await page.clock.install();
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     let response = normal;
@@ -133,6 +134,23 @@ try {
     }
     await pane.getByText(/팔아도 순매수가 음수/).waitFor();
     await fits(card);
+
+    response = {
+      ...normal, fetched_at: "2026-11-30T10:31:00+09:00", price: null, investors: null,
+      options: null, error: "선물 시세를 받지 못했습니다",
+    };
+    await page.clock.fastForward(31_000);
+    await card.getByRole("alert").filter({ hasText: "갱신하지 못했습니다" }).waitFor();
+    assert.match(await table.innerText(), /2026-11-30 10:30 마지막 정상값/);
+    assert.equal((await interest.innerText()).replace(/\s+/g, " "), "123,456계약 (+1,270계약)");
+    assert.deepEqual(await texts(foreign), ["-3억-12계약", "+6억+1,234계약"]);
+    await fits(card);
+
+    const recoveryAt = "2026-11-30T10:32:00+09:00";
+    response = { ...normal, fetched_at: recoveryAt, options: { ...normal.options, as_of: recoveryAt } };
+    await page.clock.fastForward(31_000);
+    await table.getByText("2026-11-30 10:32 기준", { exact: true }).waitFor();
+    assert.equal(await card.getByRole("alert").filter({ hasText: "갱신하지 못했습니다" }).count(), 0);
 
     for (const sample of crossCases) {
       await show({

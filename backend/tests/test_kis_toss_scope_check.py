@@ -27,6 +27,12 @@ def test_approved_fixed_common_basis_reuses_parser_without_assuming_candidate_is
     assert report["kis_krw"] == report["toss_krw"] == 10_000_000
 
 
+def test_comparison_cannot_replace_an_invalid_cumulative_row_with_a_later_row(sample, tmp_path, capsys):
+    sample["kis"]["response"]["output"].insert(0, None)
+
+    assert _run(sample, tmp_path, capsys) == (1, {"status": "not_comparable", "reason": "kis_value_missing"})
+
+
 @pytest.mark.parametrize(("feed", "key", "value", "reason"), [
     ("toss", "market", "KOSDAQ", "market_mismatch"),
     ("toss", "exchange_scope", "krx_nxt_with_etp", "exchange_scope_unconfirmed_or_mismatch"),

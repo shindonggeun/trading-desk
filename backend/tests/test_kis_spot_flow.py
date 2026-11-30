@@ -98,6 +98,18 @@ def test_a_kis_answer_without_a_main_class_or_trades_is_no_record():
     assert kis_spot_flow.record(None, "2026-11-05") is None
 
 
+@pytest.mark.parametrize("value", ["-1", "NaN", "Infinity", "1e308"])
+def test_invalid_kis_gross_amount_leaves_toss_available(value):
+    answer = {"rt_cd": "0", "output": [{**_row(), "frgn_seln_tr_pbmn": value}]}
+    flow = MarketFlow(TossBroker(), now=lambda: _at(10, 0), kis=FakeKis(answer))
+
+    got = asyncio.run(flow.get("KOSPI", "1d", 5))
+
+    assert got["source"] == "toss" and got["error"] is None
+    assert got["records"][0].get("source") is None
+    assert got["records"][0]["investors"]["individual"]["buy"] == 3 * JO
+
+
 @pytest.mark.parametrize(("market", "code", "sector", "buy_mn", "sell_mn", "won"), [
     ("KOSPI", "KSP", "0001", 1, 0, {"buy": 1_000_000, "sell": 0, "net": 1_000_000}),
     ("KOSDAQ", "KSQ", "1001", 0, 1, {"buy": 0, "sell": 1_000_000, "net": -1_000_000}),

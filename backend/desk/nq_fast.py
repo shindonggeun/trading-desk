@@ -104,11 +104,15 @@ def judge(bars: list[dict], price: float, price_at: datetime, now: datetime, sou
     closes = _closes(bars, now)
     limits = limits if limits is not None else thresholds(closes, keep)
     at = _minute(price_at)
+    start = nq_watch._session_start(at)
     extra = {"source": source, "delay_sec": max(0, round((now - price_at).total_seconds())),
              "quantile": LOW_QUANTILE}
     out = []
     for mins, rule in WINDOWS:
-        ref, limit = closes.get(at - mins * STEP), limits.get(mins)
+        ref_at = at - mins * STEP
+        if source == "binance" and ref_at <= start:
+            continue  # the contract trades through the CME break, so an exact reference may still be outside the session
+        ref, limit = closes.get(ref_at), limits.get(mins)
         if not ref or limit is None:
             continue
         ret = price / ref - 1
@@ -117,8 +121,7 @@ def judge(bars: list[dict], price: float, price_at: datetime, now: datetime, sou
                                        window_min=mins, **extra))
             break                          # the 15-minute rule only when the 5 did not fire
     if from_high:
-        start = nq_watch._session_start(at)
-        session = [b for b in bars if _at(b) >= start and _at(b) + STEP <= now]
+        session = [b for b in bars if _at(b) >= start and _at(b) + STEP <= price_at]
         if session:
             high = max(price, *((b.get("high") or b["close"]) for b in session))
             off = price / high - 1
@@ -214,7 +217,8 @@ class NqFast:
             self._state("binance", True)
         except Exception as exc:  # noqa: BLE001 - Binance down: QQQ may still judge
             self._state("binance", False, type(exc).__name__)
-        latest = next((bar for bar in reversed(marks) if bar.get("close")), None)
+        start = nq_watch._session_start(now)
+        latest = next((bar for bar in reversed(marks) if bar.get("close") and start <= _at(bar) <= now), None)
         mark = mark_observed = completed_end = None
         if latest is not None:
             end = _at(latest) + STEP

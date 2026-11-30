@@ -77,6 +77,7 @@ from . import (
     macro_news,
     market_bus,
     market_calendar,
+    market_diagnosis,
     market_outlook,
     market_outlook_sources,
     market_watchboard,
@@ -2432,6 +2433,15 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         return {**got, "premarket": flow_intraday.premarket(hit[1], market.lower()),
                 "program": await program_latest.read(local.date(), market.lower()),
                 "expected": kis_feed.expected(market.lower()) if kis_feed is not None else None}
+
+    diagnosis_reader = market_diagnosis.Diagnosis()
+
+    @app.get("/api/market/diagnosis")
+    async def market_diagnosis_read(response: Response, index: market_diagnosis.Index = "kospi",
+                                    span: Annotated[market_diagnosis.Range, Query(alias="range")] = "3y"):
+        """The authenticated weekly market diagnosis, read from a prepared snapshot (#1034)."""
+        response.headers["Cache-Control"] = "private, no-store"
+        return await asyncio.to_thread(diagnosis_reader.read, index, span)
 
     @app.get("/api/market/flow-board/kr")
     async def korean_flow_board(request: Request, market: Literal["kospi", "kosdaq"] = "kospi",

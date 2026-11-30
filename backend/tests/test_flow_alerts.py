@@ -42,7 +42,8 @@ def test_each_turn_is_pushed_once_and_a_turn_back_pushes_again(alerts):
     assert [r["turned_at"][11:16] for r in back] == ["11:15"]               # one before the last sent is old news
     kinds, payload = alerts.pusher.sent[-1]
     # #641 a buy turn is good news: its tone is one more kind a channel can turn off
-    assert kinds == ("flow", "flow_futures", "tone_positive") and payload["url"] == fa.ALERT_URL
+    assert kinds == ("flow", "flow_futures", "tone_positive")
+    assert payload["url"] == "/#/?flow=intraday&flowMarket=futures"
     assert payload["tag"] == "flow-futures" and payload["tone"] == "positive"
     assert payload["body"] == "🟢 호재 · 외인 선물 순매수 전향 · 11:15 · 누적 +300계약\n외인 매수 유입 — 지수에 우호적"
     assert [r["tone"] for r in first + back] == ["warning", "positive"]
@@ -52,10 +53,16 @@ def test_each_turn_is_pushed_once_and_a_turn_back_pushes_again(alerts):
 def test_markets_are_apart_and_other_rows_are_skipped(alerts):
     day = "2026-11-18"
     sent = alerts.dispatch([_turn("10:00", "sell_turn"), _turn("10:01", "sell_turn", "kospi", -50),
-                            _turn("10:02", "buy_turn", who="institution"), _turn("10:03", "buy_turn", "nasdaq"),
-                            _turn("10:04", "flat")], day)
-    assert [(r["market"], r["kind"]) for r in sent] == [("futures", "sell_turn"), ("kospi", "sell_turn")]
-    assert len(alerts.pusher.sent) == 2
+                            _turn("10:02", "buy_turn", "kosdaq", 10), _turn("10:03", "buy_turn", who="institution"),
+                            _turn("10:04", "buy_turn", "nasdaq"), _turn("10:05", "flat")], day)
+    assert [(r["market"], r["kind"]) for r in sent] == [
+        ("futures", "sell_turn"), ("kospi", "sell_turn"), ("kosdaq", "buy_turn"),
+    ]
+    assert [payload["url"] for _, payload in alerts.pusher.sent] == [
+        "/#/?flow=intraday&flowMarket=futures",
+        "/#/?flow=intraday&flowMarket=kospi",
+        "/#/?flow=intraday&flowMarket=kosdaq",
+    ]
 
 
 def test_after_a_snapshot_today_points_are_judged(alerts, monkeypatch):

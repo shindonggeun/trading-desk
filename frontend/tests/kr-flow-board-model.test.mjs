@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { krFlowLinks, opensMarketFlow, shortSaleFlowTicker } from "../src/krFlowLinks.ts";
+import { flowAlertMarket, flowAlertRoute, krFlowLinks, opensMarketFlow, shortSaleFlowTicker } from "../src/krFlowLinks.ts";
 import { krFlowHistorySegments, krFlowPercent, krFlowScatter } from "../src/krFlowBoard.ts";
 import { flowFixtures } from "./kr-flow-board-data.mjs";
 
@@ -18,6 +18,19 @@ test("종목별 공매도 주소는 국내 상장 종목만 열고 기존 장중
   }
   assert.equal(opensMarketFlow("#/?flow=intraday"), true);
   assert.equal(opensMarketFlow("#/?flow=short&shortTicker=NVDA"), false);
+});
+
+test("수급 전향 주소는 장중 카드의 대상 시장을 유지한다", () => {
+  for (const market of ["kospi", "kosdaq", "futures"]) {
+    const route = flowAlertRoute(market);
+    assert.equal(route, `#/?flow=intraday&flowMarket=${market}`);
+    assert.equal(flowAlertMarket(route), market);
+    assert.equal(opensMarketFlow(route), true);
+  }
+  for (const route of ["#/market", "#/?flow=intraday", "#/?flow=intraday&flowMarket=unknown",
+    "#/?flow=short&flowMarket=kosdaq", "#/charts?flow=intraday&flowMarket=kosdaq"]) {
+    assert.equal(flowAlertMarket(route), null);
+  }
 });
 
 test("합성 22거래일 및 순위·지분율 기준일은 별도이며 0과 결측을 구분한다", () => {

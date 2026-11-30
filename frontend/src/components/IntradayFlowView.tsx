@@ -9,6 +9,7 @@ import { badgeOf, hhmm as alertTime, useTodayAlerts } from "../alertsFeed";
 import AlertTimeline from "./AlertTimeline";
 import type { IntradayBucket, IntradayFlow, IntradayFuturesBar, IntradaySpotBar, IntradayTurn } from "../types";
 import { css, useColorScheme } from "../chartColors";
+import type { FlowAlertTarget } from "../krFlowLinks";
 
 // #360 시장 수급 "오늘 장중": 현물(코스피/코스닥) · 코스피200 선물의 외국인 · 기관 · 개인 누적 수급과
 // 고른 봉의 구간 순매수 막대, 외국인 순매수/순매도 전향 마커. 데이터는 #359 GET /api/market/flow/intraday.
@@ -286,14 +287,35 @@ function fakeFlow(bucket: IntradayBucket): IntradayFlow {
   return { supported: true, date, bucket_min: bucket, market_open: true, spot: { kospi, kosdaq: spotBars(0.4) }, futures, turns };
 }
 
-function IntradayFlowViewInner() {
+type AlertProps = { alertTarget: FlowAlertTarget | null; onAlertHandled: (target: FlowAlertTarget) => void };
+
+function IntradayFlowViewInner({ alertTarget, onAlertHandled }: AlertProps) {
   const [prefs, setPrefs] = useState(loadPrefs);
   const [data, setData] = useState<IntradayFlow | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  const flowBox = useRef<HTMLDivElement>(null);
   const spotBox = useRef<HTMLDivElement>(null);
   const futBox = useRef<HTMLDivElement>(null);
 
   const update = (p: Partial<Prefs>) => setPrefs((cur) => { const next = { ...cur, ...p }; savePrefs(next); return next; });
+
+  useEffect(() => {
+    if (!alertTarget) return;
+    const { market } = alertTarget;
+    if (market === "futures") {
+      const pane = futBox.current;
+      if (!pane && !failed && data?.supported !== false) return;
+      (pane ?? flowBox.current)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else {
+      setPrefs((cur) => {
+        if (cur.spot === market) return cur;
+        const next = { ...cur, spot: market };
+        savePrefs(next);
+        return next;
+      });
+    }
+    onAlertHandled(alertTarget);
+  }, [alertTarget, data, failed, onAlertHandled]);
 
   // 불러오기 + 장중 자동 갱신(봉 간격에 맞추되 최소 30초). 장이 끝나면 멈춘다.
   useEffect(() => {
@@ -379,7 +401,7 @@ function IntradayFlowViewInner() {
   const noProgram = prefs.bar === "program" && !rowsNow.some((b) => b[`${barProg.key}_delta` as const] != null);
 
   return (
-    <div className="intraday-flow">
+    <div className="intraday-flow" ref={flowBox}>
       <div className="flow-sub intraday-controls">
         <div className="seg seg-small" role="group" aria-label="현물 시장">
           {(["kospi", "kosdaq"] as Spot[]).map((s) => (
@@ -448,7 +470,7 @@ function IntradayFlowViewInner() {
 }
 
 /** #627 테마(다크 · 라이트)가 바뀌면 새 색으로 차트를 다시 만든다 — 차트 라이브러리는 CSS 변수를 직접 못 받는다 */
-export default function IntradayFlowView() {
+export default function IntradayFlowView(alert: AlertProps) {
   const scheme = useColorScheme();
-  return <IntradayFlowViewInner key={scheme} />;
+  return <IntradayFlowViewInner key={scheme} {...alert} />;
 }

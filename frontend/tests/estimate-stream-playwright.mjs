@@ -13,12 +13,20 @@ const STREAM = "/api/stream/market";
 const DAY = "2026-11-30";
 const iso = (time) => new Date(time).toISOString();
 const timestamp = (hour) => Date.parse(`${DAY}T${hour}:00:00+09:00`);
+const sessionFixtures = {
+  "kr-after": { ticker: "005930.KS", boundary: "2026-11-30T20:00:00+09:00" },
+  "us-regular": { ticker: "SOXL", boundary: "2026-12-01T00:00:00+09:00" },
+  "us-overnight": { ticker: "SOXL", boundary: "2026-12-01T00:00:00-05:00" },
+};
 
 function estimate(ticker, price, at) {
   const close = ticker === "SOXL" ? 40 : 68_000;
+  const source = ticker === "SOXL"
+    ? { kind: "leveraged", contract: "TESTUSDT", basis: "테스트", multiple: 3 }
+    : { kind: "binance_perp_mark", contract: "TESTKRUSDT", basis: null, multiple: 1 };
   return {
     ticker, state: "estimate", price, change_pct: (price / close - 1) * 100, close, close_date: DAY,
-    source: { kind: "leveraged", contract: "TESTUSDT", basis: "테스트", multiple: 3 },
+    source,
     quote_source: "binance-estimate", session: "closed", fetched_at: iso(at),
   };
 }
@@ -35,6 +43,14 @@ function nxt(ticker, at) {
       extended: { ...part(70_000, close), session: "post", source: "nxt", at: iso(at) },
       total: part(70_000, priorClose, "2026-11-27"),
     },
+  };
+}
+
+function usLive(ticker, price, at, session, quoteSource, closeDate) {
+  // The estimate contract may be present even when a broker supplied the price.
+  return {
+    ...estimate(ticker, price, at), state: "live", session, quote_source: quoteSource, close_date: closeDate,
+    source: { kind: "binance_perp_mark", contract: "TESTUSDT", basis: null, multiple: 1 },
   };
 }
 
@@ -75,11 +91,20 @@ async function eventually(probe, label) {
 }
 
 async function verify(browser, width, scenario) {
-  const ticker = scenario === "nxt" ? "005930.KS" : "SOXL";
-  const at = timestamp(scenario === "nxt" ? "18" : "21");
+  const sessionFixture = sessionFixtures[scenario];
+  const ticker = sessionFixture?.ticker ?? (scenario === "nxt" ? "005930.KS" : "SOXL");
+  const boundary = sessionFixture ? Date.parse(sessionFixture.boundary) : null;
+  const at = boundary === null ? timestamp(scenario === "nxt" ? "18" : "21") : boundary - 60_000;
   const mobile = width === 390;
+  const initial = estimate(ticker, 42, at - 60_000);
+  const rest = {
+    nxt: () => nxt(ticker, at - 60_000),
+    "kr-after": () => ({ ...nxt(ticker, at - 60_000), source: initial.source }),
+    "us-regular": () => usLive(ticker, 41, at, "regular", "kis", "2026-11-27"),
+    "us-overnight": () => usLive(ticker, 43, at, "overnight", "toss", DAY),
+  }[scenario]?.() ?? initial;
   state = {
-    ticker, rest: scenario === "nxt" ? nxt(ticker, at - 60_000) : estimate(ticker, 42, at - 60_000),
+    ticker, rest,
     restKeys: [], sockets: new Map(), disconnected: false,
   };
   const context = await browser.newContext({
@@ -88,10 +113,12 @@ async function verify(browser, width, scenario) {
   try {
     await context.route((url) => url.origin !== server.origin, (route) => route.abort("blockedbyclient"));
     const page = await context.newPage();
+    await page.bringToFront();
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.addInitScript(() => localStorage.setItem("desk.board.weekend.open", "false"));
-    await page.clock.install({ time: at });
+    await page.clock.install({ time: at - 60_000 });
+    await page.clock.pauseAt(at);
     const cdp = await context.newCDPSession(page);
     const events = new Set();
     cdp.on("Network.eventSourceMessageReceived", ({ eventName, eventId }) => {
@@ -101,15 +128,18 @@ async function verify(browser, width, scenario) {
     await page.goto(`${server.origin}/#/live`);
     const tile = page.locator(".qb-tile").filter({ has: page.getByText(ticker, { exact: true }) });
     const price = tile.locator(".qb-price");
-    await price.waitFor();
-    const shows = (value) => eventually(async () => {
+    const displays = async (value) => {
+      if (!await price.count()) return false;
       const number = (await price.textContent())?.trim().split(/\s/)[0].replaceAll(",", "");
       return Number(number) === value;
-    }, `${width}px ${scenario}: ${ticker} displays ${value}`);
-    await shows(state.rest.price);
-    await eventually(() => [...state.sockets.values()].some((keys) => keys.includes(ticker)), "quote stream subscription");
+    };
+    const shows = (value) => eventually(() => displays(value), `${width}px ${scenario}: ${ticker} displays ${value}`);
+    await eventually(async () => {
+      // Let the app schedule its initial poll and debounced subscription on the paused clock.
+      await page.clock.runFor(100);
+      return [...state.sockets.values()].some((keys) => keys.includes(ticker)) && await displays(state.rest.price);
+    }, `${width}px ${scenario}: initial REST price and quote stream subscription`);
     assert.ok(state.restKeys.some((keys) => keys.includes(ticker)));
-    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
     let now = await page.evaluate(() => Date.now());
     let seq = 0;
     const advance = async (ms) => { now += ms; await page.clock.runFor(ms); };
@@ -125,7 +155,69 @@ async function verify(browser, width, scenario) {
       payload: { ...estimate(ticker, price, now), close_at: `${DAY}T06:30:00Z` },
     });
 
-    if (scenario === "nxt") {
+    if (boundary !== null) {
+      const publishLive = (price, source, quotedAt = now) => emit("quote", {
+        kind: "quote", key: ticker, source, source_at: iso(quotedAt), observed_at: iso(now),
+        payload: { ticker, price, currency: source === "nxt" ? "KRW" : "USD", source, fetched_at: iso(quotedAt) },
+      });
+      const badge = tile.locator(".qb-badge");
+      const sub = tile.locator(".qb-sub");
+      const showsSession = async (price, label, detail) => {
+        await shows(price);
+        assert.equal(await badge.innerText(), label);
+        assert.match(await sub.innerText(), detail);
+      };
+      const crossBoundary = async (nextRest) => {
+        assert.ok(now < boundary, `${scenario} must start before the boundary`);
+        await advance(boundary - now);
+        assert.ok(await page.evaluate(() => Date.now()) >= boundary);
+        if (!nextRest) return;
+        state.rest = nextRest;
+        // A poll begun before the boundary may still be settling. Yield to real HTTP
+        // responses between virtual clock steps so the app can schedule the next poll.
+        await eventually(async () => {
+          if (await displays(nextRest.price)) return true;
+          assert.ok(now < boundary + 25_000, `${scenario}: REST price did not land within 25 virtual seconds`);
+          await advance(1_000);
+          return false;
+        }, `${width}px ${scenario}: REST price after boundary`);
+      };
+      const restBefore = state.restKeys.length;
+
+      if (scenario === "kr-after") {
+        await publish(77_777);
+        await advance(250);
+        await showsSession(70_000, "NXT · 애프터", /^NXT$/);
+        await crossBoundary(estimate(ticker, 69_000, boundary));
+        await showsSession(69_000, "추정(바이낸스)", /^기준 .+\(11-30\) · 바이낸스 TESTKRUSDT/);
+        assert.ok(state.restKeys.length > restBefore, "After-hours close should be read over REST");
+        await publishLive(70_000, "nxt", boundary - 1_000);
+        await advance(250);
+        await showsSession(69_000, "추정(바이낸스)", /바이낸스 TESTKRUSDT/);
+      } else if (scenario === "us-regular") {
+        await showsSession(41, "실시간 · 정규", /^기준 .+\(11-27\) · 한투$/);
+        // If a conflicting estimate prompts reconciliation, REST still serves the regular price.
+        await publishLive(46, "toss");
+        await showsSession(46, "실시간 · 정규", /^기준 .+\(11-27\) · 토스$/);
+        state.rest = usLive(ticker, 46, now, "regular", "toss", "2026-11-27");
+        await publish(99);
+        await advance(250);
+        await showsSession(46, "실시간 · 정규", /^기준 .+\(11-27\) · 토스$/);
+        await crossBoundary();
+        await advance(1_000);
+        await showsSession(46, "실시간 · 정규", /^기준 .+\(11-27\) · 토스$/);
+      } else {
+        const detail = /^기준 .+\(11-30\) · 토스$/;
+        await showsSession(43, "실시간 · 주간거래", detail);
+        await publishLive(98, "kis");
+        await publish(99);
+        await advance(250);
+        await showsSession(43, "실시간 · 주간거래", detail);
+        await crossBoundary(usLive(ticker, 47, boundary, "overnight", "toss", DAY));
+        await showsSession(47, "실시간 · 주간거래", detail);
+        assert.ok(state.restKeys.length > restBefore, "The daytime session should continue polling REST");
+      }
+    } else if (scenario === "nxt") {
       const before = await tile.innerText();
       assert.match(before, /NXT/);
       assert.match(await tile.locator(".qb-split").innerText(), /정규[\s\S]*NXT/);
@@ -172,20 +264,25 @@ async function verify(browser, width, scenario) {
     assert.deepEqual(errors, []);
     console.log(`${width}px · ${scenario} passed`);
   } finally {
-    await context.close();
+    try {
+      await context.close();
+    } finally {
+      for (const res of state.sockets.keys()) res.end();
+    }
   }
 }
 
-let browser;
 try {
-  browser = await chromium.launch({ channel: "chrome" });
   for (const width of [390, 1440]) {
-    for (const scenario of ["disconnect", "missing", "nxt"]) await verify(browser, width, scenario);
+    const browser = await chromium.launch({ channel: "chrome" });
+    try {
+      for (const scenario of ["disconnect", "missing", "nxt", ...Object.keys(sessionFixtures)]) {
+        await verify(browser, width, scenario);
+      }
+    } finally {
+      await browser.close();
+    }
   }
 } finally {
-  try {
-    await browser?.close();
-  } finally {
-    await server.close();
-  }
+  await server.close();
 }

@@ -27,13 +27,13 @@ export default function PushSettings() {
     return () => { alive = false; };
   }, []);
 
-  const run = async (work: () => Promise<PushState | void>, done?: string) => {
+  const run = async (work: () => Promise<PushState | void>, done?: string, expected?: PushState) => {
     setBusy(true);
     setNotice(null);
     try {
       const next = await work();
       if (next) setState(next);
-      if (done) setNotice(done);
+      if (done && next === expected) setNotice(done);
     } catch (e) {
       setNotice(e instanceof ApiError ? `실패 — ${e.message}` : "실패 — 잠시 뒤 다시 해 주세요");
     } finally {
@@ -76,18 +76,22 @@ export default function PushSettings() {
 
       <div className="settings-actions">
         {state === "off" && (
-          <button type="button" disabled={busy} onClick={() => run(() => enablePush(pushKindsOf(markets, extra)), "이 기기에서 알림을 받습니다.")}>
+          <button type="button" disabled={busy} onClick={() => run(() => enablePush(pushKindsOf(markets, extra)), "이 기기에서 알림을 받습니다.", "on")}>
             이 기기 알림 켜기
           </button>
         )}
         {state === "on" && (
           <>
             <button type="button" disabled={busy}
-              onClick={() => run(async () => { const r = await api.pushTest(); return r.sent ? undefined : "off"; },
-                "시험 알림을 보냈습니다. 몇 초 안에 오지 않으면 브라우저 · OS 의 알림 설정을 확인하세요.")}>
+              onClick={() => run(async () => {
+                const { sent } = await api.pushTest();
+                setNotice(sent
+                  ? "시험 알림을 보냈습니다. 몇 초 안에 오지 않으면 브라우저 · OS 의 알림 설정을 확인하세요."
+                  : "시험 알림을 보낼 수 없었습니다. 잠시 뒤 다시 해 주세요.");
+              })}>
               시험 알림 보내기
             </button>
-            <button type="button" className="secondary" disabled={busy} onClick={() => run(disablePush, "이 기기 알림을 껐습니다.")}>
+            <button type="button" className="secondary" disabled={busy} onClick={() => run(disablePush, "이 기기 알림을 껐습니다.", "off")}>
               이 기기 알림 끄기
             </button>
           </>

@@ -79,9 +79,15 @@ export async function enablePush(kinds: PushKinds): Promise<PushState> {
   if (permission !== "granted") return permission === "denied" ? "denied" : "off";
   const reg = await registration();
   await navigator.serviceWorker.ready;
-  const sub = (await reg.pushManager.getSubscription())
+  const existing = await reg.pushManager.getSubscription();
+  const sub = existing
     ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToBytes(key.public_key) }));
-  await api.pushSubscribe(sub.toJSON(), deviceName(), kinds);
+  try {
+    await api.pushSubscribe(sub.toJSON(), deviceName(), kinds);
+  } catch (err) {
+    if (!existing) await sub.unsubscribe().catch(() => false);
+    throw err;
+  }
   return "on";
 }
 
@@ -95,8 +101,10 @@ export async function updateKinds(kinds: PushKinds): Promise<void> {
 export async function disablePush(): Promise<PushState> {
   const sub = await currentSubscription();
   if (sub) {
-    await api.pushUnsubscribe(sub.endpoint).catch(() => undefined);
-    await sub.unsubscribe().catch(() => false);
+    await api.pushUnsubscribe(sub.endpoint);
+    if (!(await sub.unsubscribe()) && await currentSubscription()) {
+      throw new Error("Browser push subscription is still active");
+    }
   }
   return "off";
 }

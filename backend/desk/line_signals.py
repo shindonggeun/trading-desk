@@ -445,7 +445,14 @@ class LineWatch:
             return []
         index = next(i for i in range(len(bars) - 1, -1, -1) if bars[i]["at"] == found[0]["at"])
         end = _finished_end(bars, index, tf)
-        if end is None or at - end > timedelta(minutes=max(2 * channels.MINUTES[tf], 10)):
+        if end is None:
+            return []
+        # A successor confirms a fold has ended, but a reopen after a gap does not make it fresh.
+        freshness_end = min(end, _bar_end(bars[index], tf))
+        if at - freshness_end > timedelta(minutes=max(2 * channels.MINUTES[tf], 10)):
+            return []
+        if end > seen:
+            self._due[(ticker, tf)] = at + timedelta(seconds=TICK_SEC)
             return []
         return self._deliver(ticker, tf, found, pusher, owner=owner)
 

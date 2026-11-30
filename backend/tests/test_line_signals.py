@@ -252,6 +252,56 @@ def test_a_folded_bar_is_finished_only_once_the_next_has_begun():
     assert line_signals._finished_end(bars, len(bars) - 2, "240m") == datetime.fromisoformat(bars[-1]["at"])
 
 
+def _folded_touch(bars, tf, now):
+    return [{**_sig(at=bars[-2]["at"]), "role": "channel_lower", "line": "채널 하단",
+             "price": 101.0, "line_price": 100.0}]
+
+
+@pytest.mark.parametrize("tf", ["120m", "240m"])
+def test_reopen_does_not_send_an_old_fold_and_a_fresh_fold_can_notify(watch, monkeypatch, tf):
+    monkeypatch.setattr(line_signals, "detect", _folded_touch)
+    sent = []
+    watch.send_notice = lambda pusher, *kinds, payload: sent.append(payload)
+    start = datetime(2026, 11, 22, 23, tzinfo=UTC)  # Sunday 18:00 ET, the CME reopen
+    now = start + timedelta(seconds=30)
+    watch.clock = lambda: now
+    watch.save({"enabled": True, "tickers": ["NQ=F"], "timeframes": [tf]})
+
+    class Prices:
+        async def candles(self, ticker, interval, count):
+            return {"bars": bars, "fetched_at": now.isoformat()}
+
+    bars = [{"at": "2026-11-20T19:00:00+00:00"}, {"at": start.isoformat()}]
+    assert asyncio.run(line_signals.run_pass(watch, Prices(), None)) == 0
+    assert watch.recent() == [] and sent == []
+
+    following = start + timedelta(minutes=channels.MINUTES[tf])
+    now = following + timedelta(seconds=30)
+    bars = [{"at": start.isoformat()}, {"at": following.isoformat()}]
+    assert asyncio.run(line_signals.run_pass(watch, Prices(), None)) == 1
+    restarted = line_signals.LineWatch(watch.engine, clock=lambda: now, send_notice=watch.send_notice)
+    assert asyncio.run(line_signals.run_pass(restarted, Prices(), None)) == 0
+    assert len(sent) == len(watch.recent()) == 1
+
+
+def test_a_fold_needs_a_copy_fetched_after_the_next_fold_began(watch, monkeypatch):
+    monkeypatch.setattr(line_signals, "detect", _folded_touch)
+    sent = []
+    watch.send_notice = lambda pusher, *kinds, payload: sent.append(payload)
+    following = datetime(2026, 11, 23, 1, tzinfo=UTC)
+    now = following + timedelta(seconds=30)
+    watch.clock = lambda: now
+    cfg = watch.save({"enabled": True, "tickers": ["NQ=F"], "timeframes": ["120m"]})
+    bars = [{"at": "2026-11-22T23:00:00+00:00"}, {"at": following.isoformat()}]
+
+    early = (following + timedelta(seconds=1)).isoformat()
+    assert watch.scan("NQ=F", "120m", bars, cfg=cfg, fetched_at=early) == []
+    assert watch.recent() == [] and sent == []
+    now += timedelta(seconds=line_signals.TICK_SEC)
+    assert watch.due("NQ=F", "120m")
+    assert len(watch.scan("NQ=F", "120m", bars, cfg=cfg, fetched_at=now.isoformat())) == 1
+
+
 def test_a_copy_fetched_before_the_bar_ended_is_not_judged(watch, monkeypatch):
     """The loop may get a cached copy the chart filled seconds before the bar's end: that last bar was not
     finished in it - read again on the next pass, judged then."""

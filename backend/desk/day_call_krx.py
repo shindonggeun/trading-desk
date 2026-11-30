@@ -61,14 +61,17 @@ def bars(rows: dict[date, dict]) -> list[Bar]:
     return [b for b in out if b is not None]
 
 
-def load_db(engine, first: date | None = None, last: date | None = None) -> dict[date, dict]:
-    """The KOSPI rows krx_daily holds (desk.krx), {day: payload}."""
+def load_db(engine, first: date | None = None, last: date | None = None, *,
+            observed_by: datetime | None = None) -> dict[date, dict]:
+    """The stored KOSPI rows, optionally limited to those collected by the given time."""
     q = select(krx_daily.c.bas_dd, krx_daily.c.payload).where(
         and_(krx_daily.c.api == API, krx_daily.c.code == NAME))
     if first:
         q = q.where(krx_daily.c.bas_dd >= first)
     if last:
         q = q.where(krx_daily.c.bas_dd <= last)
+    if observed_by is not None:
+        q = q.where(krx_daily.c.fetched_at <= observed_by.astimezone(UTC))
     with engine.connect() as conn:
         return {d: p for d, p in conn.execute(q)}
 

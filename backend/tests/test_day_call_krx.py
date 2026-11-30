@@ -1,6 +1,6 @@
 """#604 the Korean answers on KRX's own KOSPI bars: merge, the Yahoo check, the training report, live scoring."""
 
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -71,12 +71,13 @@ def test_the_training_report_says_whose_answers_they_are():
     assert dct.TRAIN_FROM == date(2015, 1, 1) and "day_call_krx.py" in Path(dct.__file__).read_text(encoding="utf-8")
 
 
-def _store_krx(engine, day: date, row: dict) -> None:
+def _store_krx(engine, day: date, row: dict, fetched_at: datetime | None = None) -> None:
+    fetched_at = (fetched_at or _kst(day + timedelta(days=1), 8, 30)).astimezone(UTC)
     with engine.begin() as conn:
         conn.execute(insert(krx_daily).values(api="kospi_dd_trd", bas_dd=day, code="코스피", payload=row,
-                                              fetched_at=_kst(day + timedelta(days=1), 8, 30)))
+                                              fetched_at=fetched_at))
         conn.execute(insert(krx_days).values(api="kospi_dd_trd", bas_dd=day, rows=1,
-                                             fetched_at=_kst(day + timedelta(days=1), 8, 30)))
+                                             fetched_at=fetched_at))
 
 
 def test_export_and_load_round_trip(db_url, tmp_path):
@@ -117,8 +118,11 @@ def test_a_korean_call_scored_on_yahoo_is_scored_again_on_krx_next_morning(desk)
     assert first["outcome"]["answer_source"] == "yahoo"
     assert desk.recheck_krx(_kst(DAY, 16, 10)) == 0                        # KRX has nothing yet
     y = _yahoo(DAY)
-    _store_krx(desk.engine, DAY, _row(DAY, y.open, y.high, y.low * 0.98, y.low * 0.99))   # closes far lower
-    assert desk.recheck_krx(_kst(DAY + timedelta(days=1), 8, 40)) == 2
+    observed = _kst(DAY + timedelta(days=1), 8, 30)
+    _store_krx(desk.engine, DAY, _row(DAY, y.open, y.high, y.low * 0.98, y.low * 0.99), fetched_at=observed)
+    assert desk.recheck_krx(observed - timedelta(seconds=1)) == 0
+    assert _rows(desk.engine)[(1, "open")] == first
+    assert desk.recheck_krx(observed) == 2
     again = _rows(desk.engine)[(1, "open")]
     assert again["outcome"]["answer_source"] == "krx"
     assert again["outcome"]["close"] == pytest.approx(y.low * 0.99, abs=0.006)
@@ -134,6 +138,21 @@ def test_a_session_krx_already_has_is_scored_on_it_at_once(desk):
     rows = _rows(desk.engine)
     assert {r["outcome"]["answer_source"] for r in rows.values()} == {"krx"}
     assert "yahoo_answer" not in rows[(1, "open")]["outcome"]
+
+
+@pytest.mark.parametrize("warm_after_observation", [False, True])
+def test_first_score_does_not_use_krx_data_observed_after_the_cutoff(desk, warm_after_observation):
+    desk.run(_kst(DAY, 7, 40))
+    y = _yahoo(DAY)
+    observed = _kst(DAY + timedelta(days=1), 10, 0)
+    _store_krx(desk.engine, DAY, _row(DAY, y.open, y.high, y.low * 0.98, y.low * 0.99), fetched_at=observed)
+    if warm_after_observation:
+        series = desk._series(observed)
+        assert dck.SYMBOL + dc.ANSWER in series
+
+    assert desk.score(observed - timedelta(seconds=1)) == 2
+    first = _rows(desk.engine)[(1, "open")]["outcome"]
+    assert first["answer_source"] == "yahoo" and first["close"] == y.close
 
 
 def test_the_features_never_read_krx_bars():
@@ -195,8 +214,6 @@ def test_a_hit_that_flips_keeps_yahoos_answer_whatever_the_gap(desk):
 
 def test_an_intraday_round_is_scored_again_on_krx_from_its_own_anchor(desk):
     """#619's to_close rows are rechecked from their anchor, not as a previous-close call."""
-    from datetime import UTC, datetime
-
     y = _yahoo(DAY)
     anchor = (y.open + y.close) / 2
     probs = {"strong_long": 5.0, "weak_long": 25.0, "flat": 40.0, "weak_short": 25.0, "strong_short": 5.0}

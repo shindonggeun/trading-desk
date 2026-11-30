@@ -1,0 +1,37 @@
+{
+  "build": "abcdef0",
+  "passes": [
+    {
+      "phase": "restart_first",
+      "prewarm": {"at": "2026-11-30T09:00:00+09:00", "ms": 6100, "jobs": {"sectors": "6100ms"}, "queued": {"sectors": 2200}},
+      "rebuild_capture_complete": true,
+      "rebuilds": [
+        {"market": "kr", "complete": false, "lock_ms": 0.6, "bars_ms": 3500, "view_ms": 120, "origin_max_ms": 3200, "origin_errors": 1},
+        {"market": "us", "complete": false, "lock_ms": 0.4, "bars_ms": 130, "view_ms": 100, "origin_max_ms": 0, "reused_failures": 1}
+      ]
+    },
+    {
+      "phase": "steady",
+      "prewarm": {"at": "2026-11-30T09:04:00+09:00", "ms": 7500, "jobs": {"sectors": "2000ms"}, "queued": {"sectors": 10}},
+      "rebuild_capture_complete": true,
+      "rebuilds": [{"market": "kr", "complete": true, "lock_ms": 15, "bars_ms": 1350, "view_ms": 600, "origin_max_ms": 200}]
+    },
+    {
+      "phase": "steady",
+      "prewarm": {"at": "2026-11-30T09:08:00+09:00", "jobs": {"sectors": "2001ms"}, "queued": {"sectors": 1}}
+    },
+    {
+      "phase": "steady",
+      "prewarm": {"at": "2026-11-30T09:12:00+09:00", "jobs": {"sectors": "3400ms"}},
+      "rebuilds": [{"market": "us", "bars_ms": 3000}]
+    },
+    {
+      "phase": "unknown",
+      "prewarm": {"at": "2026-11-30T09:16:00+09:00", "jobs": {"sectors": "TimeoutError"}, "queued": {"sectors": 100}}
+    },
+    {
+      "phase": "unknown",
+      "prewarm": {"at": "2026-11-30T09:20:00+09:00", "ms": 1980}
+    }
+  ]
+}

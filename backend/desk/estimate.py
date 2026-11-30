@@ -107,7 +107,7 @@ MIN_FRACTION = 0.01      # a leveraged estimate floors at 1% of the close (the f
 # a screen reads off hours, shared with the api through Redis and pushed on the market stream's quote channel
 SHARED_NS = "estimate"
 SHARED_KEEP_SEC = 3 * demand.EVERY[SHARED_NS]   # a shared estimate outlives two missed periods, not more
-COLLECT_MARKS_SEC = 8.0  # the collector reads premiumIndex at most once per period (all its tickers share it)
+COLLECT_MARKS_SEC = 8.0  # age allowed when taking the collector pass's first mark snapshot
 STREAM_SOURCE = "binance-estimate"   # the quote message's source (= /api/estimates quote_source)
 
 
@@ -588,26 +588,25 @@ class BinanceEstimator:
                    and any(d == local.date() for d, _ in bars))
         return day, close, session.close_moment(day), is_open
 
-    async def _mark_now(self, contract: str, max_age: float = MARKS_TTL_SEC) -> float:
-        """The contract's mark price now. All marks come in one call (no symbol) and are shared
-        for a few seconds (``max_age``), so a board of 30 tickers costs Binance one request, not thirty."""
+    async def _read_marks(self, max_age: float) -> tuple[dict[str, float], dict[str, int]]:
+        """Read all current marks and their source timestamps together."""
         async with self._marks_lock:
             if self._clock() - self._marks[0] >= max_age:
                 rows = await self._get("/fapi/v1/premiumIndex")
-                self._marks = (self._clock(), {r["symbol"]: float(r["markPrice"]) for r in rows if "markPrice" in r})
+                marks = {r["symbol"]: float(r["markPrice"]) for r in rows if "markPrice" in r}
                 # #999 Binance's own stamp of each mark (ms), the stream message's source_at
                 self._mark_times = {r["symbol"]: r["time"] for r in rows
                                     if isinstance(r.get("time"), int) and not isinstance(r.get("time"), bool)}
-        mark = self._marks[1].get(contract)
-        if mark is None:
-            raise ValueError(f"Binance has no mark price for {contract}")
-        return mark
+                self._marks = (self._clock(), marks)
+            return self._marks[1], self._mark_times
 
     async def _mark_at(self, contract: str, moment: datetime) -> float:
         """Close of the 1-minute mark-price bar that ends at ``moment``."""
         key = (contract, int(moment.timestamp()))
         if (mark := self._anchors.get(key)) is not None:
             return mark
+        if demand.in_pass():
+            return await demand.once_per_pass((self, "anchor", key), lambda: self._read_mark_at(key, contract, moment))
         return await self._flights.run(("anchor", key), lambda: self._read_mark_at(key, contract, moment))
 
     async def _read_mark_at(self, key: tuple[str, int], contract: str, moment: datetime) -> float:
@@ -683,7 +682,7 @@ class BinanceEstimator:
 
     async def collect(self, ticker: str) -> tuple[Estimate, str | None] | None:
         """#999 the collector's ``estimate`` handler (desk.demand.serve): the ticker's estimate computed now with
-        marks at most COLLECT_MARKS_SEC old (one premiumIndex call per period for every ticker), shared for the
+        one mark snapshot per pass, at most COLLECT_MARKS_SEC old when taken, shared for the
         api while it is a closed market's estimate. (estimate, Binance's stamp of the mark as ISO UTC) then, else
         None - no contract, the market open or NXT trading (the live quote or the NXT trade is the price). Never
         reads the shared tier (its own value back); a failure propagates and demand.serve backs the ticker off."""
@@ -691,8 +690,12 @@ class BinanceEstimator:
         if not _TICKER.match(ticker):
             return None                    # the wanted set is the api's, sealed - yet only a ticker is looked up
         used: dict[str, int] = {}
-        result = await self._flights.run(("collect", ticker),
-                                         lambda: self._compute(ticker, marks_age=COLLECT_MARKS_SEC, stamps=used))
+
+        async def compute():
+            return await self._compute(ticker, marks_age=COLLECT_MARKS_SEC, stamps=used)
+
+        # The pass already deduplicates tickers. Its timeout must cancel this ticker's work.
+        result = await compute() if demand.in_pass() else await self._flights.run(("collect", ticker), compute)
         self._remember(ticker, result)
         if result is None or result.market_state != "closed":
             return None
@@ -771,9 +774,13 @@ class BinanceEstimator:
             day, close, close_at, is_open = await asyncio.to_thread(self._anchor_close, ticker, session, now)
         async with stages.binance if stages else nullcontext():
             anchor = await self._mark_at(contract, close_at)
-            mark = await self._mark_now(contract, marks_age)
-            if stamps is not None and (stamp := self._mark_times.get(contract)) is not None:
-                stamps[contract] = stamp     # read with the mark: no await between them
+            marks, mark_times = await (self._read_marks(marks_age) if stamps is None else
+                                       demand.once_per_pass((self, "marks"), lambda: self._read_marks(marks_age)))
+            mark = marks.get(contract)
+            if mark is None:
+                raise ValueError(f"Binance has no mark price for {contract}")
+            if stamps is not None and (stamp := mark_times.get(contract)) is not None:
+                stamps[contract] = stamp
             anchor_price, anchor_at, at_anchor, source, nxt_open = await self._anchor(
                 ticker, contract, method, close, close_at, anchor, is_open, now)
         move = multiple * (mark / at_anchor - 1)

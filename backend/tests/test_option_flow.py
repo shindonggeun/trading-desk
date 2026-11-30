@@ -91,7 +91,8 @@ def test_a_failed_option_read_keeps_the_last_good_one_and_never_fails_the_view(m
 
 
 def test_before_the_open_empty_answers_show_nothing_and_say_nothing():
-    out = asyncio.run(_flow({**ANSWERS, "OC01": EMPTY_OUT, "OP01": EMPTY_OUT}).get())
+    before_open = datetime(2026, 11, 6, 8, 40, tzinfo=ff.KST)
+    out = asyncio.run(_flow({**ANSWERS, "OC01": EMPTY_OUT, "OP01": EMPTY_OUT}, now=lambda: before_open).get())
     assert out["options"] is None and out["options_error"] is None
 
 
@@ -127,7 +128,16 @@ def test_same_day_delta_uses_first_collector_sample_and_keeps_missing_amounts_nu
                                                        "institution_delta_mn": 150.0}
             answers["OP01"] = EMPTY_OUT
             repeat = await flow.get(fresh=True)
-            assert repeat["options"] == third and repeat["options_error"] is None
+            assert repeat["options"] == third
+            assert repeat["options_error"]
+            assert repeat["error"] is None and repeat["investors"] is not None
+
+            now[0] = now[0].replace(minute=1)
+            answers["OP01"] = _put("2600", "-550")
+            recovered = await flow.get(fresh=True)
+            assert recovered["options_error"] is None
+            assert recovered["options"]["comparison"]["trade_date"] == "2026-11-06"
+            assert recovered["options"]["comparison"]["intraday"]["baseline_as_of"] == first["as_of"]
         finally:
             await flow.aclose()
 

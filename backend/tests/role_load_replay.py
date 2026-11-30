@@ -237,7 +237,7 @@ def _run(roles, root, month):
                 raise RuntimeError(f"{process.name} did not exit cleanly")
         if len({item["pid"] for item in observations}) != len(roles):
             raise RuntimeError("roles did not have distinct process IDs")
-        return {"status": _assessment(observations), "start_utc": start_utc, "roles": observations}
+        return {"start_utc": start_utc, "roles": observations}
 
 
 def main():
@@ -249,10 +249,13 @@ def main():
             name = roles[0] if roles == ("all",) else "split"
             root = Path(folder) / name
             root.mkdir()
+            topology = {}
             try:
-                output["topologies"][name] = _run(roles, root, month)
+                topology = _run(roles, root, month)
+                topology["status"] = _assessment(topology["roles"])
             except (EOFError, OSError, RuntimeError) as exc:
-                output["topologies"][name] = {"status": "failed", "reason": str(exc) or type(exc).__name__}
+                topology.update(status="failed", reason=str(exc) or type(exc).__name__)
+            output["topologies"][name] = topology
     print(json.dumps(output, indent=2))
     if any(item["status"] != "observed" for item in output["topologies"].values()):
         raise SystemExit(1)

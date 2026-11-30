@@ -49,7 +49,7 @@ def _calendar_sources(month: str) -> tuple[events_calendar.Calendar, earnings.Ea
     return events, reports
 
 
-def _seed_rows(database_url: str, password: str) -> dict[str, float]:
+def _seed_rows(database_url: str, password: str, *, krw_only: bool = False) -> dict[str, float]:
     engine = db.make_engine(database_url)
     rates, runs, signals = {}, [], []
     try:
@@ -58,7 +58,7 @@ def _seed_rows(database_url: str, password: str) -> dict[str, float]:
             at = FIXTURE_START + timedelta(days=i)
             day = at.date().isoformat()
             rates[day] = 1350.0
-            ticker = TICKER if i % 2 else "005930.KS"
+            ticker = TICKER if not krw_only and i % 2 else "005930.KS"
             price = 100.0 if ticker == TICKER else 10_000.0
             outcome = {"status": "target", "plan_at": at.isoformat(), "r": 2.0,
                        "filled_at": (at + timedelta(hours=1)).isoformat(),
@@ -145,7 +145,7 @@ def _metrics(values: list[float], threshold: int) -> dict:
             "threshold_ms": threshold, "pass": p95 <= threshold}
 
 
-async def benchmark(samples: int = 30, bundles: int = 4, fx_ms: float = 50) -> dict:
+async def benchmark(samples: int = 30, bundles: int = 4, fx_ms: float = 50, *, krw_only: bool = False) -> dict:
     if samples < 1 or bundles < 1 or not math.isfinite(fx_ms) or fx_ms < 0:
         raise ValueError("samples and bundles must be positive, and FX delay finite and non-negative")
     month = datetime.now(market_calendar.KST).strftime("%Y-%m")
@@ -174,7 +174,7 @@ async def benchmark(samples: int = 30, bundles: int = 4, fx_ms: float = 50) -> d
         caches = (market_calendar._closed, market_calendar._kr_data)
         password = secrets.token_urlsafe(24)
         async with app.router.lifespan_context(app):
-            rates = _seed_rows(settings.database_url, password)
+            rates = _seed_rows(settings.database_url, password, krw_only=krw_only)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://bench.test",
                                          trust_env=False) as client:
                 await _configure(client, password)
@@ -201,9 +201,10 @@ async def benchmark(samples: int = 30, bundles: int = 4, fx_ms: float = 50) -> d
                                 await asyncio.sleep(0.01)
                         delta = calls - before
                         expected = 1 if state == "cold" else 0
-                        wanted = {"paper_computes": 1 if state != "warm" else 0, "fx_reads": expected}
-                        if state == "fx_due":
-                            wanted["fx_reads"] = 1
+                        wanted = {"paper_computes": int(state != "warm")}
+                        # The KRW-only profile compares origin counts across versions.
+                        if not krw_only:
+                            wanted["fx_reads"] = int(state != "warm")
                         if any(delta[key] != value for key, value in wanted.items()):
                             raise RuntimeError(f"wrong paper cache state in {state} window: {dict(delta)}")
                         calendar_misses = sum(cache.cache_info().misses for cache in caches) - misses
@@ -221,11 +222,12 @@ async def benchmark(samples: int = 30, bundles: int = 4, fx_ms: float = 50) -> d
     return {
         "timing": "in-process ASGI elapsed from concurrent dispatch, login excluded",
         "cold": "calendar local caches and paper result/FX invalidated; SQLite pages retained",
-        "fx_due": "paper result invalidated and its held FX rates due (the six-hourly refetch, #859)",
+        "fx_due": "paper result invalidated; FX refresh due if needed",
         "warm": "same requests immediately after the cold window",
         "line_watch": "same uncached database reads in both windows",
         "samples_per_state": samples, "bundles_per_window": bundles, "health_probes_per_window": 1,
-        "paper_runs": ROWS, "line_signals": SIGNALS, "synthetic_fx_delay_ms": fx_ms, "month": month,
+        "paper_runs": ROWS, "paper_krw_only": krw_only, "line_signals": SIGNALS,
+        "synthetic_fx_delay_ms": fx_ms, "month": month,
         "initial_window_max_ms": {route: round(max(values), 3) for route, values in initial.items()},
         "states": states,
         "pass": all(metric["pass"] for state in states.values() for metric in state["routes"].values()),
@@ -237,9 +239,10 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=30, help="independent cold/warm window pairs")
     parser.add_argument("--bundles", type=int, default=4, help="concurrent requests per domain route in each window")
     parser.add_argument("--fx-ms", type=float, default=50, help="synthetic blocking FX delay per cold window")
+    parser.add_argument("--krw-only", action="store_true", help="seed only KRW trades in the paper book")
     args = parser.parse_args()
     try:
-        result = asyncio.run(benchmark(args.samples, args.bundles, args.fx_ms))
+        result = asyncio.run(benchmark(args.samples, args.bundles, args.fx_ms, krw_only=args.krw_only))
     except ValueError as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2))

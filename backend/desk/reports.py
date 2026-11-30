@@ -44,7 +44,7 @@ MAX_SIMILAR = 3
 RETRY_SEC = 30 * 60          # no free ChatGPT slot (a run is going): try again later
 MANUAL_GAP_SEC = 10 * 60     # a manual report at most this often (each one costs a model call and a push)
 REPORT_TIMEOUT_SEC = 300     # #681 a high-reasoning model takes its time over the one call
-RECENT_REPORTS = 40          # the last reports read for the written slots and the rotation
+RECENT_REPORTS = 40          # per lookup: scheduled reports for slots, all reports for rotation
 MIN_SECTIONS = 3
 INDEXES = tuple((sym, name) for sym, _market, name in primary_trend.MARKETS)
 
@@ -532,25 +532,23 @@ class Reports:
             at = at.replace(tzinfo=UTC)
         return at
 
-    def _recent(self) -> list:
-        with self.engine.connect() as conn:
-            rows = conn.execute(select(reports_t.c.created_at, reports_t.c.symbol,
-                                       reports_t.c.body["slot"].as_string().label("slot"),
-                                       reports_t.c.body["kind"].as_string().label("kind"))
-                                .order_by(reports_t.c.created_at.desc()).limit(RECENT_REPORTS)).all()
-        return [(r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=UTC), r.symbol,
-                 {"slot": r.slot, "kind": r.kind} if r.kind else ({"slot": r.slot} if r.slot else {})) for r in rows]
-
     def done_slots(self) -> set[str]:
-        """The schedule slots already written (a manual report fills none)."""
-        return {b["slot"] for _, _, b in self._recent() if b.get("slot")}
+        """Read scheduled reports before limiting the history, so manual reports cannot hide a written slot."""
+        slot = reports_t.c.body["slot"].as_string()
+        with self.engine.connect() as conn:
+            return set(conn.scalars(select(slot).where(slot != "")
+                                    .order_by(reports_t.c.created_at.desc()).limit(RECENT_REPORTS)))
 
     def recent_subjects(self) -> dict[str, datetime]:
         """When each subject last had a day's report (the reports before #681 count too)."""
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(reports_t.c.created_at, reports_t.c.symbol,
+                                       reports_t.c.body["kind"].as_string().label("kind"))
+                                .order_by(reports_t.c.created_at.desc()).limit(RECENT_REPORTS)).all()
         out: dict[str, datetime] = {}
-        for at, symbol, body in self._recent():
-            if body.get("kind", "daily") == "daily" and symbol not in out:
-                out[symbol] = at
+        for at, symbol, kind in rows:
+            if (kind or "daily") == "daily" and symbol not in out:
+                out[symbol] = at if at.tzinfo else at.replace(tzinfo=UTC)
         return out
 
     def due(self, now: datetime | None = None) -> tuple[report_plan.Slot | None, datetime | None]:

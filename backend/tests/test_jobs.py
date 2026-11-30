@@ -24,6 +24,7 @@ async def _until(cond, limit=2.0):
 
 
 def test_a_failing_pass_is_logged_and_the_next_one_runs(caplog):
+    at = datetime(2026, 11, 18, tzinfo=UTC)
     calls = []
 
     async def step() -> float:
@@ -33,7 +34,7 @@ def test_a_failing_pass_is_logged_and_the_next_one_runs(caplog):
         return 0.0
 
     async def main():
-        jobs = Jobs()
+        jobs = Jobs(clock=lambda: at)
         jobs.add("demo", "데모", "test")
         task = jobs.spawn("demo", jobs.run_forever("demo", step, retry=0.0, failed="demo failed"))
         await _until(lambda: len(calls) >= 3)
@@ -45,12 +46,36 @@ def test_a_failing_pass_is_logged_and_the_next_one_runs(caplog):
     with caplog.at_level(logging.ERROR):
         jobs = asyncio.run(main())
     j = jobs.get("demo")
-    assert j.runs >= 3 and j.errors == 1 and j.last_ok is not None
+    assert j.runs >= 3 and j.errors == 1 and j.last_ok == j.last_error_at == at
     # the status keeps the type name only, never the message (it could hold a URL or a key)
     assert j.last_error == "RuntimeError" and "example.invalid" not in str(jobs.status())
     assert jobs.status()[0]["state"] == "fresh"           # the last pass succeeded
     assert "demo failed" in caplog.text
     assert j.ended == "cancelled"                         # cancellation is not "stopped"
+
+
+@pytest.mark.parametrize(("outcomes", "states"), [
+    (("failure", "success"), ("error", "fresh")),
+    (("success", "failure"), ("fresh", "error")),
+])
+def test_part_state_follows_outcome_order_at_the_same_time(outcomes, states):
+    at = datetime(2026, 11, 18, tzinfo=UTC)
+    jobs = Jobs(clock=lambda: at)
+    jobs.add("part", "Part", "test", parent="demo")
+    previous_state = "starting"
+
+    for outcome, state in zip(outcomes, states, strict=True):
+        with jobs.part("part", "part failed"):
+            # Starting another pass does not erase the previous result.
+            assert jobs.status()[0]["state"] == previous_state
+            if outcome == "failure":
+                jobs.mark_error("part", TimeoutError("internal details"))
+        assert jobs.status()[0]["state"] == state
+        previous_state = state
+
+    row = jobs.status()[0]
+    assert row["last_ok"] == row["last_error_at"] == at.isoformat()
+    assert (row["runs"], row["errors"], row["last_error"]) == (2, 1, "TimeoutError")
 
 
 def test_one_failing_source_marks_only_its_line():

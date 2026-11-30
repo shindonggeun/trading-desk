@@ -108,6 +108,26 @@ class Estimator:
         return self.est
 
 
+@pytest.mark.parametrize(("series", "friday", "monday"), [
+    ("yahoo", "2026-10-30T04:00:00+00:00", "2026-11-02T05:00:00+00:00"),
+    ("toss", "2026-10-30T00:00:00+00:00", "2026-11-02T00:00:00+00:00"),
+])
+@pytest.mark.parametrize("local", ["2026-11-01T20:05:00", "2026-11-02T00:05:00"])
+def test_overnight_trade_opens_the_same_daily_bucket_across_midnight_and_dst(series, friday, monday, local):
+    at = _et(local)
+    prices = Prices(bars=[_bar(friday)], series=series)
+
+    async def session(ticker):
+        return "overnight"
+
+    async def trade(ticker, session, last_close):
+        return {"price": 102.5, "source": "kis", "at": _iso(at), "traded_at": _iso(at)}
+
+    chart = lb.LiveBars(prices, None, session, off_hours=trade, now=lambda: at)
+    result = asyncio.run(chart.get("SOXL", "1d"))
+    assert (result["state"], result["bar"]["at"], result["bar"]["close"]) == ("appended", monday, 102.5)
+
+
 class FuturesPrices(Prices):
     def __init__(self, **bars):
         super().__init__(source="yahoo", series="yahoo")

@@ -25,7 +25,8 @@ later bucket - a new bar opens at it. Intraday buckets carry on the last bar's g
 within a day; on a new day they start from the market's open (KRX 09:00, the US 09:30 - a weekend or a
 daylight-saving switch would shift a 120m / 240m grid). Days, weeks, months and years go by the bar's own
 date (desk.market_calendar.bar_day: a Toss US daily bar is stamped at UTC midnight, Yahoo's at New York
-midnight) and a new one keeps the last bar's stamp form. An estimate never rewrites a real bar: in the same
+midnight). New US overnight bars use the session's trading date and keep the provider's stamp form.
+An estimate never rewrites a real bar: in the same
 bucket it is the price only (``price_only``).
 
 Channels, trendlines, gaps and the trade map keep reading finished bars (#611); the live bar is for the eye.
@@ -115,7 +116,7 @@ def _period_start(d: date, interval: str) -> date:
     return d
 
 
-def place(last_iso: str, now: datetime, interval: str, ticker: str) -> datetime | None:
+def place(last_iso: str, now: datetime, interval: str, ticker: str, *, session: str = "regular") -> datetime | None:
     """Where ``now`` falls against the last bar (stamped ``last_iso``): None in the same bucket, else the
     start of its bucket. Raises ValueError when ``now`` is before the last bar (a clock that disagrees)."""
     last_at = _at(last_iso)
@@ -132,17 +133,21 @@ def place(last_iso: str, now: datetime, interval: str, ticker: str) -> datetime 
         start = anchor + timedelta(seconds=k * step)
         return None if start == last_at else start
     last_day = bar_day(last_iso, kind == "krx")
-    today = now.astimezone(tz).date()
+    today = sessions.us_trading_day(session, now) if kind == "us" else now.astimezone(tz).date()
     if today < last_day:
         raise ValueError("the price is older than the last bar")
     if _period(last_day, interval) == _period(today, interval):
         return None
-    # the new bar keeps the last one's stamp form (Toss: UTC midnight, Yahoo: local midnight)
-    return last_at + timedelta(days=(_period_start(today, interval) - last_day).days)
+    start_day = _period_start(today, interval)
+    # For an exchange-midnight stamp, use the offset on the new date. A Toss UTC date keeps its form.
+    local_stamp = last_at.astimezone(tz)
+    if local_stamp.date() == last_day and local_stamp.time() == time.min:
+        return datetime.combine(start_day, time.min, tz).astimezone(last_at.tzinfo)
+    return last_at + timedelta(days=(start_day - last_day).days)
 
 
 def merge(bars: list[dict], price: float, now: datetime, interval: str, ticker: str,
-          estimated: bool = False, live: bool = True) -> tuple[dict | None, str]:
+          estimated: bool = False, live: bool = True, *, session: str = "regular") -> tuple[dict | None, str]:
     """The live last bar and what happened: ``updated`` (the last bar carried on), ``appended`` (a new bar
     opened), ``price_only`` (no trade or estimate behind the price, an estimate in a real bar's bucket, or a
     price older than the last bar)."""
@@ -152,7 +157,7 @@ def merge(bars: list[dict], price: float, now: datetime, interval: str, ticker: 
     if not live and not estimated:
         return dict(last), "price_only"
     try:
-        start = place(last["at"], now, interval, ticker)
+        start = place(last["at"], now, interval, ticker, session=session)
     except ValueError:
         return dict(last), "price_only"
     if start is None:
@@ -326,7 +331,8 @@ class LiveBars:
             if bars and can_move and not live["estimated"] and interval in STEP_SEC and _kind(ticker) in OPEN:
                 now = self._now()
                 can_move = await _trade_can_move_bar(ticker, interval, bars[-1]["at"], live, now)
-            bar, state = merge(bars, live["price"], now, interval, ticker, live["estimated"], can_move)
+            bar, state = merge(bars, live["price"], now, interval, ticker, live["estimated"], can_move,
+                               session=live["session"])
         try:
             age = max(0, round((now - _at(live["at"])).total_seconds()))
         except (TypeError, ValueError):

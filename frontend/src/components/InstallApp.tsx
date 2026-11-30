@@ -12,12 +12,7 @@ export default function InstallApp() {
 
   const install = async () => {
     setNotice(null);
-    try {
-      const accepted = await promptInstall();
-      setNotice(accepted ? "설치를 요청했습니다. 완료되면 홈 화면 · 앱 목록에서 데스크를 여세요." : "설치를 취소했습니다.");
-    } catch {
-      setNotice("설치 창을 띄우지 못했습니다. 브라우저 메뉴의 '앱 설치'를 써 보세요.");
-    }
+    setNotice(await promptInstall());
   };
 
   return (

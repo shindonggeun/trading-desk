@@ -1,0 +1,53 @@
+{
+  "kind": "synthetic",
+  "daily_last_session": "2026-11-24",
+  "daily": [
+    {
+      "id": "soxx-resistance",
+      "ticker": "SOXX",
+      "extra_closes": [100, 100.5, 101.5, 103.5, 101.5, 104],
+      "shapes": {"3": [100.5, 102.4, 100.3, 101.5]},
+      "checks": [
+        {"id": "approach", "through": 2, "as_of": "2026-11-18T23:00:00Z", "state": "none", "signal": null, "break": 102.5},
+        {"id": "wick", "through": 3, "as_of": "2026-11-19T23:00:00Z", "state": "awaiting_confirmation", "signal": "wick_touch", "break": 102.5, "conditions": {"close_above_resistance": false}},
+        {"id": "open-bar", "through": 4, "as_of": "2026-11-20T15:00:00Z", "status": "in_progress", "state": "awaiting_confirmation", "signal": "wick_touch", "break": 102.5},
+        {"id": "close-break", "through": 4, "as_of": "2026-11-20T23:00:00Z", "state": "breakout_confirmed", "signal": "close_above", "hold": 102.5, "conditions": {"hold_after_break": null}},
+        {"id": "fail", "through": 5, "as_of": "2026-11-23T23:00:00Z", "state": "failed_breakout", "signal": "close_back_below", "break": 102.5, "conditions": {"close_back_below": true}},
+        {"id": "new-break", "through": 6, "as_of": "2026-11-24T23:00:00Z", "state": "breakout_confirmed", "signal": "close_above", "hold": 102.5}
+      ],
+      "replay": {"break_day": "2026-11-20", "failed_on": "2026-11-23"}
+    },
+    {
+      "id": "kospi-support-reclaim",
+      "ticker": "^KS11",
+      "market": "kr",
+      "extra_closes": [99, 96.5, 98.6],
+      "peers": {"000660.KS": [100, 103.5, 104, 104.5, 105]},
+      "checks": [
+        {"id": "reclaim-and-lead", "through": 3, "as_of": "2026-11-24T07:00:00Z", "state": "first_rebound", "signal": "support_reclaim", "hold": 97.5, "break": 102.5, "conditions": {"close_below_hold": false, "close_above_resistance": false}, "lead": {"000660.KS": "led", "005930.KS": "not_comparable"}}
+      ]
+    },
+    {
+      "id": "nq-stochastic",
+      "ticker": "NQ=F",
+      "extra_closes": [100, 97, 97, 99, 102],
+      "checks": [
+        {"id": "pending", "through": 5, "as_of": "2026-11-24T17:00:00Z", "status": "in_progress", "state": "none", "signal": null, "conditions": {"stochastic_80": false}, "stochastic": "pending"},
+        {"id": "confirmed", "through": 5, "as_of": "2026-11-24T22:30:00Z", "state": "breakout_confirmed", "signal": "close_above", "conditions": {"stochastic_80": true}, "stochastic": "confirmed", "fib": [101.74, 102.35, 105.35]}
+      ]
+    }
+  ],
+  "hourly": {
+    "series": {"symbol": "SOXLUSDT.P", "product": "binance_perpetual_usdt", "timeframe": "60m"},
+    "first_bar": "2026-11-24T08:00:00Z",
+    "bars_ohlc": [[49, 51.5, 48, 50], [50, 52.5, 49, 52], [52, 53, 47, 48]],
+    "rule": "touch_resistance",
+    "levels": {"target": 47, "invalidation": 52},
+    "observed_at": "2026-11-24T09:00:00Z",
+    "checks": [
+      {"id": "unfinished-next-hour", "as_of": "2026-11-24T09:59:00Z", "outcome": "incomplete", "bars": 0},
+      {"id": "resistance-fails", "as_of": "2026-11-24T10:00:00Z", "outcome": "invalidation_first", "bars": 1},
+      {"id": "later-reentry-does-not-erase-failure", "as_of": "2026-11-24T11:00:00Z", "outcome": "invalidation_first", "bars": 1}
+    ]
+  }
+}

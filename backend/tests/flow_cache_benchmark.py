@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import fakeredis
 import httpx
 
 from desk import db, futures_flow, shared_cache
@@ -43,41 +44,25 @@ URLS = {
 }
 
 
-class _RedisRead:
-    """The GET/PTTL pipeline used by the production async cache adapter."""
-
-    def __init__(self, redis):
-        self.redis = redis
-        self.key = None
-
-    def get(self, key):
-        self.key = key
-
-    def pttl(self, key):
-        assert key == self.key
-
-    async def execute(self):
-        await asyncio.sleep(self.redis.delay)
-        row = self.redis.entries.get(self.key)
-        if row is None:
-            return None, -2
-        value, expires = row
-        left = math.ceil((expires - time.monotonic()) * 1000)
-        return (value, left) if left > 0 else (None, -2)
-
-
-class _MemoryRedis:
+class _MemoryRedis(fakeredis.FakeAsyncRedis):
     def __init__(self, delay_ms: float):
+        super().__init__(decode_responses=True)
         self.delay = delay_ms / 1000
-        self.entries = {}
 
-    def pipeline(self, *, transaction):
-        assert not transaction
-        return _RedisRead(self)
+    def pipeline(self, *args, **kwargs):
+        pipe = super().pipeline(*args, **kwargs)
+        execute = pipe.execute
 
-    async def set(self, key, value, *, px):
+        async def delayed_execute(*args, **kwargs):
+            await asyncio.sleep(self.delay)
+            return await execute(*args, **kwargs)
+
+        pipe.execute = delayed_execute
+        return pipe
+
+    async def set(self, *args, **kwargs):
         await asyncio.sleep(self.delay)
-        self.entries[key] = (value, time.monotonic() + px / 1000)
+        return await super().set(*args, **kwargs)
 
 
 class _Spot(MockBroker):
@@ -165,7 +150,7 @@ async def _case(client, api_sources, collector, endpoint, enabled, state, sample
         if state != "api_warm":
             api_sources.clear_l1()
         if state == "cold" and redis is not None:
-            redis.entries.clear()
+            await redis.flushdb()
         latencies.append(await _request(client, endpoint))
     counted = api_sources.counts - before
     return {

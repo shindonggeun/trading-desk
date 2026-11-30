@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "records": [
+    {"symbol": "SOXL", "date": null},
+    {"symbol": null, "date": null},
+    {"symbol": "KORU", "date": "2013-04-09", "note": "before_listing"},
+    {"symbol": "SOXL", "date": "2024-11-05", "note": "holding_period_not_elapsed"}
+  ]
+}

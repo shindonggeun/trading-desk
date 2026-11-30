@@ -3,7 +3,7 @@
 미국 정규장이 끝난 뒤 같은 미국 거래일의 ETF Wilder RSI(14) ≤30, CNN 주식 Fear & Greed ≤10,
 Cboe VIX 종가 ≥30이 모두 확정됐는지 평가한다. 캡처 속 RSI의 종목·봉 주기·진입 시점은 확인되지 않아
 ETF별 미국 일봉을 기본 가설로 고정했다. KORU에는 SOXL의 RSI를 공통 적용하는 가설도 별도로 집계한다.
-임계값은 모든 기간에서 동일하다. 이슈에는 캡처의 신호일과 원본 값이 기록돼 있지 않아 일치 여부는 미검증이다.
+임계값은 모든 기간에서 동일하다. 캡처의 표시 신호일을 아래에 정리했으며 점시점 자료와의 일치 여부는 미검증이다.
 RSI 경계에는 공용 Wilder RSI가 반환하는 소수 둘째 자리 값을 사용한다.
 
 ## 원천과 공표 시각
@@ -64,10 +64,10 @@ VIX 30 이상 열에는 나머지 두 지표와 공표 시각을 대조할 수 �
   [SOXL 분할 공지](https://www.direxion.com/uploads/Direxion-Announces-Forward-and-Reverse-Splits-of-Five-ETFs.pdf) ·
   [KORU 역분할 공지](https://www.direxion.com/press-release/direxion-announces-reverse-split-of-koru) ·
   [KORU 분할 공지](https://www.direxion.com/press-release/direxion-to-split-nine-etfs)
-- 캡처 제공일은 2026-11-24로 기록됐지만 개별 신호의 거래일·시각·RSI 대상과 봉 주기는 확인할 수 없다.
-  직전 완료 미국 거래일인 11-23으로 해석하면 공개 VIX 종가 26.62는 기준 30을 충족하지 않는다.
-  11-20 종가는 35.89로 VIX 기준을 충족하지만 그날의 확정 CNN 값 및 RSI와 캡처 시점을 대조할 수 없었다.
-  11-24 미국 세션 종가는 조회 시점의 공개 파일에 없었다.
+- #958 당시에는 캡처 제공일(2026-11-24)만 확인돼 인접일을 참고했다. 11-23 공개 VIX 종가는
+  26.62, 11-20 종가는 35.89였다. 11-24 미국 세션 종가는 조회 당시 파일에 없었다.
+  후속 원본 확인에서는 두 ETF 모두 최신 신호일을 11-20으로 표기했다. 공개 VIX 종가만으로는
+  그날의 최초 가용 시각, 확정 CNN 값과 RSI를 대조할 수 없다.
   [Cboe 공개 VIX CSV](https://cdn-api.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv)
 
 따라서 이번에 세 자료를 모두 승인된 시간순 입력으로 확인한 구간은 SOXL·KORU 모두 없다.
@@ -134,6 +134,56 @@ python -m desk.extreme_fear_reports research-input.json extreme_fear_koru.json -
 리포트는 입력 SHA-256, 규칙 SHA-256, 산출 기준 시각과 원천 버전을 포함한다. 같은 입력과 코드 버전으로
 다시 생성하면 같은 결과가 나온다. 공개 가능한 승인 리포트만 기존 `desk/data/backtest/` 위치에 넣는다.
 합성 산출물은 테스트에 사용하며 API는 무시한다.
+
+### 캡처 신호일 대조
+
+사용자가 2026-11-24 제공한 Threads 캡처 3장에는 SOXL 표와 두 번 보이는 동일한 KORU 표가 있다.
+두 표가 표시한 신호일은 아래 12개 날짜로 같았다. 이는 왼쪽 날짜 열과 관측 상태의 요약이다.
+
+| 캡처에 표시된 신호일 | SOXL 관측 상태 | KORU 관측 상태 |
+| --- | --- | --- |
+| 2011-08-08 | 1년 관측 완료 | 상장 전 |
+| 2015-08-24, 2015-08-25, 2018-12-24, 2020-02-28, 2020-03-12 | 1년 관측 완료 | 1년 관측 완료 |
+| 2025-04-04, 2025-04-07, 2025-04-08 | 1년 관측 완료 | 1년 관측 완료 |
+| 2026-03-27, 2026-03-30 | 1년 미경과 | 1년 미경과 |
+| 2026-11-20 | 미진입 | 미진입 |
+
+두 연속 거래일(2015-08-24·25), 세 연속 거래일(2025-04-04·07·08), 두 연속 거래일(2026-03-27·30)은
+묶음 대조가 필요한 후보들이다. 표에 같은 날짜가 적혔다는 사실만으로 두 ETF의 RSI 기준이나 사건 묶음을
+확정할 수 없다. 캡처에는 신호의 최초 공표 시각, 지표 시계열, 당시의 기업행동 조정 이력이 없었다.
+승인 자료 없이 위 날짜와 종목만 조회하면 KORU의 2011-08-08은 상장 전 사유로, 나머지 23행은
+점시점 자료 부족으로 미확인이다. 캡처에 나온 최고치와 성과 수치는 이 대조에 사용하지 않는다.
+
+캡처를 대조할 때에는 성과 리포트의 `signal_history` 목록만 사용하면 같은 사건의 후속일과
+자료가 빠진 날을 구별할 수 없다. 아래 명령은 종목·미국 거래일을 정확히 맞추고 지표별 상태와
+묶음의 첫 신호일을 출력한다.
+
+```bash
+python -m desk.extreme_fear_capture tests/fixtures/extreme_fear_capture_cases.json
+python -m desk.extreme_fear_capture capture-dates.json --dataset research-input.json
+python -m pytest -q tests/test_extreme_fear_capture.py tests/test_extreme_fear.py tests/test_extreme_fear_reports.py tests/test_fear.py
+```
+
+첫 명령은 실제 자료 없이 로컬 고정 예시를 검증한다. 실제 작업에는 저장소 밖에 만든 날짜 목록과
+위 오프라인 재실행에서 사용하는 승인된 점시점 입력을 지정한다. `--dataset`은 연구 입력을
+그대로 읽고, 보고서에는 자료 종류·해시·원천 버전과 규칙 해시를 남긴다. 합성 데이터셋을 사용한
+검증은 `dataset.kind: synthetic`으로 표시된다.
+
+- 날짜 목록은 UTF-8 JSON `{"schema_version":1,"records":[{"symbol":"SOXL","date":"YYYY-MM-DD"}]}` 형식이다.
+  미국 거래일이나 종목을 확인할 수 없으면 해당 필드를 `null`로 둔다. 제공일을 신호일로 바꾸거나
+  가까운 거래일로 연결하지 않는다. `note`는 캡처의 관측 표기인 `before_listing`, `observation_complete`,
+  `holding_period_not_elapsed`, `not_entered`에 사용한다. 결과의 `capture_note`는 별도로 확인한 손익이나
+  보유기간이 아닌 원자료의 표기다. 원본 이미지와 성과 문구는 입력에 포함하지 않는다.
+- `matched`는 그 종목·거래일의 세 조건이 모두 검증됐고 임계값을 충족한 경우다.
+  `not_matched`는 세 조건을 검증했으며 하나 이상이 기준을 충족하지 않은 경우다. 필요한 조건이 하나라도
+  확인되지 않으면 `unverified`로 남기고 세부 사유를 반환한다. 상장 전, 자료의 거래일 범위 밖,
+  기준 시점에 미완료, 승인된 점시점 자료 누락도 별도 사유다.
+- 일치일에는 기존 세 조건 백테스트가 선택한 첫날(`episode.status: first`)과 같은 묶음의 후속일
+  (`grouped`)을 표시한다. 기존 규칙이 확인한 조건 불충족이 묶음을 끝낸다. 근거가 빠진 날이
+  사이에 있다는 사실만으로 새 묶음으로 세지 않는다. 목록 밖의 날짜도 데이터셋 안에서는 묶음 판단에 쓰인다.
+- 공개 VIX 일자, CNN 조회 그래프, 기업행동 공지로 실제 최초 공표 시각과 그때 알 수 있었던 조정 OHLC를
+  대신할 수 없다. 승인 자료가 없으면 이 근거와 이용 조건이 미확인이라는 #958의 결론을 유지한다.
+  이 명령의 결과에는 거래·수익률·승률을 넣지 않는다.
 
 세션 인증 `GET /api/research/extreme-fear?symbol=SOXL`에서 `SOXL` 또는 `KORU`를 지정한다.
 `current`에는 최근 완료 거래일·충족 수·조건별 시각과 사유, `signal_history`에는 제한된 신호,

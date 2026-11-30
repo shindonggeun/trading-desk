@@ -10,7 +10,7 @@ from tests.test_api import OWNER, PASSWORD, _client
 FRIDAY = date(2026, 11, 27)
 THURSDAY = FRIDAY - timedelta(days=1)
 MONDAY = FRIDAY - timedelta(days=4)
-HOLIDAY = MONDAY + timedelta(days=2)
+WEDNESDAY = MONDAY + timedelta(days=2)
 AFTER_RELEASE = datetime(2026, 11, 26, 23, 30, tzinfo=UTC)
 ROUTE = "/api/market/diagnosis"
 
@@ -22,8 +22,8 @@ def _export(sessions, rows, *, as_of=THURSDAY, breadth=None, pbr=None, baseline_
     return [json.dumps(row, default=str) for row in (header, *rows)]
 
 
-def test_breadth_uses_point_in_time_members_and_day_weighting_with_a_holiday_and_gaps():
-    sessions = [d for d in krx.open_days(date(2025, 9, 1), FRIDAY) if d != HOLIDAY]
+def test_breadth_uses_point_in_time_members_and_day_weighting_with_missing_observations():
+    sessions = krx.open_days(date(2025, 9, 1), FRIDAY)
     flat = {ticker: (10, 5) for ticker in ("A", "B", "OUT", "IN")}
     rows = [{"date": day, "bars": flat} for day in sessions if day < MONDAY]
     members = ["A", "B", "IN", "NEW"]
@@ -32,14 +32,14 @@ def test_breadth_uses_point_in_time_members_and_day_weighting_with_a_holiday_and
          "bars": {"A": (11, 5), "B": (10, 4), "OUT": (50, 1), "IN": (12, 3), "NEW": (20, 2)}},
         {"date": MONDAY + timedelta(days=1), "members": members,
          "bars": {"A": (12, 5), "B": (10, 5), "IN": None, "NEW": (20, 2)}},
+        {"date": WEDNESDAY, "bars": {"A": (12, 5)}},
         {"date": THURSDAY, "members": members,
          "bars": {"A": (12, 5), "B": (10, 0), "IN": (30, 1), "NEW": (20, 2)}},
-        {"date": FRIDAY, "members": members, "bars": {"A": (100, 1)}},
     ])
     snapshot = market_diagnosis.build(_export(sessions, rows, breadth="Approved fixture"))
     week = snapshot.breadth[-1]
     assert (week.week, week.as_of, week.partial) == (MONDAY, THURSDAY, True)
-    assert week.coverage.model_dump() == {"observed_days": 3, "expected_days": 3}
+    assert week.coverage.model_dump() == {"observed_days": 3, "expected_days": 4}
     assert (week.sample_size, week.eligible_members) == (6, 12)
     assert week.high_pct == pytest.approx((2 / 3 * 100 + 50) / 3)
     assert week.low_pct == pytest.approx(2 / 3 * 100 / 3)
@@ -57,14 +57,12 @@ def test_a_record_requires_252_sessions_and_expires_when_the_previous_extreme_le
 
 
 def _pbr_export():
-    days = [
-        date(2024, 1, 2), date(2024, 1, 3),
-        date(2026, 11, 9), date(2026, 11, 10),
-        date(2026, 11, 16), date(2026, 11, 17),
-        MONDAY, MONDAY + timedelta(days=1), HOLIDAY, THURSDAY, FRIDAY,
-    ]
-    values = (1, 3, 100, None, 3, 5, 5, 6, 0, 7, 1000)
-    return _export(days, [{"date": d, "pbr": v} for d, v in zip(days, values, strict=True)],
+    sessions = krx.open_days(date(2024, 1, 1), FRIDAY)
+    pbrs = {day: 2 for day in sessions if day < date(2024, 1, 8)}
+    pbrs.update({day: 4 for day in sessions if date(2026, 11, 16) <= day < MONDAY})
+    pbrs.update({date(2026, 11, 9): 100, date(2026, 11, 16): 3, date(2026, 11, 17): 5,
+                 MONDAY: 5, MONDAY + timedelta(days=1): 6, WEDNESDAY: 0, THURSDAY: 7})
+    return _export(sessions, [{"date": day, "pbr": pbrs[day]} for day in sessions if day in pbrs],
                    pbr="Official index PBR fixture")
 
 
@@ -74,10 +72,11 @@ def test_pbr_baseline_ignores_future_partial_and_missing_weeks_and_is_range_inva
     market_diagnosis.publish(snapshot, path)
     reader = market_diagnosis.Diagnosis(path)
     views = [reader.read("kospi", span, AFTER_RELEASE) for span in ("1y", "3y", "max")]
-    assert [len(v["pbr"]["series"]) for v in views] == [3, 4, 4]
+    assert [sum(point.value is not None for point in v["pbr"]["series"]) for v in views] == [3, 4, 4]
+    assert views[0]["pbr"]["series"][0].week > views[1]["pbr"]["series"][0].week
     assert all(v["pbr"]["baseline"] == views[0]["pbr"]["baseline"] for v in views)
     baseline = views[0]["pbr"]["baseline"]
-    assert (baseline.start, baseline.end, baseline.count) == (date(2024, 1, 1), date(2026, 11, 17), 2)
+    assert (baseline.start, baseline.end, baseline.count) == (date(2024, 1, 1), date(2026, 11, 20), 2)
     assert (baseline.sd, baseline.mean, baseline.minus_1sd, baseline.plus_1sd) == (1, 3, 2, 4)
     assert (baseline.minus_2sd, baseline.plus_2sd) == (1, 5)
     pbr = views[0]["pbr"]
@@ -265,6 +264,34 @@ def test_cli_selects_the_input_index_file_and_reader_rejects_mixed_or_future_sna
     nasdaq.write_text(json.dumps(data), encoding="utf-8")
     reader.cache.clear()
     assert reader.read("nasdaq100", "max", after_close)["pbr"]["status"] == "unsupported"
+
+
+def test_kospi_builder_rejects_a_missing_open_session_and_an_added_holiday():
+    monday = date(2026, 10, 5)
+    holiday = date(2026, 10, 9)
+    sessions = krx.open_days(monday, holiday)
+    for invalid in (sessions[:-1], [*sessions, holiday]):
+        with pytest.raises(ValueError, match="KR calendar"):
+            market_diagnosis.build(_export(invalid, [], as_of=holiday))
+
+
+def test_pbr_baseline_omits_the_first_week_if_calendar_starts_midweek():
+    first = date(2026, 11, 25)
+    last = date(2026, 12, 4)
+    sessions = krx.open_days(first, last)
+    rows = [{"date": day, "pbr": 9 if day <= FRIDAY else 2} for day in sessions]
+    snapshot = market_diagnosis.build(_export(sessions, rows, as_of=last, pbr="PBR fixture"))
+    first_week = snapshot.pbr[0]
+    assert first_week.coverage.model_dump() == {"observed_days": 3, "expected_days": 5}
+    assert market_diagnosis._baseline(snapshot).count == 1
+
+
+def test_builder_rejects_a_row_after_the_export_cutoff_even_in_historical_replay():
+    sessions = _us_sessions(MONDAY, FRIDAY)
+    rows = [{"date": MONDAY, "pbr": 3}, {"date": MONDAY + timedelta(days=1), "pbr": 4}, {"date": FRIDAY, "pbr": 99}]
+    with pytest.raises(ValueError, match="after export as-of"):
+        market_diagnosis.build(_export(sessions, rows, index="sp500", as_of=FRIDAY - timedelta(days=2),
+                                       pbr="SPX fixture"), as_of=MONDAY)
 
 
 def test_us_breadth_uses_252_open_sessions_across_a_holiday(tmp_path):

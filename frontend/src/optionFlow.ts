@@ -31,12 +31,15 @@ export function optionDeltaAmount(mn: number | null | undefined): string {
 }
 
 /** 옵션 표본 시각을 기준으로 표시한다. 선물 수급의 추정 지연은 옵션에 적용하지 않는다. */
-export function optionsAsOf(d: Pick<FuturesFlow, "fetched_at" | "options" | "options_error" | "market_open" | "freshness">): string | null {
+export function optionsAsOf(
+  d: Pick<FuturesFlow, "fetched_at" | "options" | "options_error" | "market_open" | "freshness">,
+  refreshFailed = false,
+): string | null {
   const o = d.options;
   if (!o) return null;
   const stamp = optionSampleStamp(o.as_of);
   const live = d.freshness?.live ?? d.market_open;
-  if (d.options_error) return `${stamp} 마지막 정상값`;
+  if (refreshFailed || d.options_error) return `${stamp} 마지막 정상값`;
   if (!live) return `${stamp} 마지막 값 · 장외`;
   return Date.parse(o.as_of) < Date.parse(d.fetched_at)
     ? `${stamp} 마지막 정상값 · 새 표본 대기`

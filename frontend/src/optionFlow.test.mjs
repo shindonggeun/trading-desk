@@ -38,6 +38,7 @@ test("옵션 시각은 한국시간으로 표시하고 장외·장중 표본 대
   assert.equal(optionsAsOf({ ...previous, market_open: false }), "2026-11-27 15:45 마지막 값 · 장외");
   assert.equal(optionsAsOf({ ...response, freshness: { live: false } }), "2026-11-30 10:30 마지막 값 · 장외");
   assert.equal(optionsAsOf({ ...response, options_error: "원천 오류" }), "2026-11-30 10:30 마지막 정상값");
+  assert.equal(optionsAsOf(response, true), "2026-11-30 10:30 마지막 정상값");
   assert.equal(optionsAsOf({ ...response, options: null }), null);
   assert.equal(optionSampleStamp("2026-11-29T23:46:00Z"), "2026-11-30 08:46");
 });

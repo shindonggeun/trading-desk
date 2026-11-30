@@ -89,13 +89,13 @@ function OptionComparison({ comparison }: { comparison: NonNullable<FuturesOptio
 }
 
 /** #1008 콜 · 풋 순매수와 풋 − 콜 요약 및 비교. */
-function OptionFlow({ data }: { data: FuturesFlow }) {
+function OptionFlow({ data, refreshFailed }: { data: FuturesFlow; refreshFailed: boolean }) {
   const o = data.options;
   if (!o) return data.options_error ? <p className="muted small">옵션: {data.options_error}</p> : null;
   const line = putCallLine(o.foreign_put_minus_call_mn);
   const inst = putCallLine(o.institution_put_minus_call_mn);
   const foreignIntraday = o.comparison?.intraday?.foreign_delta_mn;
-  const asOf = optionsAsOf(data);
+  const asOf = optionsAsOf(data, refreshFailed);
   const tone = (v: number | null | undefined) => (v == null || v === 0 ? "" : v > 0 ? "up" : "down");
   const cell = (side: FuturesInvestor | undefined) => (
     <td>
@@ -234,7 +234,7 @@ export default function FuturesFlowView() {
           ) : (
             <p className="muted small">{data.investors_error ?? "투자자별 동향이 없습니다."}</p>
           )}
-          <OptionFlow data={data} />
+          <OptionFlow data={data} refreshFailed={failed != null} />
           {inv && <p className="muted small flow-note">
             장중 누적 순매수(계약, 금액은 {data.investors_unit.value}). 선물은 현물보다 먼저 방향을 거는 곳이라
             외국인 선물 순매수 · 미결제약정 증감을 함께 봅니다. 출처 한국투자증권 · {data.fetched_at.slice(11, 16)} 확인

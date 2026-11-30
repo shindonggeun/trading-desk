@@ -106,7 +106,10 @@ def parse_kis_trades(body: dict) -> list[TradeRow]:
             continue
         short, total = _kis_int(row.get("ssts_tr_pbmn")), _kis_int(row.get("acml_tr_pbmn"))
         quoted = _kis_float(row.get("ssts_tr_pbmn_rlim"))
-        if short and total:
+        if short == 0 and total and quoted != 0:
+            # A zero amount needs an explicit zero share from KIS.
+            short = None
+        elif short and total:
             # Without KIS' own share to agree with, a positive share is unverified (fails closed)
             ours = short / total * 100
             if quoted is None or (quoted <= 0 and ours >= 0.005) or (
@@ -291,7 +294,8 @@ class KrxShortSales:
             row.as_of: row for row in result.balances if row.as_of in days
         }
         latest_trade = trades.get(session)
-        retry = trade_error or balance_error or latest_trade is None or not latest_trade.published
+        latest_status = _trade_point(latest_trade)["status"] if latest_trade is not None else "no_data"
+        retry = trade_error or balance_error or latest_status not in {"available", "zero_denominator"}
         ttl = _RETRY_TTL if retry else _SUCCESS_TTL
         return _Cached(session, self._clock() + ttl, trades, balances, trade_error, balance_error)
 

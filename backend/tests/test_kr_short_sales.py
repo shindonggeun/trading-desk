@@ -398,8 +398,9 @@ def test_kis_service_pending_outage_zero_denominator_and_no_balance_source():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("pending_ratio", [None, "", "2.00"], ids=["no-row", "blank-ratio", "positive-ratio"])
 @pytest.mark.parametrize(("short_value", "ratio"), [(3_000, 3.0), (0, 0.0)], ids=["positive", "zero"])
-def test_domestic_positioning_api_follows_kis_publication_and_cache(db_url, monkeypatch, short_value, ratio):
+def test_domestic_positioning_api_follows_kis_publication_and_cache(db_url, monkeypatch, short_value, ratio, pending_ratio):
     from tests.test_favorites import _app, _login
 
     previous, today = date(2026, 11, 27), date(2026, 11, 30)
@@ -408,7 +409,11 @@ def test_domestic_positioning_api_follows_kis_publication_and_cache(db_url, monk
     previous_row = kis_row(previous, 2_000, 100_000)
     waiting = {"output2": [previous_row]}
     published = {"output2": [kis_row(today, short_value, 100_000), previous_row]}
-    kis = FakeKis(waiting, waiting, waiting, published)
+    pending = waiting
+    if pending_ratio is not None:
+        unverified_zero = {**kis_row(today, 0, 100_000), "ssts_tr_pbmn_rlim": pending_ratio}
+        pending = {"output2": [unverified_zero, previous_row]}
+    kis = FakeKis(waiting, waiting, pending, published)
     service = KrxShortSales(kis_source(kis), balances=False, name="kis",
                             clock=lambda: (now - morning).total_seconds())
     get = service.get

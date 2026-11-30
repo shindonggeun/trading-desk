@@ -36,7 +36,7 @@ SSE 형식 그대로다: `event:` 가 종류, `data:` 가 JSON 한 줄, 데이�
 | `v` | 계약 버전. 지금 1. 모르는 버전은 무시하고 폴링을 유지한다 |
 | `kind` | `quote` · `flow` · `futures` · `alert` (= `event:`) |
 | `key` | 채널 안의 대상. 아래 표 |
-| `event_id` | 이벤트 하나의 ID. 같은 ID 는 한 번만 반영한다(재접속 스냅숏과 겹칠 수 있다) |
+| `event_id` | 이벤트 하나의 ID. 시세는 연결 안에서 같은 ID를 한 번만 처리한다. 재접속 스냅숏의 시세는 시각을 대조해 다시 반영할 수 있다. 다른 채널은 재접속 뒤에도 이미 처리한 ID를 건너뛴다. |
 | `source` | 원천: `kis` · `toss` · `yahoo` · `binance-estimate`(장외 추정, #999) · `kis_futures` · `toss_investors` · `kis_spot_investors` · `desk`(알림 기본값). `nq_alert`는 판정 입력에 따라 `yahoo` · `qqq` · `binance`를 쓴다. |
 | `source_at` | 확인 가능한 원천 시각(ISO, 없으면 `null`). 수급의 `source_updated_at`, 장외 추정의 바이낸스 mark 시각(`premiumIndex` 의 `time`), Yahoo NQ 알림의 완료된 5분봉 종료 시각. 한투 틱 · 토스 · 야후 시세의 `quote`에서는 `null`이다. |
 | `observed_at` | 데스크가 받은(확인한) 시각(ISO UTC, 밀리초). 화면 지연 계측의 기준 |

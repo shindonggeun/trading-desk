@@ -5,8 +5,8 @@ import { sameTicker } from "./ticker";
 /**
  * #764 시장 실시간 스트림(GET /api/stream/market, #690 · docs/market-stream.md)을 탭 하나에 연결 하나로 나눠 쓴다.
  * - 구독자(채널 · 종목)를 모아 쿼리 하나로 연다. 모음이 바뀌면 잠깐 뒤 다시 연다(종목이 바뀌면 다시 연다는 계약).
- * - 데이터 이벤트(quote · flow · futures · alert, 메시지 v1)는 event_id 로 한 번만 반영하고, 키마다 마지막 값을 둔다
- *   (늦게 붙은 구독자에게 바로 준다).
+ * - quote 이벤트는 연결마다 event_id 로 중복을 거른다. 새 연결의 스냅숏으로 바뀐 구독자의 시세판을 채운다.
+ *   나머지 이벤트는 재접속을 걸쳐 중복을 거른다. 키마다 마지막 값을 둔다(늦게 붙은 구독자에게 바로 준다).
  * - 채널이 "살아 있다" = 연결됨 · ready 받음 · degraded 에 없음 · 45초 안에 무엇이든 받음. 키는 이 연결에서
  *   한 번이라도 받은 것만 살아 있다고 본다(스트림이 보내지 않는 키는 폴링이 맡는다).
  * - 끊기거나 reset · 45초 무소식이면 닫고, 지터를 둔 백오프로 다시 연다. 가려진 탭에서는 닫고 보이면 다시 연다.
@@ -48,6 +48,7 @@ type State = {
   seenKeys: Set<string>;
   /** 마지막 값(채널|키) — 늦게 붙은 구독자에게 */
   last: Map<string, StreamMessage>;
+  seenQuoteIds: Set<string>;
   seenIds: Set<string>;
   fails: number;
   retryTimer?: number;
@@ -57,7 +58,8 @@ type State = {
 
 const subs = new Set<Sub>();
 const watchers = new Set<() => void>();
-const st: State = { es: null, url: null, ready: false, degraded: new Set(), lastAt: 0, seenKeys: new Set(), last: new Map(), seenIds: new Set(), fails: 0 };
+const st: State = { es: null, url: null, ready: false, degraded: new Set(), lastAt: 0, seenKeys: new Set(), last: new Map(),
+  seenQuoteIds: new Set(), seenIds: new Set(), fails: 0 };
 
 /** 테스트 · 개발용: EventSource 를 바꿔 끼운다(가짜 스트림) */
 let makeSource: (url: string) => EventSource = (url) => new EventSource(url, { withCredentials: true });
@@ -100,6 +102,7 @@ function close(): void {
   st.ready = false;
   st.degraded = new Set();
   st.seenKeys = new Set();
+  st.seenQuoteIds.clear();
   if (was) notify();
 }
 
@@ -150,9 +153,11 @@ function onData(ev: MessageEvent): void {
   }
   if (st.ready && (first || recovered)) notify();
   if (raw.event_id) {
-    if (st.seenIds.has(raw.event_id)) return;          // 재접속 스냅숏과 겹친 이벤트 — 값은 이미 반영했다
-    st.seenIds.add(raw.event_id);
-    if (st.seenIds.size > SEEN_MAX) st.seenIds = new Set([...st.seenIds].slice(-SEEN_MAX / 2));
+    const history = raw.kind === "quote" ? "seenQuoteIds" : "seenIds";
+    const seen = st[history];
+    if (seen.has(raw.event_id)) return;
+    seen.add(raw.event_id);
+    if (seen.size > SEEN_MAX) st[history] = new Set([...seen].slice(-SEEN_MAX / 2));
   }
   for (const key of keys) {
     const m = key === raw.key ? raw : { ...raw, key };

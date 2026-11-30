@@ -38,6 +38,10 @@ class Krx:
         body = self.answers.get((api, day), self.answers.get(api))
         if body is None:
             body = _fixture(api) if (FIX / f"{api}.json").exists() else _fixture("closed_day")
+            # Default fixtures replay the requested day; explicit answers retain their own dates.
+            for row in body.get("OutBlock_1", ()):
+                if "BAS_DD" in row:
+                    row["BAS_DD"] = day
         return httpx.Response(200, json=body)
 
 
@@ -75,6 +79,18 @@ def test_a_call_carries_the_key_in_the_header_only_and_reads_the_outblock():
     assert str(req.url) == "https://data-dbg.krx.co.kr/svc/apis/idx/kospi_dd_trd.json?basDd=20261117"
     assert req.headers["AUTH_KEY"] == KEY and KEY not in str(req.url)
     assert [r["IDX_NM"] for r in rows][:2] == ["코스피", "코스피 200"]
+
+
+def test_only_wrong_dated_rows_with_a_code_reject_the_response():
+    good = {"IDX_NM": "코스피", "BAS_DD": TUE.isoformat()}
+    stale = {"IDX_NM": "코스피 200", "BAS_DD": "20261116"}
+    rows = [good, stale]
+    client = _client(Krx({"kospi_dd_trd": {"OutBlock_1": rows}}))
+    with pytest.raises(krx.KrxError, match="row date does not match the requested day"):
+        client.fetch("kospi_dd_trd", TUE)
+
+    rows[1] = {"BAS_DD": stale["BAS_DD"]}  # This row is already dropped by the store.
+    assert client.fetch("kospi_dd_trd", TUE) == rows
 
 
 def test_stored_rows_keep_krx_strings_and_one_row_per_code(engine):

@@ -211,7 +211,14 @@ class Client:
         if len(blocks) != 1 or not all(isinstance(r, dict) for r in blocks[0]):
             raise KrxError(f"KRX {api} {day}: no single OutBlock list")
         rows = blocks[0]
-        if rows and not any(row_code(api, row) for row in rows):
+        dates = (day.strftime("%Y%m%d"), day.isoformat())
+        has_code = False
+        for row in rows:
+            if row_code(api, row):
+                has_code = True
+                if "BAS_DD" in row and row["BAS_DD"] not in dates:
+                    raise KrxError(f"KRX {api} {day}: row date does not match the requested day")
+        if rows and not has_code:
             raise KrxError(f"KRX {api} {day}: no rows with a code")
         return rows
 

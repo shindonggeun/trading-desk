@@ -586,13 +586,16 @@ class KisStream:
                 for tr_id, code, price, rate, traded_at in _parse_trades(raw):
                     ticker = self._codes.get((tr_id, code))
                     if ticker and ticker in self._subs:
+                        self._last_tick["KR" if tr_id == KR else "US"] = stamp
+                        previous = self._ticks.get(ticker)
+                        if previous and previous.traded_at and traded_at and traded_at < previous.traded_at:
+                            continue  # receipt is still evidence, but the latest quote must not go back in trade time
                         self._ticks[ticker] = Tick(price, rate, stamp, seen, traded_at)
                         if self.on_tick is not None:
                             try:
                                 self.on_tick(ticker, self._ticks[ticker])
                             except Exception as exc:  # noqa: BLE001 - a listener never stops the feed
                                 log.debug("tick listener failed: %s", type(exc).__name__)
-                        self._last_tick["KR" if tr_id == KR else "US"] = stamp
                 continue
             self._control(raw)
             if '"PINGPONG"' in raw:

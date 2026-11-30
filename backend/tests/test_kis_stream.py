@@ -106,6 +106,49 @@ def test_trade_timestamp_requires_a_complete_valid_date_for_both_frame_formats()
     assert kis_stream._parse_trades(_frame(US, us))[0][-1] is None
 
 
+@pytest.mark.parametrize("symbol", ["NVDA", "SOXL"])
+def test_a_late_execution_updates_receipt_status_without_rolling_back_the_quote(symbol):
+    received = datetime(2026, 11, 23, 15, 5, 2, tzinfo=UTC)
+    now = [received]
+    published = []
+    stream = KisStream("fake", "fake", now=lambda: now[0])
+    stream.on_tick = lambda ticker, tick: published.append((ticker, tick))
+    stream._codes[(US, symbol)] = symbol
+    stream._subs[symbol] = (US, f"{'DNAS' if symbol == 'NVDA' else 'DAMS'}{symbol}")
+
+    async def receive(hour, price):
+        row = _us(symbol, price=price)
+        row[5:7] = ["20261124", hour]
+        socket = FakeSocket()
+        await socket.inbox.put(_frame(US, row))
+        await socket.inbox.put(EOFError())
+        with pytest.raises(EOFError):
+            await stream._read(socket)
+
+    async def scenario():
+        await receive("000501", "40")
+        now[0] += timedelta(seconds=1)
+        await receive("000459", "39")
+        assert len(published) == 1
+        ticker, tick = published[0]
+        quote = kis_quote(ticker, stream._ticks[symbol])
+        assert quote.price == tick.price == 40
+        assert quote.traded_at == "2026-11-23T15:05:01+00:00"
+        assert quote.fetched_at == received.isoformat()
+        assert stream.status()["last_tick"]["US"] == now[0].isoformat()
+
+        now[0] += timedelta(seconds=1)
+        await receive("000501", "41")  # A different print can share the exchange's whole second.
+        assert len(published) == 2 and stream._ticks[symbol].price == 41
+
+        now[0] += timedelta(seconds=1)
+        await receive("", "42")
+        assert len(published) == 3 and stream._ticks[symbol].price == 42
+        assert stream._ticks[symbol].traded_at is None
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("raw", ["1|H0STCNT0|001|cipher", "0|H0STCNT0|abc|x", "0|H0STCNT0|002|a^b^c",
                                  "0|H0STASP0|001|x", "garbage", _frame(KR, _kr(price="0"))])
 def test_parse_ignores_encrypted_malformed_and_zero(raw):

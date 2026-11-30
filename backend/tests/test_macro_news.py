@@ -318,6 +318,25 @@ def test_gdelt_headlines_without_a_time_or_older_than_the_window_are_dropped():
 
 
 FED = next(t for t in m.THEMES if t.id == "fed")
+
+
+def test_artlist_refresh_time_survives_timeline_only_passes():
+    class Fake:
+        async def get(self, query, mode, timespan, **extra):
+            return {"articles": []} if mode == "ArtList" else {"timeline": []}
+
+    provider = Fake()
+    timeline = asyncio.run(m.fetch_theme(provider, FED, NOW, headlines_too=False))
+    assert timeline["headlines_fetched_at"] is None
+    fetched = asyncio.run(m.fetch_theme(provider, FED, NOW, previous=timeline))
+    assert fetched["headlines_fetched_at"] == NOW.isoformat()
+    next_pass = NOW + timedelta(hours=8)
+    carried = asyncio.run(m.fetch_theme(provider, FED, next_pass, headlines_too=False, previous=fetched))
+    assert carried["headlines"] == []
+    assert carried["fetched_at"] == next_pass.isoformat()
+    assert carried["headlines_fetched_at"] == NOW.isoformat()
+
+
 # #291: the 2026-11-12 feed - a CEO scandal came back for the rates query (matched inside the article)
 SCANDAL = ["Jensen Huang Said to Have Had Relationship With Nvidia Executive Who Reports to Him",
            "Nvidia stock slides after NYT report alleges Jensen Huang had a second affair \u2014 with an employee",

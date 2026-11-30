@@ -61,8 +61,8 @@ def test_direct_indirect_dedup_contradictions_and_publisher_limit(cache):
         head(positive, "other", "syndication", hours=4),
         head("SOXX third duplicate URL", "same", "article", hours=5),
         head(negative, "same", "contrary", hours=3),
-        head("SOXX beats estimates in an additional headline", "same", "publisher-limit", hours=5),
-        head("Semiconductor research tracks overseas bookings", "third", "sector", hours=4),
+        head("SOXX beats estimates in an additional headline", "same", "publisher-limit", hours=4),
+        head("Semiconductor research tracks overseas bookings", "third", "sector", hours=5),
     )
     result = read()
     assert result == read()
@@ -77,6 +77,8 @@ def test_direct_indirect_dedup_contradictions_and_publisher_limit(cache):
     assert by_title["SOXX beats estimates in an additional headline"]["weight"] is None
     sector = by_title["Semiconductor research tracks overseas bookings"]
     assert sector["relevance"] == "indirect" and sector["sentiment"] == "neutral"
+    assert result["items"][2]["contribution"] == 0
+    assert result["items"][3]["contribution"] is None
     share = (by_title[positive]["weight"] + by_title[negative]["weight"]) / sum(
         row["weight"] or 0 for row in by_title.values()
     )
@@ -135,6 +137,63 @@ def test_new_timeline_does_not_refresh_carried_headlines(cache):
     assert result["news"]["score"] is None
     assert result["news"]["updated_at"] == (NOW - timedelta(hours=8)).isoformat()
     assert all(item["stale"] for item in result["items"])
+
+
+def test_artlist_refresh_scores_older_headlines_and_preserves_their_evidence_time(cache):
+    row = theme(
+        head("SOXX beats estimates", "first", "positive", hours=8),
+        head("NVIDIA misses estimates", "second", "negative", hours=8),
+        head("SOXX publishes its rebalance schedule", "third", "neutral", hours=8),
+    )
+    row["headlines_fetched_at"] = row["fetched_at"]
+    cache.cache_file.write_text(json.dumps({"themes": {"chips": row}}), encoding="utf-8")
+
+    result = read()
+    assert result["news"]["status"] == "available"
+    assert result["news"]["updated_at"] == (NOW - timedelta(hours=1)).isoformat()
+    assert result["news"]["score"] == 60.9
+    assert [row["contribution"] for row in result["items"]] == [21.739, -10.87, 0]
+    assert [row["reason"] for row in result["items"]] == [
+        "positive_phrase", "negative_phrase", "no_directional_phrase",
+    ]
+    assert all(row["at"] == (NOW - timedelta(hours=8)).isoformat() for row in result["items"])
+
+
+@pytest.mark.parametrize("snapshot", ["legacy", "timeline_only", "empty_artlist", "carried_empty"])
+def test_empty_headlines_distinguish_missing_and_stale_from_a_successful_fetch(cache, snapshot):
+    row = theme()
+    if snapshot != "legacy":
+        row["headlines_fetched_at"] = {
+            "timeline_only": None,
+            "empty_artlist": row["fetched_at"],
+            "carried_empty": (NOW - timedelta(hours=8)).isoformat(),
+        }[snapshot]
+    cache.themes["chips"] = row
+
+    body = read()
+    source, news = body["sources"][0], body["news"]
+    assert (source["status"], news["status"], news["reason"]) == {
+        "legacy": ("unavailable", "unavailable", "news_source_unavailable"),
+        "timeline_only": ("unavailable", "unavailable", "news_source_unavailable"),
+        "empty_artlist": ("available", "insufficient", "too_few_unique_headlines"),
+        "carried_empty": ("stale", "stale", "news_snapshot_stale"),
+    }[snapshot]
+    assert news["score"] is None and news["sample_count"] == 0
+    assert body["items"] == []
+
+
+def test_timeline_only_theme_preserves_a_partial_news_score(cache):
+    cache.themes["chips"] = theme(
+        head("SOXX beats estimates", "first", "positive"),
+        head("NVIDIA misses estimates", "second", "negative"),
+        head("SOXX publishes its rebalance schedule", "third", "neutral"),
+    )
+    cache.themes["chips"]["headlines_fetched_at"] = cache.themes["chips"]["fetched_at"]
+    cache.themes["ai_capex"] = {**theme(), "headlines_fetched_at": None}
+
+    body = read()
+    assert body["sources"][0]["status"] == body["news"]["status"] == "partial"
+    assert body["news"]["sample_count"] == 3 and body["news"]["score"] == 60.9
 
 
 def test_google_fallback_is_unavailable_alone_and_partial_with_gdelt(cache):

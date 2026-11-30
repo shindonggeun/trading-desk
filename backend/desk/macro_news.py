@@ -371,8 +371,11 @@ async def fetch_theme(gdelt: Gdelt, theme: Theme, now: datetime, *, headlines_to
                 await asyncio.to_thread(keep, theme.id, volume, tones)     # #859 file writes, off the loop
             except Exception as exc:  # noqa: BLE001 - a full disk must not cost the brief
                 log.warning("macro news history not kept for %s: %s", theme.id, exc)
-        articles = (await gdelt.get(theme.query, "ArtList", "72h", maxrecords=str(HEADLINES * 4), sort="HybridRel")
-                    if headlines_too else None)
+        articles = None
+        if headlines_too:
+            articles = await gdelt.get(theme.query, "ArtList", "72h", maxrecords=str(HEADLINES * 4), sort="HybridRel")
+            if not isinstance(articles, dict) or not isinstance(articles.get("articles"), list):
+                raise ValueError("invalid GDELT ArtList response")
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 429:
             raise RateLimited(exc.response.headers.get("Retry-After")) from exc
@@ -386,14 +389,18 @@ async def fetch_theme(gdelt: Gdelt, theme: Theme, now: datetime, *, headlines_to
         prev = previous if previous and previous.get("source") == "gdelt" else {}
         # re-windowed: a weekend of passes must not show Friday's headlines as fresh (age_h recomputed)
         shown, off = recent(list(prev.get("headlines") or []), now), int(prev.get("off_topic") or 0)
+        # A legacy snapshot lacks a fetch time. Keep that distinction when carrying its headlines.
+        headline_refresh = ({"headlines_fetched_at": prev.get("headlines_fetched_at")}
+                            if not prev or "headlines_fetched_at" in prev else {})
     else:
         # #291: the volume and tone timelines are GDELT's (whole articles); the headlines are the ones titled on the theme
         found = [h for h in headlines(articles, HEADLINES * 4) if (at := _seen(h)) and in_window(at, now)]
         mine = [h for h in found if on_topic(theme, h["title"])]     # off_topic: in the window, as on RSS
         shown, off = recent(mine, now), len(found) - len(mine)
+        headline_refresh = {"headlines_fetched_at": now.isoformat()}
     return {"id": theme.id, "label": theme.label, "articles_24h": count, "spike": ratio, "spike_kind": "week",
             "tone": tone(tones), "tone_kind": "gdelt", "headlines": shown, "off_topic": off,
-            "why": theme.why, "source": "gdelt", "fetched_at": now.isoformat()}
+            "why": theme.why, "source": "gdelt", "fetched_at": now.isoformat(), **headline_refresh}
 
 
 # --- Google News RSS fallback ----------------------------------------------------------------
@@ -702,7 +709,8 @@ class Cache:
             # quiet: nothing in the window - an old snapshot's 24h count no longer says otherwise
             # #291: a feed whose window holds only other stories is quiet too, not a headline-less surge
             quiet = not heads and (stale or not row.get("articles_24h") or bool(row.get("off_topic")))
-            rows.append({**row, "headlines": heads, "quiet": quiet,
+            public = {key: value for key, value in row.items() if key != "headlines_fetched_at"}
+            rows.append({**public, "headlines": heads, "quiet": quiet,
                          "relevance": relevance(theme, tags) if ticker else None, "stale": stale})
         if ticker:
             rows.sort(key=lambda r: (-(r["relevance"] or 0), -(r["spike"] or 0), order[r["id"]]))

@@ -66,3 +66,35 @@ KRX 공개 문서에서 표의 항목과 공표 기준을 확인했다. 공개 �
 ## 표본과 검증
 
 삼성전자 `005930.KS`, SK하이닉스 `000660.KS`, 에코프로비엠 `247540.KQ`를 합성 시험의 종목 코드로 사용한다. 실제 종목별 수치는 승인된 공급자의 날짜와 거래 범위를 확정한 뒤, 같은 날짜의 KRX 거래·순보유잔고 통계와 대조한다. 합성 시험 수치는 운영 시세로 저장하거나 제공하지 않는다. [KOSPI 종목 코드](https://kind.krx.co.kr/external/dst/valueupReference/11216/%28%EB%B3%B4%EB%8F%84%EC%9E%90%EB%A3%8C%29%20%ED%95%9C%EA%B5%AD%EA%B1%B0%EB%9E%98%EC%86%8C%2C%20%E3%80%8C%EC%BD%94%EB%A6%AC%EC%95%84%20%EB%B0%B8%EB%A5%98%EC%97%85%20%EC%A7%80%EC%88%98%E3%80%8D%20%EB%B0%9C%ED%91%9C.pdf) · [KOSDAQ 종목 코드](https://kind.krx.co.kr/external/2026/08/04/000867/20260804001737/00636.htm)
+
+### 승인된 파일로 오프라인 대조 (#886)
+
+#979의 운영 기록은 KIS 자체의 거래대금 비중과 앱 산식의 일치를 확인했다. KRX·NXT 합산과
+동등한 범위인지와 순보유잔고의 실수치는 그 기록으로 판단할 수 없다. 승인된 표본이 생기면 같은
+종목별로 거래와 순보유잔고를 각각 대조한다.
+
+`backend`에서 합성 파일로 먼저 실행한다.
+
+```sh
+python -m desk.kr_short_sales_compare --input tests/fixtures/krx/short_sale_reconciliation.json
+python -m pytest -q tests/test_kr_short_sales_compare.py tests/test_kr_short_sales.py tests/test_positioning.py
+```
+
+실표본은 같은 JSON 구조의 별도 로컬 파일에 넣고 승인된 원본과 조회·공표 시각, 거래 범위,
+출처를 보관한다. 실제 파일은 저장소에 커밋하지 않는다.
+
+| 필드 | 작성 기준 |
+| --- | --- |
+| `ticker`, `observed_at` | `005930.KS`처럼 시장 접미사가 붙은 종목 코드와 어댑터 재현 시각. 시각은 `+09:00` 등 시간대를 포함한다. |
+| `kis_response`, `kis_scope` | 동작 확인에 필요한 KIS `output2`와 증거로 확인한 거래 범위. `krx_regular`(KRX 정규장), `krx_all`(KRX 전체), `krx_nxt_all`(KRX·NXT 합산 전체)을 구분한다. 범위를 입증할 수 없으면 생략한다. |
+| `krx_trade` | 동일 종목의 KRX 거래일(`as_of`), `ticker`, `scope`, 금액 `unit`(`KRW`·`thousand_KRW`·`million_KRW`), 공매도·전체 거래대금 정수(`short_value`, `total_value`), 공표 비중(`ratio_pct`). 반올림된 금액만 있으면 원 단위 대조에 한계가 있음을 기록한다. |
+| `balance_input`, `krx_balance` | 별도 잔고 기준일(`as_of`)과 공표 비중(`ratio_pct`), `unit: "percent"`, `scope: "reportable_net_short"`. 비교 대상 입력인 `balance_input`에는 공표 여부(`published`), 독립 KRX 기준인 `krx_balance`에는 `ticker`를 추가한다. 연결된 잔고 입력이 없으면 `balance_input`을 생략한다. |
+
+도구는 KIS 파서와 실제 포지셔닝 어댑터를 고정 시각으로 실행한다. 거래 금액은 원으로 맞춰 분자와
+분모를 각각 대조하고, 비중은 KRX 두 자리 표시를 기준으로 0.005%p 이내를 일치로 본다. 잔고는
+거래일과 별개인 공표 기준일의 비중을 비교한다. 출력에는 어댑터가 반환한 최신값·상태·기준일과
+비교 결과가 따로 나온다. 종목·날짜·범위·단위 불일치나 비교 자료 미확보는 수치 차이와 구분된다.
+
+두 지표가 모두 일치하면 종료 코드 0, 불일치 또는 비교 불가가 있으면 1, 사용 가능한 파일을
+읽지 못하면 2다. 합성 예제의 일치는 실측 검증 완료를 뜻하지 않는다. 실제 KIS 연결에는 잔고
+공급자가 없으므로 KIS 응답만으로는 잔고 대조를 완료할 수 없다.

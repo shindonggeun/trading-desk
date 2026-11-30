@@ -1,0 +1,86 @@
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from desk.kr_short_sales_compare import compare, main
+
+SAMPLE = Path(__file__).parent / "fixtures" / "krx" / "short_sale_reconciliation.json"
+
+
+@pytest.fixture
+def sample():
+    return json.loads(SAMPLE.read_text(encoding="utf-8"))
+
+
+def test_cli_replays_both_dates_and_normalizes_money(capsys):
+    assert main(["--input", str(SAMPLE)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    trade, balance = result["trade"], result["balance"]
+    assert trade["comparison"] == balance["comparison"] == "match"
+    assert trade["adapter_latest"]["as_of"] == "2026-11-24"
+    assert trade["adapter_latest"]["ratio_pct"] == pytest.approx(1.176)
+    assert trade["adapter_won"] == trade["reference_won"] == {"short": 1_176_000, "total": 100_000_000}
+    assert balance["adapter_latest"]["as_of"] == "2026-11-20"
+
+
+@pytest.mark.parametrize(("section", "field", "value", "result_key", "expected"), [
+    ("krx_trade", "ticker", "000660.KS", "trade", "ticker_mismatch"),
+    ("krx_trade", "as_of", "2026-11-23", "trade", "date_mismatch"),
+    ("krx_trade", "scope", "krx_nxt_all", "trade", "scope_mismatch"),
+    ("krx_trade", "scope", "krx_regular", "trade", "scope_mismatch"),
+    ("krx_trade", "unit", "unknown", "trade", "unit_unconfirmed"),
+    ("krx_trade", "unit", "KRW", "trade", "turnover_mismatch"),
+    ("krx_trade", "ratio_pct", 1.17, "trade", "ratio_mismatch"),
+    ("krx_balance", "as_of", "2026-11-24", "balance", "date_mismatch"),
+    ("krx_balance", "unit", "shares", "balance", "unit_unconfirmed"),
+    ("krx_balance", "ratio_pct", 0.50, "balance", "ratio_mismatch"),
+])
+def test_incompatible_or_different_reference_does_not_pass(sample, section, field, value, result_key, expected):
+    sample[section][field] = value
+    result = asyncio.run(compare(sample))
+    assert result[result_key]["comparison"] == expected
+
+
+def test_unconfirmed_trade_scope_and_unconnected_balance_are_inconclusive(sample, tmp_path, capsys):
+    del sample["kis_scope"], sample["balance_input"]
+    path = tmp_path / "kis-only.json"
+    path.write_text(json.dumps(sample), encoding="utf-8")
+    assert main(["--input", str(path)]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["trade"]["comparison"] == "scope_unconfirmed"
+    assert result["balance"]["adapter_status"] == "source_unavailable"
+    assert result["balance"]["comparison"] == "adapter_unavailable"
+
+
+def test_fixed_clock_keeps_provisional_row_from_matching(sample):
+    sample["observed_at"] = "2026-11-24T20:09:59+09:00"
+    result = asyncio.run(compare(sample))
+    assert result["trade"]["adapter_status"] == "not_published"
+    assert result["trade"]["comparison"] == "adapter_unavailable"
+
+
+def test_published_zero_compares_but_zero_denominator_and_unpublished_balance_do_not(sample):
+    kis = sample["kis_response"]["output2"][0]
+    kis["ssts_tr_pbmn"] = "0"
+    kis["ssts_tr_pbmn_rlim"] = "0"
+    sample["krx_trade"].update(short_value=0, ratio_pct=0)
+    sample["balance_input"].update(published=False, ratio_pct=None)
+    result = asyncio.run(compare(sample))
+    assert result["trade"]["comparison"] == "match"
+    assert result["trade"]["adapter_latest"]["ratio_pct"] == 0
+    assert result["balance"]["adapter_status"] == "not_published"
+    assert result["balance"]["comparison"] == "adapter_unavailable"
+    kis["acml_tr_pbmn"] = "0"
+    result = asyncio.run(compare(sample))
+    assert result["trade"]["adapter_status"] == "zero_denominator"
+    assert result["trade"]["comparison"] == "adapter_unavailable"
+
+
+def test_capture_requires_a_time_zone(sample, tmp_path, capsys):
+    sample["observed_at"] = "2026-11-24T21:00:00"
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps(sample), encoding="utf-8")
+    assert main(["--input", str(path)]) == 2
+    assert capsys.readouterr().out.strip() == "invalid sample file"

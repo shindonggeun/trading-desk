@@ -164,6 +164,7 @@ def test_an_nxt_trade_before_the_open_is_the_pre_session():
 
 def test_one_answer_per_key_for_a_few_seconds_and_one_fetch_at_a_time():
     clock, prices = [0.0], Prices()
+    prices.q.traded_at = prices.q.fetched_at = _iso(_kst("2026-11-18T10:02:59"))
     desk = lb.LiveBars(prices, Estimator("open"), _session("regular"), clock=lambda: clock[0],
                        now=lambda: _kst("2026-11-18T10:03:00"))
 
@@ -179,6 +180,96 @@ def test_one_answer_per_key_for_a_few_seconds_and_one_fetch_at_a_time():
     clock[0] = lb.TTL_SEC + 0.1
     asyncio.run(desk.get("005930.KS", "5m"))
     assert prices.quoted == 2
+
+
+@pytest.mark.parametrize(("traded", "expected"), [
+    ("10:04:59", "price_only"),     # exactly five seconds old, but in a closed bucket
+    ("10:05:00", "appended"),       # the first second of the new bucket
+    ("10:05:05", "price_only"),     # after the observation time
+    ("invalid", "price_only"),
+    (None, "price_only"),
+])
+def test_an_equity_trade_only_moves_its_current_intraday_bucket(traded, expected):
+    now = _et("2026-11-23T10:05:04")
+    last = _bar(_et("2026-11-23T10:00:00"))
+    prices = Prices(price=102.0, bars=[last])
+    prices.q.fetched_at = _iso(_et("2026-11-23T10:05:02"))
+    prices.q.traded_at = _iso(_et(f"2026-11-23T{traded}")) if traded not in (None, "invalid") else traded
+    desk = lb.LiveBars(prices, Estimator("open"), _session("regular"), now=lambda: now)
+
+    got = asyncio.run(desk.get("SOXL", "5m"))
+
+    assert got["state"] == expected and got["price"] == 102.0
+    assert got["price_at"] == prices.q.fetched_at and got["delay_sec"] == 2
+    assert last == _bar(_et("2026-11-23T10:00:00"))
+    if expected == "appended":
+        assert got["bar"] == _bar(_et("2026-11-23T10:05:00"), o=102, h=102, lo=102, c=102, volume=0)
+    else:
+        assert got["bar"] == last
+
+
+def test_a_previous_session_trade_cannot_touch_a_bucket_spanning_the_bell():
+    now = _et("2026-11-23T09:30:04")
+    last = _bar(_et("2026-11-23T09:00:00"))
+    prices = Prices(bars=[last])
+    prices.q.traded_at = _iso(_et("2026-11-23T09:29:59"))
+    prices.q.fetched_at = _iso(_et("2026-11-23T09:30:02"))
+    desk = lb.LiveBars(prices, Estimator("open"), _session("regular"), now=lambda: now)
+
+    got = asyncio.run(desk.get("SOXL", "60m"))
+
+    assert got["session"] == "regular" and got["state"] == "price_only" and got["bar"] == last
+
+
+def test_verified_trade_updates_an_existing_intraday_bar_without_replacing_its_open():
+    now = _et("2026-11-23T10:05:04")
+    last = _bar(_et("2026-11-23T10:05:00"))
+    prices = Prices(price=102.0, bars=[last])
+    prices.q.traded_at = _iso(now - timedelta(seconds=1))
+    desk = lb.LiveBars(prices, Estimator("open"), _session("regular"), now=lambda: now)
+
+    got = asyncio.run(desk.get("SOXL", "5m"))
+
+    assert got["state"] == "updated"
+    assert got["bar"] == {**last, "high": 102.0, "close": 102.0}
+
+
+@pytest.mark.parametrize(("traded", "expected"), [("17:04:59", "price_only"), ("17:05:00", "appended")])
+def test_off_hours_trade_uses_the_original_nxt_timestamp(traded, expected):
+    now = _kst("2026-11-23T17:05:04")
+    last = _bar(_kst("2026-11-23T17:00:00"))
+    prices = Prices(bars=[last])
+    est = Estimator("nxt")
+    est.est.anchor_at = _iso(_kst(f"2026-11-23T{traded}"))
+    est.est.fetched_at = _iso(now)
+    desk = lb.LiveBars(prices, est, _session("post"), now=lambda: now)
+
+    got = asyncio.run(desk.get("005930.KS", "5m"))
+
+    assert got["source"] == "nxt" and got["state"] == expected and not got["estimated"]
+    assert got["bar"]["at"] == (_iso(_kst("2026-11-23T17:05:00")) if expected == "appended" else last["at"])
+
+
+def test_closed_equity_keeps_its_estimate_path_without_a_trade_timestamp():
+    now = _et("2026-11-20T20:05:04")
+    last = _bar(_et("2026-11-20T20:00:00"))
+    desk = lb.LiveBars(Prices(bars=[last]), Estimator(), _session("closed"), now=lambda: now)
+
+    got = asyncio.run(desk.get("SOXL", "5m"))
+
+    assert got["source"] == "binance-estimate" and got["state"] == "appended" and got["bar"]["estimated"]
+
+
+def test_an_unstamped_toss_quote_does_not_change_a_current_intraday_bar():
+    now = _et("2026-11-23T10:05:04")
+    last = _bar(_et("2026-11-23T10:05:00"))
+    prices = Prices(source="toss", bars=[last])
+    prices.q.fetched_at = _iso(now)
+    desk = lb.LiveBars(prices, Estimator("open"), _session("regular"), now=lambda: now)
+
+    got = asyncio.run(desk.get("SOXL", "5m"))
+
+    assert got["state"] == "price_only" and got["bar"] == last and got["price"] == prices.q.price
 
 
 def test_how_late_a_series_and_a_yahoo_price_run():

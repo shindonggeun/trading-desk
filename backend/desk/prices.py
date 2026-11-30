@@ -102,9 +102,12 @@ class Quote:
     # When the desk read it (UTC), not when the market printed it: a Yahoo fallback can
     # lag ~20 min and, on a weekend, is the last close.
     fetched_at: str
+    traded_at: str | None = None  # internal chart input, separate from the public read timestamp
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        row = asdict(self)
+        del row["traded_at"]
+        return row
 
 
 CRYPTO_SUFFIXES = ("-USD", "-USDT", "-USDC", "-BTC", "-ETH")
@@ -881,7 +884,7 @@ def _shared_minutes(raw, source: str) -> tuple[str, list[Bar]] | None:
 def kis_quote(ticker: str, tick) -> Quote:
     """A KIS realtime trade (desk.broker.kis_stream.Tick) as a quote."""
     currency = "KRW" if ticker.upper().endswith((".KS", ".KQ")) else "USD"
-    return Quote(ticker, _tidy(tick.price), currency, "kis", tick.received_at)
+    return Quote(ticker, _tidy(tick.price), currency, "kis", tick.received_at, getattr(tick, "traded_at", None))
 
 
 def _shared_quote(ticker: str, raw) -> Quote | None:

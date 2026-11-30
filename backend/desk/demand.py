@@ -11,7 +11,7 @@ read lately, so with no screen open neither of them calls Toss or KIS.
   screen open. ``flush`` (the ``demand_wants`` job, every few seconds) writes the keys read in the last
   ``KEEP_SEC`` as one sealed value under one name (``td:want:<HMAC>``, desk.shared_cache): the name carries no
   ticker (its length, and the ``quote`` keys' count, still tell roughly how many - docs/security.md §5.2).
-  Nothing read - nothing written, and the value runs out in ``WANT_TTL``.
+  When the wanted set becomes empty, write that once. After a failure or shutdown the old value runs out in ``WANT_TTL``.
 - **collector** (``serve``, the ``demand`` job): reads that value and calls a handler per namespace for each key
   due (``EVERY``), two at a time, each within ``HANDLER_SEC``, a pass starting none after ``PASS_SEC``. A handler fetches from the source without
   reading the shared tier (it would read its own value back) and writes the value for the api. A namespace
@@ -32,8 +32,9 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Hashable
 from contextvars import ContextVar
+from typing import TypeVar
 
 from . import shared_cache
 
@@ -63,6 +64,8 @@ Batch = Callable[[list[str]], Awaitable[set[str]]]
 
 # True inside an HTTP request (ScreenReads): only a screen's reads are wanted
 SCREEN: ContextVar[bool] = ContextVar("desk_demand_screen", default=False)
+_PASS_READS: ContextVar[dict[Hashable, asyncio.Future] | None] = ContextVar("desk_demand_pass_reads", default=None)
+_T = TypeVar("_T")
 
 _lock = threading.Lock()
 _role = ""
@@ -124,10 +127,8 @@ async def flush() -> None:
         return
     now = time.monotonic()
     wanted = _current(now)
-    if not wanted:
-        return                                     # nothing read: let the last set run out
     keys = frozenset((ns, k) for ns, ks in wanted.items() for k in ks)
-    if keys == _sent[0] and now - _sent[1] < FLUSH_EVERY:
+    if keys == _sent[0] and (not keys or now - _sent[1] < FLUSH_EVERY):
         return
     if not await shared_cache.aput(WANT_NS, WANT_KEY, wanted, WANT_TTL):
         return                                     # not written (down, late, too big): again on the next flush
@@ -161,6 +162,20 @@ async def read() -> dict[str, list[str]]:
     """collector: the wanted keys in supported namespaces. Malformed supported entries invalidate the set."""
     hit = await shared_cache.aget(WANT_NS, WANT_KEY)
     return _valid(hit[0]) if hit else {}
+
+
+def in_pass() -> bool:
+    return _PASS_READS.get() is not None
+
+
+async def once_per_pass(key: Hashable, fetch: Callable[[], Awaitable[_T]]) -> _T:
+    """Share one origin read, including its failure, through the end of the current collector pass."""
+    reads = _PASS_READS.get()
+    if reads is None:
+        return await fetch()
+    if key not in reads:
+        reads[key] = asyncio.ensure_future(fetch())
+    return await asyncio.shield(reads[key])
 
 
 def _settle(ns: str, key: str, ok: bool, *, started: float, whole: bool) -> None:
@@ -247,8 +262,18 @@ async def serve(handlers: dict[str, Handler], *, batch: dict[str, Batch] | None 
         if ns in batch:
             keys_of.setdefault(ns, []).append(key)
     # the batch calls first: the largest share of the pass, each in the first places of the gate
-    await asyncio.gather(*(group(ns, keys) for ns, keys in keys_of.items()),
-                         *(one(ns, key) for ns, key in due if ns not in batch))
+    reads: dict[Hashable, asyncio.Future] = {}
+    token = _PASS_READS.set(reads)
+    try:
+        await asyncio.gather(*(group(ns, keys) for ns, keys in keys_of.items()),
+                             *(one(ns, key) for ns, key in due if ns not in batch))
+    finally:
+        _PASS_READS.reset(token)
+        for task in reads.values():
+            if not task.done():
+                task.cancel()
+        if reads:
+            await asyncio.gather(*reads.values(), return_exceptions=True)
     return served
 
 

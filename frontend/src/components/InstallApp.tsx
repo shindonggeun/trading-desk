@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { promptInstall, useInstallState } from "../install";
 import { IosStepsPictured } from "./IosInstallGuide";
 
@@ -6,12 +6,15 @@ import { IosStepsPictured } from "./IosInstallGuide";
 export default function InstallApp() {
   const state = useInstallState();
   const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (state === "available") setNotice(null);
+  }, [state]);
 
   const install = async () => {
     setNotice(null);
     try {
-      const done = await promptInstall();
-      setNotice(done ? "설치했습니다. 홈 화면 · 앱 목록의 데스크 아이콘으로 여세요." : "설치를 취소했습니다.");
+      const accepted = await promptInstall();
+      setNotice(accepted ? "설치를 요청했습니다. 완료되면 홈 화면 · 앱 목록에서 데스크를 여세요." : "설치를 취소했습니다.");
     } catch {
       setNotice("설치 창을 띄우지 못했습니다. 브라우저 메뉴의 '앱 설치'를 써 보세요.");
     }
@@ -31,6 +34,8 @@ export default function InstallApp() {
         </div>
       )}
 
+      {state === "prompting" && <p className="settings-notice" role="status">브라우저의 설치 창에서 선택하세요.</p>}
+
       {state === "ios" && <IosStepsPictured />}
 
       {state === "ios-other" && (
@@ -47,7 +52,7 @@ export default function InstallApp() {
         </p>
       )}
 
-      {notice && <p className="settings-notice" role="status">{notice}</p>}
+      {notice && state === "manual" && <p className="settings-notice" role="status">{notice}</p>}
     </section>
   );
 }

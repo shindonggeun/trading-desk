@@ -1176,7 +1176,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             now_ = datetime.now(UTC)
             if nq_watch.cme_open(now_):
                 got = await prices.candles(nq_watch.TICKER, "5m", nq_watch.BARS)
-                await asyncio.to_thread(app.state.market_alerts.nq_pass, got["bars"])
+                observed_at = datetime.now(UTC)
+                await asyncio.to_thread(app.state.market_alerts.nq_pass, got["bars"], observed_at=observed_at)
                 done = [b for b in got["bars"] if datetime.fromisoformat(b["at"]) + nq_watch.BAR <= now_]
                 if done:
                     end = datetime.fromisoformat(done[-1]["at"]) + nq_watch.BAR

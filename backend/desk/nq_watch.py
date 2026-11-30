@@ -22,6 +22,7 @@ never judged while current (11-21 07:00 KST an ``nq_drop`` went out on a bar ~2,
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from statistics import median
 
@@ -46,6 +47,15 @@ STALE_SEC = 25 * 60
 
 log = logging.getLogger(__name__)
 _stale_logged: list[datetime] = []      # the stale bar end last logged: one line per bar, not every pass
+
+
+@dataclass(frozen=True)
+class SignalTiming:
+    """Internal stage clocks for an NQ signal. The sources do not expose provider finalization."""
+
+    observed_at: datetime | None
+    judged_at: datetime
+    bar_end_at: datetime | None = None
 
 
 def cme_open(now: datetime) -> bool:

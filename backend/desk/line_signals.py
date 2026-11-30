@@ -344,6 +344,14 @@ def _signals_owned_by(owner: SignalOwner):
                 line_signals.c.signal_owner_generation == owner.generation)
 
 
+def _read_settings(conn, *, lock: bool = False) -> dict:
+    stmt = select(line_watch.c.body).where(line_watch.c.id == 1)
+    row = conn.execute(stmt.with_for_update() if lock else stmt).first()
+    got = {**DEFAULT, **(row[0] if row else {})}
+    # An event added later (#679 long) keeps its default for settings saved before it.
+    return {**got, "events": {**DEFAULT["events"], **(got.get("events") or {})}}
+
+
 class LineWatch:
     """The watch setting (one row of line_watch) and the signals sent (line_signals). A signal is kept
     before it is sent and never sent again: at most once, even if the process stops in between."""
@@ -357,10 +365,7 @@ class LineWatch:
 
     def settings(self) -> dict:
         with self.engine.connect() as conn:
-            row = conn.execute(select(line_watch.c.body).where(line_watch.c.id == 1)).first()
-        got = {**DEFAULT, **(row[0] if row else {})}
-        # an event added later (#679 long) reads as its default, not off, for a setting stored before it
-        return {**got, "events": {**DEFAULT["events"], **(got.get("events") or {})}}
+            return _read_settings(conn)
 
     def save(self, body: dict) -> dict:
         """Write the setting: the fields ``body`` leaves out keep their value."""
@@ -454,18 +459,18 @@ class LineWatch:
         if end > seen:
             self._due[(ticker, tf)] = at + timedelta(seconds=TICK_SEC)
             return []
-        return self._deliver(ticker, tf, found, pusher, owner=owner)
+        return self._deliver(ticker, tf, found, pusher, owner=owner, expected_settings=cfg)
 
     def _scan_confirmed(self, ticker: str, tf: str, rules: dict, sample: line_watch_bars.Sample,
-                        end: datetime, pusher, *, owner: SignalOwner | None = None) -> list[dict]:
+                        end: datetime, pusher, *, expected_settings: dict, owner: SignalOwner | None = None) -> list[dict]:
         found = [{**signal, "closed_at": end.isoformat(), "source": sample.source,
                   "fetched_at": sample.fetched_at.isoformat(), "lag_minutes": sample.lag_minutes}
                  for signal in detect(sample.bars, tf, confirmed=True)
                  if _selected(signal, rules["events"], rules["side"])]
-        return self._deliver(ticker, tf, found, pusher, owner=owner)
+        return self._deliver(ticker, tf, found, pusher, owner=owner, expected_settings=expected_settings)
 
     def _deliver(self, ticker: str, tf: str, found: list[dict], pusher, *,
-                 owner: SignalOwner | None = None) -> list[dict]:
+                 owner: SignalOwner | None = None, expected_settings: dict | None = None) -> list[dict]:
         if not found:
             return []
         rates = lines_bt.rates(ticker, tf)
@@ -478,6 +483,10 @@ class LineWatch:
             day = kst_day(sig.get("closed_at") or sig["at"])
             try:
                 with self.engine.begin() as conn:
+                    # A save during a market-data read may have replaced the rule that selected this signal.
+                    if expected_settings is not None and _read_settings(conn, lock=True) != expected_settings:
+                        self._due.clear()
+                        break
                     if not admit(sig, ticker, tf, self._day(conn, day), self._earlier(conn, day, tf)):
                         continue
                     inserted = conn.execute(insert(line_signals).values(
@@ -552,7 +561,7 @@ async def run_pass(watch: LineWatch, prices, pusher) -> int:
                 watch._due[(ticker, tf)] = min(plan.next_at, at + timedelta(seconds=TICK_SEC))
                 continue
             sent += len(await asyncio.to_thread(watch._scan_confirmed, ticker, tf, rule, sample, plan.expected.end,
-                                                pusher, owner=owner))
+                                                pusher, owner=owner, expected_settings=cfg))
         except Exception as exc:  # noqa: BLE001 - one rule's failure leaves the others
             log.warning("line signals %s failed: %s", tf, type(exc).__name__)
             watch._due[(ticker, tf)] = watch.clock() + timedelta(seconds=IDLE_SEC)

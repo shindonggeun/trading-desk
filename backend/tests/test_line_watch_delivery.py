@@ -116,6 +116,51 @@ def _mock_delivery(db_url, feed):
             notify.install([], None)
 
 
+@pytest.mark.parametrize("old_rule_mode", [False, True], ids=["common-60m", "symbol-10m"])
+def test_rule_change_during_fetch_cannot_send_a_stale_support_signal(db_url, monkeypatch, old_rule_mode):
+    feed = _FixedFeed("NQ=F", "5m", 5)
+    feed.move(SUPPORT_TOUCH, 10)
+    ticker = feed.ticker
+    rule = {"ticker": ticker, "timeframes": ["10m"], "side": "resistance", "enabled": True}
+
+    def detect(bars, tf, now=None, *, confirmed=False):
+        resistance = feed.index == NEXT_TOUCH
+        return [{"event": "touch", "rule": "touch_resistance" if resistance else "touch_support",
+                 "role": "channel_upper" if resistance else "channel_lower", "line": "합성 채널",
+                 "line_id": "fixture", "at": bars[-1]["at"], "price": 101.0, "line_price": 100.0}]
+
+    monkeypatch.setattr(line_signals, "detect", detect)
+    with _mock_delivery(db_url, feed) as (open_watch, requests):
+        watch, channels = open_watch()
+        try:
+            Auth(watch.engine, timedelta(hours=1), timedelta(hours=1)).create_user("fixture-owner", "fixture-password")
+            channels.set_prefs("telegram", True, {"line_signal": True, "tone_neutral": True})
+            old_rules = [{**rule, "side": "both"}] if old_rule_mode else None
+            watch.save({"enabled": True, "tickers": [ticker], "timeframes": ["60m"], "rules": old_rules})
+            # The API and analyst can use distinct watcher instances over the same persisted row.
+            editor = line_signals.LineWatch(watch.engine)
+
+            class SwitchingFeed:
+                async def candles(self, symbol, interval, count):
+                    editor.save({"rules": [rule]})
+                    if interval == "60m":
+                        stamp = feed.clock - timedelta(minutes=70)
+                        return {"bars": [{**HOURLY[0], "at": stamp.isoformat()}], "fetched_at": feed.clock.isoformat()}
+                    return await feed.candles(symbol, interval, count)
+
+            assert _run(watch, SwitchingFeed()) == 0
+            assert not requests and watch.recent() == []
+            assert watch.settings()["timeframes"] == ["60m"]  # retained for an explicit return to common mode
+            assert _run(watch, feed) == 0  # the new rule rejects the same support candidate
+
+            feed.move(NEXT_TOUCH, 10)
+            assert _run(watch, feed) == 1
+            assert len(requests) == 1
+            assert [(s["timeframe"], s["rule"]) for s in watch.recent()] == [("10m", "touch_resistance")]
+        finally:
+            watch.engine.dispose()
+
+
 @pytest.mark.parametrize(("ticker", "frame", "source_tf", "source_minutes", "count", "lag", "label"), [
     ("NQ=F", "10m", "5m", 5, 800, 10, "10분봉"),
     ("000660.KS", "10m", "5m", 5, 800, 20, "10분봉"),

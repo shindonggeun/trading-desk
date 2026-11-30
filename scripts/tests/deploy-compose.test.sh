@@ -7,14 +7,14 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/../deploy-compose.sh"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d)" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 REAL_DOCKER="$(command -v docker || true)"     # 맨 끝의 compose 파일 검사용(가짜 docker 를 PATH 에 넣기 전)
 
 # ---- 가짜 docker: 상태는 $STATE 아래 파일로 둔다
-mkdir -p "$TMP/bin"
-cat > "$TMP/bin/docker" <<'FAKE'
+mkdir -p "$TMP/bin" || exit 1
+cat > "$TMP/bin/docker" <<'FAKE' || exit 1
 #!/usr/bin/env bash
 set -u
 S="$STATE"; mkdir -p "$S/tags" "$S/img" "$S/ctr" "$S/net"
@@ -62,6 +62,7 @@ if [ "$1" = compose ]; then
       for svc in "${svcs[@]}"; do
         h=healthy; [ "$(label "$id")" != "${FAKE_BAD_REV:-}" ] || { h=unhealthy; rc=1; }
         echo "$id $h" > "$S/ctr/$svc"
+        printf "start %s %s\n" "$svc" "$(digest "$id")" >> "$S/transitions"
         mkdir -p "$S/role"; echo "${DESK_API_ROLE:-unset}" > "$S/role/$svc"     # 셸 환경으로 받은 api 역할
       done
       exit $rc ;;
@@ -98,7 +99,10 @@ case "$1" in
     case "$*" in
       *MigrationContext*) [ "${FAKE_SCHEMA_UNAPPLIED:-}" != "$svc" ] || exit 1 ;;
       *unfinished*) printf '%b\n' "${FAKE_UNFINISHED:-0}" ;;
-      *api/health*|*wget*http://127.0.0.1/*) [ "$(label "$id")" != "${FAKE_PROBE_BAD_REV:-}" ] || exit 1 ;;
+      *api/health*|*wget*http://127.0.0.1/*)
+        result=0; [ "$(label "$id")" != "${FAKE_PROBE_BAD_REV:-}" ] || result=1
+        printf "probe %s %s %s\n" "$svc" "$(digest "$id")" "$result" >> "$S/transitions"
+        exit "$result" ;;
       *) exit 0 ;;
     esac ;;
   logs)
@@ -111,7 +115,7 @@ case "$1" in
 esac
 exit 0
 FAKE
-chmod +x "$TMP/bin/docker"
+chmod +x "$TMP/bin/docker" || exit 1
 
 # ---- 가짜 소스 루트: compose · Dockerfile 이름만 있으면 된다
 SRC="$TMP/src"
@@ -123,6 +127,7 @@ printf '%s\n' "DESK_DOCKER_NETWORK='trading-desk-prod'" "DESK_DATABASE_URL='post
   "DESK_KIS_APP_KEY='k1'" "DESK_OTP_KEY='s3cr3t'" "DESK_MAX_CONCURRENT_RUNS='1'" > "$ENVF"
 
 export PATH="$TMP/bin:$PATH" STATE="$TMP/state" STABLE_SEC=0 WAIT_MIN=0 ENV_FILE="$ENVF"
+[ "$(command -v docker)" = "$TMP/bin/docker" ] || exit 1
 export FAKE_IMAGE=trading-desk-backend:prod FAKE_SERVICES=backend-prod
 
 prod_rev() { local id; id=$(cat "$STATE/tags/trading-desk-backend_prod"); cat "$STATE/img/$id.label"; }
@@ -254,6 +259,26 @@ check "health 실패 시 collector만 이전 이미지로 복구한다" \
 rc=$(FAKE_TOKEN_ISSUE=1 one "$next_sha" --service collector)
 check "collector 신규 토큰 발급 시 이전 이미지로 복구한다" \
   "2 collector-prod collector-prod $stable_sha" "$rc $(up_services) $(ctr_rev collector-prod)"
+
+# The analyst's no-unfinished-runs gate also applies to its scoped HTTP-failure recovery.
+cp "$STATE/ctr/backend-prod" "$STATE/api-before-analyst-rollback"
+cp "$STATE/ctr/collector-prod" "$STATE/collector-before-analyst-rollback"
+next_id=$(printf 'sha256:%064x' "$(sed 's/^img-//' "$STATE/tags/trading-desk-backend_$next_sha")")
+: > "$STATE/transitions"
+: > "$STATE/calls"
+rc=$(FAKE_PROBE_BAD_REV="$next_sha" one "$next_sha" --service analyst)
+check "analyst health fails and only analyst starts again on the previous image" \
+  "2 analyst-prod analyst-prod $stable_sha $stable_sha $stable_sha" "$rc $(up_services) $(current_revs)"
+check "analyst checks the failed image and then twice checks the restored image" \
+  "$(printf 'start analyst-prod %s\nprobe analyst-prod %s 1\nstart analyst-prod %s\nprobe analyst-prod %s 0\nprobe analyst-prod %s 0' \
+    "$next_id" "$next_id" "$stable_id" "$stable_id" "$stable_id")" "$(cat "$STATE/transitions")"
+check "analyst recovery finishes with the previous image running healthy" \
+  "$stable_id running healthy" "$(docker inspect -f '{{.Image}} {{.State.Status}} {{.State.Health.Status}}' cid-analyst-prod)"
+cmp -s "$STATE/api-before-analyst-rollback" "$STATE/ctr/backend-prod"
+check "analyst recovery preserves the API container state" 0 "$?"
+cmp -s "$STATE/collector-before-analyst-rollback" "$STATE/ctr/collector-prod"
+check "analyst recovery preserves the collector container state" 0 "$?"
+check "both analyst starts exclude dependencies" 2 "$(grep -c -- '--no-deps --pull never analyst-prod$' "$STATE/calls")"
 
 touch "$SRC/backend/desk/migrations/versions/0100_next.py"
 one "$schema_sha" --build-only >/dev/null

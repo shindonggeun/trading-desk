@@ -1254,10 +1254,12 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             failed: BaseException | None = None
             try:
                 got = await make_report(auto=True, slot=slot)
+            except reports.SlotAlreadyWritten:
+                got = "already_written"
             except Exception as exc:  # a failed pass must not stop the next one
                 log.exception("report failed")
                 failed, got = exc, "failed"
-            if got == "made":
+            if got in ("made", "already_written"):
                 report_failures["n"] = 0
                 return 0
             if got == "busy":

@@ -26,8 +26,8 @@ within a day; on a new day they start from the market's open (KRX 09:00, the US 
 daylight-saving switch would shift a 120m / 240m grid). Days, weeks, months and years go by the bar's own
 date (desk.market_calendar.bar_day: a Toss US daily bar is stamped at UTC midnight, Yahoo's at New York
 midnight). New US overnight bars use the session's trading date and keep the provider's stamp form.
-An estimate never rewrites a real bar: in the same
-bucket it is the price only (``price_only``).
+An estimate never rewrites a real bar: in the same bucket it is the price only (``price_only``), even
+if the latest provider response temporarily omits a bar this process already observed.
 
 Channels, trendlines, gaps and the trade map keep reading finished bars (#611); the live bar is for the eye.
 ``LiveBars.get`` answers from a short cache (``TTL_SEC``) and asks the sources at most once per key at a
@@ -114,6 +114,28 @@ def _period_start(d: date, interval: str) -> date:
     if interval == "1y":
         return d.replace(month=1, day=1)
     return d
+
+
+def _bar_bucket(bar: dict, ticker: str, interval: str) -> tuple | None:
+    try:
+        if interval in STEP_SEC:
+            return (_at(bar["at"]),)
+        return _period(bar_day(bar["at"], _kind(ticker) == "krx"), interval)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _source_bar_bucket(bar: dict, ticker: str, interval: str) -> tuple | None:
+    """Only retain a usable provider bar when a later response may omit it."""
+    if bar.get("estimated"):
+        return None
+    opening, high, low, close, volume = (bar.get(field) for field in ("open", "high", "low", "close", "volume"))
+    if not all(isinstance(value, (int, float)) and math.isfinite(value)
+               for value in (opening, high, low, close, volume)):
+        return None
+    if not 0 < low <= min(opening, close) <= max(opening, close) <= high or volume < 0:
+        return None
+    return _bar_bucket(bar, ticker, interval)
 
 
 def place(last_iso: str, now: datetime, interval: str, ticker: str, *, session: str = "regular") -> datetime | None:
@@ -289,6 +311,8 @@ class LiveBars:
         self._now = now or (lambda: datetime.now(UTC))
         self._cache: TTLCache[tuple[str, str], dict] = (TTLCache(CACHE_MAX, TTL_SEC, clock=clock) if clock
                                                          else TTLCache(CACHE_MAX, TTL_SEC))
+        # One provider bar per active chart. Bucket matching, rather than the response TTL, limits its reuse.
+        self._source_bars: TTLCache[tuple[str, str], tuple[tuple, dict, str | None]] = TTLCache(CACHE_MAX, math.inf)
         self._inflight: dict[tuple[str, str], asyncio.Future] = {}
 
     async def get(self, ticker: str, interval: str) -> dict:
@@ -324,6 +348,13 @@ class LiveBars:
         if cme_chart:
             actual = _last_yahoo_bar(base, interval, now)
             bars = [actual] if actual is not None else []
+        series_source = base.get("source")
+        key = (ticker, interval)
+        retained = self._source_bars.get(key)
+        if (bars and (bucket := _source_bar_bucket(bars[-1], ticker, interval)) is not None
+                and (retained is None or bucket >= retained[0])):
+            retained = (bucket, dict(bars[-1]), series_source)
+            self._source_bars.put(key, retained)
         if delayed:
             bar, state = (dict(bars[-1]), "updated") if bars else (None, "price_only")
         else:
@@ -333,6 +364,8 @@ class LiveBars:
                 can_move = await _trade_can_move_bar(ticker, interval, bars[-1]["at"], live, now)
             bar, state = merge(bars, live["price"], now, interval, ticker, live["estimated"], can_move,
                                session=live["session"])
+        if retained is not None and bar and bar.get("estimated") and _bar_bucket(bar, ticker, interval) == retained[0]:
+            bar, state, series_source = dict(retained[1]), "price_only", retained[2]
         try:
             age = max(0, round((now - _at(live["at"])).total_seconds()))
         except (TypeError, ValueError):
@@ -344,4 +377,4 @@ class LiveBars:
         return {"ticker": ticker, "interval": interval, "bar": bar, "state": state, "price": live["price"],
                 "source": live["source"], "estimated": live["estimated"], "live": live["live"],
                 "session": live["session"], "price_at": live["at"], "delay_sec": age,
-                "series_source": base.get("source"), "fetched_at": now.isoformat(timespec="seconds")}
+                "series_source": series_source, "fetched_at": now.isoformat(timespec="seconds")}

@@ -107,6 +107,7 @@ class Tick:
     change_pct: float | None
     received_at: str           # when the desk got it (UTC ISO)
     seen: float = field(default=0.0, compare=False)   # the same moment on the stream's clock
+    traded_at: str | None = None                     # exchange execution time, if the frame supplies it
 
 
 def market_of(ticker: str) -> str | None:
@@ -151,6 +152,20 @@ def parse_frame(raw: str) -> list[tuple[str, str, float, float | None]]:
     """A data frame ``0|tr_id|count|f^f^...`` -> [(tr_id, code, price, change_pct)].
     ``code`` is the 6-digit KRX code or the US symbol. Encrypted frames (``1|``, order notices)
     and anything malformed give []."""
+    return [(tr_id, code, price, rate) for tr_id, code, price, rate, _at in _parse_trades(raw)]
+
+
+def _trade_time(day: str, hour: str) -> str | None:
+    if len(day) != 8 or len(hour) != 6 or not (day + hour).isdecimal():
+        return None
+    try:
+        stamp = datetime.fromisoformat(day + "T" + hour).replace(tzinfo=KST)
+    except ValueError:
+        return None
+    return stamp.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def _parse_trades(raw: str) -> list[tuple[str, str, float, float | None, str | None]]:
     parts = raw.split("|", 3)
     if len(parts) != 4 or parts[0] != "0" or parts[1] not in (KR, US):
         return []
@@ -170,6 +185,8 @@ def parse_frame(raw: str) -> list[tuple[str, str, float, float | None]]:
             if size < 6:
                 continue
             code, price, rate = f[0], _num(f[2]), _num(f[5])
+            # BSOP_DATE and STCK_CNTG_HOUR are the KRX trade date and time.
+            at = _trade_time(f[33], f[1]) if size > 33 else None
         else:
             # KIS documents a leading RSYM ("DNASAAPL") that its own sample omits: it is there when
             # the first field is "D" + 3-letter market + the symbol in the second
@@ -177,8 +194,10 @@ def parse_frame(raw: str) -> list[tuple[str, str, float, float | None]]:
             if size < off + 14:
                 continue
             code, price, rate = f[off], _num(f[off + 10]), _num(f[off + 13])
+            # HDFSCNT0 KYMD and KHMS report this execution in Korea time.
+            at = _trade_time(f[off + 5], f[off + 6])
         if price and price > 0:
-            out.append((tr_id, code.strip().upper(), price, rate))
+            out.append((tr_id, code.strip().upper(), price, rate, at))
     return out
 
 
@@ -556,7 +575,7 @@ class KisStream:
                 raw = raw.decode("utf-8", "replace")
             if raw[:1] in ("0", "1"):
                 seen = self._clock()
-                stamp = datetime.now(UTC).isoformat(timespec="seconds")
+                stamp = self._now().astimezone(UTC).isoformat(timespec="seconds")
                 for e in parse_expected(raw):                  # #677 the pre-open hour's expected trades
                     name = (f"index:{PREMARKET_INDEXES.get(e['code'])}" if e["tr_id"] == INDEX_EXP
                             else f"nxt:{e['code']}")
@@ -564,10 +583,10 @@ class KisStream:
                         self._expected[name] = {"price": e["price"], "change": e["change"], "rate": e["rate"],
                                                 "time": e["hhmmss"],
                                                 "at": self._now().astimezone(KST).isoformat(timespec="seconds")}
-                for tr_id, code, price, rate in parse_frame(raw):
+                for tr_id, code, price, rate, traded_at in _parse_trades(raw):
                     ticker = self._codes.get((tr_id, code))
                     if ticker and ticker in self._subs:
-                        self._ticks[ticker] = Tick(price, rate, stamp, seen)
+                        self._ticks[ticker] = Tick(price, rate, stamp, seen, traded_at)
                         if self.on_tick is not None:
                             try:
                                 self.on_tick(ticker, self._ticks[ticker])

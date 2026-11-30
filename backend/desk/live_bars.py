@@ -12,6 +12,8 @@ rules (desk.api /api/estimates, #250 · #283):
   auction; US - a KIS trade, then a Toss price that has moved off the close), else the Binance estimate;
 - closed: the Binance estimate (own contract, a proxy or a leveraged base), marked ``estimated``.
 - No trade and no estimate: the last price there is, ``live`` false - it never opens or moves a bar.
+- An intraday stock or ETF trade can move a bar only when its execution time falls in the current
+  session and bucket. A quote with just a desk read or receipt time can still show a price.
 
 NQ=F and ES=F follow the CME clock. While Globex trades there is no live feed for these contracts here:
 show Yahoo's original bars on their own timestamps and use the delayed 1-minute close as the price.
@@ -43,6 +45,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from . import sessions
 from .estimate import futures_open
 from .market_calendar import bar_day
 from .ttl_cache import TTLCache
@@ -166,8 +169,24 @@ def merge(bars: list[dict], price: float, now: datetime, interval: str, ticker: 
     return bar, "appended"
 
 
-def _row(price, source, at, session, estimated=False, live=True) -> dict:
-    return {"price": price, "source": source, "at": at, "session": session, "estimated": estimated, "live": live}
+def _row(price, source, at, session, estimated=False, live=True, *, traded_at=None) -> dict:
+    return {"price": price, "source": source, "at": at, "session": session, "estimated": estimated, "live": live,
+            "traded_at": traded_at}
+
+
+async def _trade_can_move_bar(ticker: str, interval: str, last_at: str, trade: dict, now: datetime) -> bool:
+    try:
+        traded_at = datetime.fromisoformat(trade["traded_at"])
+        if traded_at.tzinfo is None or traded_at > now:
+            return False
+        if place(last_at, traded_at, interval, ticker) != place(last_at, now, interval, ticker):
+            return False
+    except (TypeError, ValueError):
+        return False
+    # First select the current source/session using the board's rules. The local exchange clock
+    # then prevents a late print from a different session from entering this session's bar.
+    current = await sessions.session(None, ticker, now)
+    return current == trade["session"] == await sessions.session(None, ticker, traded_at)
 
 
 async def _estimate(ticker: str, estimator):
@@ -237,18 +256,18 @@ async def live_price(ticker: str, prices, estimator, session_of, watch=None, off
         if session not in ("pre", "post"):
             hour = (now or datetime.now(UTC)).astimezone(KST).hour
             session = "pre" if hour < 9 else "post"
-        return _row(est.estimate, "nxt", est.fetched_at, session)
+        return _row(est.estimate, "nxt", est.fetched_at, session, traded_at=getattr(est, "anchor_at", None))
     if est is not None and est.market_state == "open":
         session = "regular"
     if session == "regular" and not (ticker.upper().endswith("=F") and est is not None):
         if watch is not None:
             watch(ticker)                      # the KIS stream takes it up for the next asks
         q = await prices.quote(ticker)
-        return _row(q.price, q.source, q.fetched_at, session)
+        return _row(q.price, q.source, q.fetched_at, session, traded_at=getattr(q, "traded_at", None))
     if session in OFF_HOURS and off_hours is not None:
         got = await off_hours(ticker, session, est.last_close if est is not None else None)
         if got is not None:
-            return _row(got["price"], got["source"], got["at"], session)
+            return _row(got["price"], got["source"], got["at"], session, traded_at=got.get("traded_at"))
     if est is not None:
         return _row(est.estimate, "binance-estimate", est.fetched_at, session, estimated=True)
     q = await prices.quote(ticker)            # nothing trades and no contract: the last price there is
@@ -303,7 +322,11 @@ class LiveBars:
         if delayed:
             bar, state = (dict(bars[-1]), "updated") if bars else (None, "price_only")
         else:
-            bar, state = merge(bars, live["price"], now, interval, ticker, live["estimated"], live["live"])
+            can_move = live["live"]
+            if bars and can_move and not live["estimated"] and interval in STEP_SEC and _kind(ticker) in OPEN:
+                now = self._now()
+                can_move = await _trade_can_move_bar(ticker, interval, bars[-1]["at"], live, now)
+            bar, state = merge(bars, live["price"], now, interval, ticker, live["estimated"], can_move)
         try:
             age = max(0, round((now - _at(live["at"])).total_seconds()))
         except (TypeError, ValueError):

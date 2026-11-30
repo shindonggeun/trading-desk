@@ -929,8 +929,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         market_bus.BUS.expect("futures", lambda: futures_open(datetime.now(UTC)))
         market_bus.BUS.expect("flow", lambda: premarket_window(datetime.now(UTC)) or futures_open(datetime.now(UTC)))
         if kis_feed is not None:
-            # source_at stays None: a KIS trade carries no exchange time here, and received_at is the desk's own
-            # (to the second) - as a source stamp it would show up as a fake source lag in /api/status (#690)
+            # The quote SSE keeps source_at unset. received_at is the desk's own clock and would show up
+            # as a fake source lag in /api/status (#690). Chart execution timestamps stay internal.
             kis_feed.on_tick = lambda ticker, tick: market_bus.publish(
                 "quote", ticker, kis_quote(ticker, tick).to_dict(), "kis")
         # #688 only a process that runs the runs it is handed (all) fails what its predecessor left; the analyst
@@ -3700,12 +3700,15 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         market = kis_stream.market_of(ticker)
         if market == "KR" and session in ("pre", "post"):
             if (nxt := await _nxt_today(ticker)) is not None:
-                return {"price": nxt[0], "source": "nxt", "at": nxt[1].isoformat(timespec="seconds")}
+                at = nxt[1].isoformat(timespec="seconds")
+                return {"price": nxt[0], "source": "nxt", "at": at, "traded_at": at}
             if session == "post" and (ot := await _krx_overtime(ticker)) is not None:
-                return {"price": ot.price, "source": "krx-overtime", "at": ot.traded_at.isoformat(timespec="seconds")}
+                at = ot.traded_at.isoformat(timespec="seconds")
+                return {"price": ot.price, "source": "krx-overtime", "at": at, "traded_at": at}
         if market == "US" and session in ("pre", "post", "overnight"):
             if (tick := _off_hours_trade(ticker)) is not None:
-                return {"price": tick.price, "source": "kis", "at": tick.received_at}
+                return {"price": tick.price, "source": "kis", "at": tick.received_at,
+                        "traded_at": getattr(tick, "traded_at", None)}
             if (q := await _toss_off_hours(ticker, close)) is not None:
                 return {"price": q.price, "source": "toss", "at": q.fetched_at}
         return None

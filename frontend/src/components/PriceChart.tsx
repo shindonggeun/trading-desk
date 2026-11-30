@@ -42,7 +42,7 @@ import PatternCard, { patternKey } from "./PatternCard";
 import { clipPath, ConeShade, directionLabel, OUTLOOK_PERIODS, outlookCone } from "./chartOutlook";
 import { css, useColorScheme } from "../chartColors";
 import { every, usePoll } from "../poll";
-import { delayText, LIVE_NOTE, liveLabel, liveMs, useInView } from "../liveBar";
+import { chartTailBar, delayText, LIVE_NOTE, liveLabel, liveMs, useInView } from "../liveBar";
 import ChartReadPanel from "./ChartReadPanel";
 import ChartDrawingPanel, { type DrawingQuote } from "./ChartDrawingPanel";
 import WeeklyDrawdownGuide from "./WeeklyDrawdownGuide";
@@ -450,7 +450,7 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
     const { series, volume, rows, intraday } = drawn;
     const time = (k: Key) => (intraday ? (k as UTCTimestamp) : (k as Time));
     let prev = painted.current?.drawn === drawn ? painted.current : null;
-    const bar = live.state === "price_only" ? null : live.bar;
+    const bar = chartTailBar(live, intraday);
     const key = bar ? (intraday ? kstStamp(bar.at) : kstDay(bar.at)) : null;
     const saved = beforeEstimate.current?.drawn === drawn ? beforeEstimate.current : null;
     if (!saved) beforeEstimate.current = null;
@@ -467,7 +467,7 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
       return;
     }
     // 체결이 멈췄다(장 마감 · 추정만) — 진행 중으로 칠했던 봉을 보통 색으로(같은 봉이면 서버의 마지막 값으로)
-    if (!bar && prev) {
+    if (prev && (!bar || (live.state === "price_only" && key !== null && key < prev.key))) {
       const same = live.bar && (intraday ? kstStamp(live.bar.at) : kstDay(live.bar.at)) === prev.key;
       try {
         series.update({ time: time(prev.key), ...ohlc(same && live.bar ? live.bar : prev.bar) });
@@ -485,7 +485,8 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
             beforeEstimate.current = { drawn, painted: prev, candles: series.data(), volume: volume.data() };
           }
           const c = css(bar.close >= bar.open ? "--up" : "--down");
-          series.update({ time: time(key), ...ohlc(bar), color: live.live === false ? c : withAlpha(c, 0.35),
+          const overlay = live.state !== "price_only" && live.live !== false;
+          series.update({ time: time(key), ...ohlc(bar), color: overlay ? withAlpha(c, 0.35) : c,
             borderColor: c, wickColor: c });
           if (bar.volume > 0) volume.update({ time: time(key), value: bar.volume, color: withAlpha(c, 0.33) });
           painted.current = { drawn, key, bar };

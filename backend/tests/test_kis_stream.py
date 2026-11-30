@@ -24,7 +24,7 @@ from desk.broker.kis_stream import (
     parse_frame,
 )
 from desk.broker.mock import MockBroker
-from desk.prices import PriceSource
+from desk.prices import PriceSource, kis_quote
 from desk.settings import Settings
 
 REGULAR_SESSION = datetime(2026, 11, 9, 15, 0, tzinfo=UTC)    # Monday 10:00 New York
@@ -53,6 +53,57 @@ def test_parse_domestic_and_overseas_frames():
     assert [r[1:3] for r in two] == [("005930", 71900.0), ("000660", 180000.0)]
     assert parse_frame(_frame(US, _us())) == [(US, "SOXL", 31.25, -2.1)]
     assert parse_frame(_frame(US, _us(rsym=True))) == [(US, "SOXL", 31.25, -2.1)]
+
+
+@pytest.mark.parametrize("rsym", [False, True])
+def test_execution_timestamp_survives_the_us_stream_and_stays_out_of_public_quotes(rsym):
+    from desk.live_bars import LiveBars
+    from tests.test_live_bars import Estimator, _bar, _session
+
+    frame = _us(rsym=rsym)
+    off = int(rsym)
+    frame[off + 5], frame[off + 6] = "20261124", "000459"  # 10:04:59 New York, previous 5m bucket
+    now = datetime(2026, 11, 23, 15, 5, 4, tzinfo=UTC)
+    received_at = now - timedelta(seconds=2)
+    stream = KisStream("fake", "fake", now=lambda: received_at)
+    stream._codes[(US, "SOXL")] = "SOXL"
+    stream._subs["SOXL"] = (US, "DAMSSOXL")
+    socket = FakeSocket()
+
+    class ChartPrices:
+        async def candles(self, *_args):
+            return {"source": "yahoo", "bars": [last]}
+
+        async def quote(self, ticker):
+            return kis_quote(ticker, stream._ticks[ticker])
+
+    last = _bar(now.replace(minute=0, second=0))
+
+    async def go():
+        await socket.inbox.put(_frame(US, frame))
+        await socket.inbox.put(EOFError())
+        with pytest.raises(EOFError):
+            await stream._read(socket)
+        quote = await ChartPrices().quote("SOXL")
+        assert quote.traded_at == "2026-11-23T15:04:59+00:00"
+        assert quote.fetched_at == "2026-11-23T15:05:02+00:00"
+        assert "traded_at" not in quote.to_dict()
+        chart = LiveBars(ChartPrices(), Estimator("open"), _session("regular"), now=lambda: now)
+        return await chart.get("SOXL", "5m")
+
+    got = asyncio.run(go())
+    assert got["state"] == "price_only" and got["bar"] == last and got["price"] == 31.25
+
+
+def test_trade_timestamp_requires_a_complete_valid_date_for_both_frame_formats():
+    kr = _kr()
+    kr[33] = "20261123"
+    assert kis_stream._parse_trades(_frame(KR, kr))[0][-1] == "2026-11-23T00:33:54+00:00"
+    kr[33] = ""
+    assert kis_stream._parse_trades(_frame(KR, kr))[0][-1] is None
+    us = _us()
+    us[5], us[6] = "20260230", "120000"
+    assert kis_stream._parse_trades(_frame(US, us))[0][-1] is None
 
 
 @pytest.mark.parametrize("raw", ["1|H0STCNT0|001|cipher", "0|H0STCNT0|abc|x", "0|H0STCNT0|002|a^b^c",

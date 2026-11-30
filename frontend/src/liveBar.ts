@@ -9,6 +9,13 @@ import type { CandleLive } from "./api";
 /** 분봉은 3초, 일봉 이상은 5초(서버가 2초 캐시하고 원천은 키마다 한 번만 묻는다) */
 export const liveMs = (intraday: boolean) => (intraday ? 3_000 : 5_000);
 
+/** A quote kept out of an intraday candle can still carry the source's original candle. */
+export function chartTailBar(live: CandleLive, intraday: boolean): CandleLive["bar"] {
+  if (live.state !== "price_only") return live.bar;
+  if (intraday && live.live !== false && !live.estimated && !live.bar?.estimated) return live.bar;
+  return null;
+}
+
 export const LIVE_SOURCE_KO: Record<string, string> = {
   kis: "실시간 · 한투",
   toss: "토스",

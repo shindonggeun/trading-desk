@@ -229,6 +229,57 @@ def test_the_futures_card_preserves_the_collectors_completed_read_time(redis, mo
         assert value["investors"] == snapshot["investors"]
 
 
+def test_option_baselines_survive_collector_restart_and_the_card_reads_the_shared_comparison(redis, monkeypatch):
+    from tests import test_option_flow as option
+
+    async def go():
+        now = [datetime(2026, 11, 6, 15, 46, tzinfo=KST)]  # Friday close
+        answers = dict(option.ANSWERS)
+        friday = option._flow(answers, now=lambda: now[0])
+        close = (await friday.get(fresh=True))["options"]
+        await friday.aclose()
+
+        monkeypatch.setattr(sc, "_build_id", lambda: "second-build")
+        now[0] = now[0].replace(day=9, hour=8, minute=40)
+        preopen = option._flow(answers, now=lambda: now[0])
+        try:
+            assert (await preopen.get())["options"] == close  # cold API, [0403] still repeats Friday
+            assert len(redis.keys("td:option_flow:*")) == 1
+        finally:
+            await preopen.aclose()
+
+        now[0] = now[0].replace(hour=9, minute=0)
+        answers["OC01"] = {**option.CALL_OUT, "output": [{**option.CALL_OUT["output"][0], "frgn_ntby_tr_pbmn": "1400"}]}
+        answers["OP01"] = option._put("2500", "-650")
+        monday = option._flow(answers, now=lambda: now[0])
+        opening = (await monday.get(fresh=True))["options"]
+        await monday.aclose()
+
+        monkeypatch.setattr(sc, "_build_id", lambda: "new-build")
+        now[0] = now[0].replace(hour=11)
+        answers["OP01"] = option._put("2400", "-650")
+        collector = option._flow(answers, now=lambda: now[0])
+        api_calls = []
+        card = option._flow(answers, calls=api_calls, now=lambda: now[0])
+        try:
+            snapshot = (await collector.get(fresh=True))["options"]
+            assert snapshot["comparison"] == {
+                "trade_date": "2026-11-09",
+                "intraday": {"baseline_as_of": opening["as_of"], "foreign_delta_mn": -100.0,
+                             "institution_delta_mn": 0.0},
+                "previous_session": {"baseline_as_of": close["as_of"], "foreign_delta_mn": 100.0,
+                                     "institution_delta_mn": 50.0},
+            }
+            assert (await card.get())["options"] == snapshot
+            assert api_calls == []
+            assert len(redis.keys("td:option_flow:*")) == 2  # Friday close and Monday open, each stored once
+        finally:
+            await collector.aclose()
+            await card.aclose()
+
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("redis_failure", ["stale_replay", "unavailable"])
 def test_the_futures_card_checks_the_source_when_redis_has_no_usable_value(redis, monkeypatch, redis_failure):
     from desk import futures_flow as ff

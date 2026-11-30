@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { percent } from "../format";
 import {
   watchboardCalendarPoints, watchboardChartHref, watchboardSegments, type CalendarPoint,
@@ -264,13 +265,14 @@ function ComparisonPlot({ series }: { series: { ticker: string; index: number; p
   );
 }
 
-export default function MarketWatchboardPanel({ group, onGroupChange, data, loading, error, onRetry }: {
+export default function MarketWatchboardPanel({ group, onGroupChange, data, loading, error, onRetry, diagnosis }: {
   group: WatchboardGroup;
   onGroupChange: (group: WatchboardGroup) => void;
   data: WatchboardResponse | null;
   loading: boolean;
   error: string | null;
   onRetry: () => void;
+  diagnosis?: ReactNode;
 }) {
   const current = data?.group === group ? data : null;
   return (
@@ -287,6 +289,7 @@ export default function MarketWatchboardPanel({ group, onGroupChange, data, load
           ))}
         </div>
       </header>
+      {diagnosis}
       {loading ? <p className="card muted" role="status">시장 자료를 불러오는 중입니다.</p>
         : error ? <div className="card watchboard-error"><p className="error" role="alert">{error}</p>
           <button type="button" className="secondary" onClick={onRetry}>다시 시도</button></div>

@@ -146,6 +146,96 @@ def _wanted(redis, wants: dict):
     demand.configure("collector")
 
 
+def test_an_extended_wanted_set_keeps_collection_running_through_rollback(redis, clock, monkeypatch, caplog):
+    # Newer API writes namespaces that the collector has no periods or handlers for.
+    with monkeypatch.context() as api:
+        api.setitem(demand.EVERY, "future_kind", 10.0)
+        api.setitem(demand.EVERY, "other_future_kind", 10.0)
+        _wanted(redis, {"future_kind": ["PRIVATE"], "other_future_kind": ["X"],
+                        "quote": ["005930", "NVDA"], "futures_quote": ["F:quote"]})
+
+    quotes, futures = [], []
+
+    async def batch(keys):
+        quotes.append(set(keys))
+        return {"NVDA"} if len(quotes) == 1 else set()
+
+    async def future(key):
+        futures.append(key)
+
+    async def serve():
+        return await demand.serve({"futures_quote": future}, batch={"quote": batch})
+
+    with caplog.at_level("INFO", logger=demand.__name__):
+        assert asyncio.run(serve()) == 2
+    messages = [r.getMessage() for r in caplog.records if "unsupported" in r.getMessage()]
+    assert messages == ["demand: skipped 2 unsupported namespaces"]
+    assert quotes == [{"005930", "NVDA"}] and futures == ["F:quote"]
+    assert demand.stats()["collecting"] == 3 and demand.stats()["failed"] == 1
+
+    # Legacy API replaces the set during rollback. Keep the prior due and backoff times.
+    assert asyncio.run(sc.aput(demand.WANT_NS, demand.WANT_KEY,
+                               {"quote": ["005930", "NVDA"], "futures_quote": ["F:quote"]}, demand.WANT_TTL))
+    assert asyncio.run(serve()) == 0
+    clock[0] += demand.EVERY["quote"]
+    assert asyncio.run(serve()) == 1 and quotes[-1] == {"005930"}
+    clock[0] += demand.EVERY["quote"]
+    assert asyncio.run(serve()) == 3 and quotes[-1] == {"005930", "NVDA"}
+    assert futures == ["F:quote", "F:quote"]
+    assert demand.stats()["served"] == 6 and demand.stats()["failed"] == 1
+
+
+def test_the_collector_validates_supported_entries_and_caps_their_aggregate(redis):
+    demand.configure("collector")
+    for supported, expected in [
+        ({"quote": ["005930", "005930"]}, {"quote": ["005930"]}),
+        ({"quote": ["005930"], "futures_quote": [1]}, {}),
+        ({"quote": ["005930"] * demand.MAX_KEYS, "futures_quote": ["F:quote"]}, {}),
+    ]:
+        # A namespace this collector does not implement can carry a shape it does not understand.
+        wanted = {"future_kind": {"keys": ["UNSUPPORTED"]}, **supported}
+        assert asyncio.run(sc.aput(demand.WANT_NS, demand.WANT_KEY, wanted, demand.WANT_TTL))
+        assert asyncio.run(demand.read()) == expected
+
+
+def test_a_restarted_collector_resumes_mixed_wants_until_redis_expiry(redis, clock):
+    demand.configure("collector")
+    wanted = {"quote": ["005930"], "future_kind": ["IGNORED"]}
+    assert asyncio.run(sc.aput(demand.WANT_NS, demand.WANT_KEY, wanted, demand.WANT_TTL))
+    redis_key = sc._key(demand.WANT_NS, demand.WANT_KEY)
+    assert 0 < redis.pttl(redis_key) <= demand.WANT_TTL * 1000
+    calls = []
+
+    async def quote(key):
+        calls.append(key)
+
+    handlers = {"quote": quote}
+    assert asyncio.run(demand.serve(handlers)) == 1
+    assert asyncio.run(demand.serve(handlers)) == 0
+
+    # A fresh collector has no schedule, but the API's sealed Redis entry still exists.
+    demand.configure("collector")
+    assert asyncio.run(demand.serve(handlers)) == 1
+    assert demand.stats()["collecting"] == 1
+
+    assert redis.pexpireat(redis_key, 0)  # advance this entry's Redis expiry without a wall-clock sleep
+    clock[0] += demand.EVERY["quote"]
+    assert asyncio.run(demand.serve(handlers)) == 0
+    assert demand.stats()["collecting"] == 0
+
+    assert asyncio.run(sc.aput(demand.WANT_NS, demand.WANT_KEY, wanted, demand.WANT_TTL))
+    assert asyncio.run(demand.serve(handlers)) == 1
+    assert calls == ["005930", "005930", "005930"]
+
+
+def test_wants_are_isolated_by_build_even_with_the_same_redis(redis, monkeypatch):
+    _wanted(redis, {"quote": ["005930"]})
+    with monkeypatch.context() as other:
+        other.setattr(sc, "BUILD", "a-different-build")
+        assert asyncio.run(demand.read()) == {}
+    assert asyncio.run(demand.read()) == {"quote": ["005930"]}
+
+
 def test_the_collector_serves_each_key_on_its_period(redis, clock):
     _wanted(redis, {"quote": ["005930", "NVDA"], "futures_quote": ["F:quote"]})
     calls = []

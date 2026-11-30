@@ -140,19 +140,25 @@ def _valid(value: object) -> dict[str, list[str]]:
         return {}
     out: dict[str, list[str]] = {}
     total = 0
+    unsupported = 0
     for ns, keys in value.items():
-        if ns not in EVERY or not isinstance(keys, list):
+        # Adding a namespace to the wanted set must not stop older readers of that set.
+        if ns not in EVERY:
+            unsupported += 1
+            continue
+        if not isinstance(keys, list):
             return {}
-        for k in keys:
-            if not isinstance(k, str) or not 0 < len(k) <= MAX_KEY_CHARS:
-                return {}
         total += len(keys)
+        if total > MAX_KEYS or any(not isinstance(k, str) or not 0 < len(k) <= MAX_KEY_CHARS for k in keys):
+            return {}
         out[ns] = list(dict.fromkeys(keys))
-    return out if total <= MAX_KEYS else {}
+    if unsupported:
+        log.info("demand: skipped %d unsupported namespaces", unsupported)
+    return out
 
 
 async def read() -> dict[str, list[str]]:
-    """collector: the wanted keys by namespace ({} when none, or the value is not one the api wrote)."""
+    """collector: the wanted keys in supported namespaces. Malformed supported entries invalidate the set."""
     hit = await shared_cache.aget(WANT_NS, WANT_KEY)
     return _valid(hit[0]) if hit else {}
 

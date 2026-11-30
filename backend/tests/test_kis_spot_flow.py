@@ -229,6 +229,38 @@ def test_toss_failing_shows_kis_only_once_it_passed_a_check_today():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("market", ["KOSPI", "KOSDAQ"])
+def test_rejected_kis_value_cannot_return_during_a_later_toss_outage(market):
+    now = [_at(10, 0)]
+    toss, kis = TossBroker(), FakeKis()
+    flow = MarketFlow(toss, clock=lambda: 0, now=lambda: now[0], kis=kis)
+
+    async def read():
+        return await flow.get(market, "1d", 5, fresh=True)
+
+    async def scenario():
+        assert (await read())["records"][0]["source"] == "kis"
+        kis.answer, now[0] = _answer(30_000_000), _at(10, 1)
+        rejected = await read()
+        assert rejected["records"][0].get("source") is None
+        assert rejected["freshness"]["source_updated_at"] == datetime.fromisoformat(toss.updated).astimezone(UTC).isoformat()
+
+        toss.fail, now[0] = True, _at(10, 2)
+        outage = await read()
+        assert outage["error"] and outage["records"] == []
+        assert outage["freshness"]["source_updated_at"] is None
+        cached = await flow.get(market, "1d", 5)
+        assert cached["records"] == rejected["records"]
+        assert cached["freshness"]["source_updated_at"] == rejected["freshness"]["source_updated_at"]
+
+        toss.fail, kis.answer, now[0] = False, _answer(), _at(10, 3)
+        assert (await read())["records"][0]["source"] == "kis"
+        toss.fail, now[0] = True, _at(10, 4)
+        assert (await read())["records"][0]["source"] == "kis"
+
+    asyncio.run(scenario())
+
+
 def test_pre_market_kis_is_used_but_not_yesterdays_totals(caplog):
     caplog.set_level("INFO", logger="desk.market_flow")
     pre = asyncio.run(MarketFlow(TossBroker(buy=20_000_000_000), now=lambda: _at(8, 30),

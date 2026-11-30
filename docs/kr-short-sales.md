@@ -89,7 +89,13 @@ python -m pytest -q tests/test_kr_short_sales_compare.py tests/test_kr_short_sal
 | `ticker`, `observed_at` | `005930.KS`처럼 시장 접미사가 붙은 종목 코드와 어댑터 재현 시각. 시각은 `+09:00` 등 시간대를 포함한다. |
 | `kis_response`, `kis_scope` | 동작 확인에 필요한 KIS `output2`와 증거로 확인한 거래 범위. `krx_regular`(KRX 정규장), `krx_all`(KRX 전체), `krx_nxt_all`(KRX·NXT 합산 전체)을 구분한다. 범위를 입증할 수 없으면 생략한다. `rt_cd`가 있으면 성공 코드 0일 때만 거래 행을 사용한다. |
 | `krx_trade` | 동일 종목의 KRX 거래일(`as_of`), `ticker`, `scope`, 금액 `unit`(`KRW`·`thousand_KRW`·`million_KRW`), 공매도·전체 거래대금 정수(`short_value`, `total_value`), 공표 비중(`ratio_pct`). 반올림된 금액만 있으면 원 단위 대조에 한계가 있음을 기록한다. |
-| `balance_input`, `krx_balance` | 별도 잔고 기준일(`as_of`)과 공표 비중(`ratio_pct`), `unit: "percent"`, `scope: "reportable_net_short"`. 양쪽에 원천에서 확인한 `ticker`를 기록한다. `balance_input`에는 공표 여부(`published`)도 넣는다. 종목 코드가 없거나 다른 잔고 입력은 대조할 수 없으며, 연결된 잔고 입력이 없으면 `balance_input`을 생략한다. |
+| `balance_input`, `krx_balance` | 별도 잔고 기준일(`as_of`)과 공표 비중(`ratio_pct`), `unit: "percent"`, `scope: "reportable_net_short"`. 양쪽에 원천에서 확인한 `ticker`와 시간대가 포함된 ISO 8601 공표 시각(`published_at`)을 적는다. `balance_input`에는 공표 여부(`published`)도 넣는다. 종목 코드가 없거나 다른 잔고 입력은 대조할 수 없으며, 연결된 잔고 입력이 없으면 `balance_input`을 생략한다. |
+
+잔고 양쪽의 공표 시각이 서로 달라도 각 공표일이 KST 잔고 기준일 이후 또는 당일이고,
+두 공표 시각 모두 `observed_at`까지 도달했으면 비중을 대조한다. 기준일보다 빠른 공표는
+`publication_before_as_of`, 재현 시각보다 늦은 공표는 `publication_after_observation`으로 표시한다.
+공표 시각이 빠진 기존 파일도 읽을 수 있으며, 시각을 확인할 수 없는 잔고는
+`publication_unconfirmed`로 표시한다. 거래 비중은 별도로 대조한다.
 
 도구는 KIS 파서와 실제 포지셔닝 어댑터를 고정 시각으로 실행한다. 거래 금액은 원으로 맞춰 분자와
 분모를 각각 대조하고, 비중은 KRX 두 자리 표시를 기준으로 0.005%p 이내를 일치로 본다. 잔고는

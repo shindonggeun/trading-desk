@@ -27,6 +27,7 @@
     "scope": "reportable_net_short",
     "unit": "percent",
     "ratio_pct": 0.42,
+    "published_at": "2026-11-24T16:05:00+09:00",
     "published": true
   },
   "krx_balance": {
@@ -34,6 +35,7 @@
     "as_of": "2026-11-20",
     "scope": "reportable_net_short",
     "unit": "percent",
-    "ratio_pct": 0.42
+    "ratio_pct": 0.42,
+    "published_at": "2026-11-24T07:00:00+00:00"
   }
 }

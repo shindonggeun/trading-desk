@@ -1,7 +1,7 @@
 """Domestic short-sale publication tests with synthetic, already-normalized KRX rows."""
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import partial
 
 import pytest
@@ -341,6 +341,80 @@ def test_kis_rows_without_kis_own_share_fail_closed_and_a_good_duplicate_wins():
     assert by_day[WEDNESDAY] == TradeRow(WEDNESDAY, None, None)
     assert by_day[TUESDAY] == TradeRow(TUESDAY, 1, 100_000_000_000)
     assert by_day[day] == TradeRow(day, 3_180_000_000, 100_000_000_000)
+
+
+@pytest.mark.parametrize(("short", "total"), [(3_000, 100_000), (0, 100_000), (0, 0)])
+@pytest.mark.parametrize(("partial_short", "partial_total"), [
+    (1_000, ""), ("", 0), (1_000, 0),
+], ids=["missing-total", "missing-short-with-zero-total", "positive-short-with-zero-total"])
+def test_a_complete_kis_row_wins_over_an_incomplete_same_date_row(short, total, partial_short, partial_total):
+    incomplete = kis_row(THURSDAY, 0, 0)
+    incomplete.update(ssts_tr_pbmn=str(partial_short), acml_tr_pbmn=str(partial_total))
+    complete = kis_row(THURSDAY, short, total)
+    for rows in ([incomplete, complete, complete], [complete, incomplete, complete]):
+        assert parse_kis_trades({"output2": rows}) == [TradeRow(THURSDAY, short, total)]
+
+
+@pytest.mark.parametrize("short", ["", "1000"])
+def test_kis_zero_denominator_with_an_incomplete_amount_stays_visible_without_a_complete_row(short):
+    zero_denominator = {**kis_row(THURSDAY, 0, 0), "ssts_tr_pbmn": short}
+    missing = {**zero_denominator, "acml_tr_pbmn": ""}
+    for rows in ([zero_denominator], [missing, zero_denominator], [zero_denominator, missing]):
+        kis = FakeKis({"output2": rows})
+        result = asyncio.run(connect(kis).get("005930.KS", now=at(THURSDAY)))
+        assert result["status"] == "zero_denominator"
+        assert result["trade"]["history"][-1] == {
+            "as_of": "2026-10-08", "ratio_pct": None, "status": "zero_denominator",
+        }
+
+
+@pytest.mark.parametrize("swap", [False, True], ids=["old-first", "correction-first"])
+def test_kis_conflicting_same_date_rows_remain_missing_after_another_duplicate(swap):
+    old, corrected = kis_row(THURSDAY, 1_000, 100_000), kis_row(THURSDAY, 3_000, 100_000)
+    first, second = (corrected, old) if swap else (old, corrected)
+    rows = parse_kis_trades({"output2": [first, second, first]})
+    assert rows == [TradeRow(THURSDAY, None, None)]
+
+
+def test_kis_conflicting_current_rows_retry_until_a_clean_correction_is_reported():
+    clock = [0.0]
+    previous = kis_row(WEDNESDAY, 2_000, 100_000)
+    original = kis_row(THURSDAY, 1_000, 100_000)
+    corrected = kis_row(THURSDAY, 3_000, 100_000)
+    kis = FakeKis(
+        {"output2": [original, previous]},
+        {"output2": [original, corrected, previous]},
+        {"output2": [corrected, previous]},
+    )
+    service = KrxShortSales(kis_source(kis), balances=False, name="kis", clock=lambda: clock[0])
+
+    async def run():
+        async def fetch():
+            now = at(THURSDAY, 20, 10) + timedelta(seconds=clock[0])
+            result = await service.get("005930.KS", now=now)
+            return result["trade"]
+
+        first = await fetch()
+        assert first["latest"] == {"as_of": "2026-10-08", "ratio_pct": 1.0, "status": "available"}
+
+        clock[0] = 15 * 60
+        ambiguous = await fetch()
+        assert ambiguous["status"] == "no_data" and ambiguous["stale"]
+        assert ambiguous["latest"] == {"as_of": "2026-10-07", "ratio_pct": 2.0, "status": "available"}
+        assert ambiguous["history"][-1] == {"as_of": "2026-10-08", "ratio_pct": None, "status": "no_data"}
+
+        clock[0] += 59
+        assert await fetch() == ambiguous
+        assert len(kis.calls) == 2
+
+        clock[0] += 1
+        clean = await fetch()
+        assert clean["status"] == "available" and not clean["stale"]
+        assert clean["latest"] == {"as_of": "2026-10-08", "ratio_pct": 3.0, "status": "available"}
+        assert len(kis.calls) == 3
+        assert all(params["FID_INPUT_DATE_2"] == "20261008" for _, _, params in kis.calls)
+
+    asyncio.run(run())
 
 
 def test_connect_uses_kis_when_the_client_exists():

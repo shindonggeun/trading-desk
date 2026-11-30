@@ -29,7 +29,10 @@ case "$url" in
     fi
     echo '{"auth":{"client_token":"tok-SECRET-123"}}'
     ;;
-  */auth/token/revoke-self) touch "$FAKE_DIR/revoked" ;;
+  */auth/token/revoke-self)
+    touch "$FAKE_DIR/revoked"
+    printf '%s' "${FAKE_REVOKE_STATUS:-204}"
+    ;;
   */v1/kv/data/*) [ -z "${FAKE_READ_FAIL:-}" ] || exit 22; cat "$FAKE_DIR/secret.json" ;;
   https://api.github.com/repos/*/git/ref/heads/*)     # develop 머리(#752): 파일이 없으면 API 오류
     [ -f "$FAKE_DIR/head.json" ] || exit 22; cat "$FAKE_DIR/head.json" ;;
@@ -111,11 +114,13 @@ check "운영 라벨을 못 읽으면 알리지 않는다" 0 "$(deploy_dry 5d5d4
 command -v jq > /dev/null || { echo "jq 가 없어 vault-env · wait-ci 검사를 건너뛴다"; [ "$FAILS" = 0 ] && exit 0; echo "${FAILS}개 실패"; exit 1; }
 
 # ================= vault-env.sh
-vault_env() {  # $1 = secret.json 내용, 나머지 = 추가 env
+vault_env() {  # [--check] secret.json 내용, 나머지 = 추가 env
+  local -a mode=()
+  if [ "$1" = --check ]; then mode=(--check); shift; fi
   rm -rf "$FAKE_DIR"; mkdir -p "$FAKE_DIR"; printf '%s' "$1" > "$FAKE_DIR/secret.json"; shift
   env VAULT_BASE=https://vault.example/ VAULT_PATH=kv/trading-desk/backend/prod/env ENV_FILE="$TMP/out.env" \
       COMPOSE_FILES="$REPO_ROOT/backend/docker-compose-backend.yml" VAULT_ROLE_ID=role-SECRET VAULT_SECRET_ID=sid-SECRET "$@" \
-      bash "$REPO_ROOT/scripts/jenkins/vault-env.sh" > "$TMP/out" 2>&1
+      bash "$REPO_ROOT/scripts/jenkins/vault-env.sh" "${mode[@]}" > "$TMP/out" 2>&1
   echo $?
 }
 GOOD='{"data":{"data":{"DESK_DATABASE_URL":"postgresql+psycopg://u:p%40ss$word@h:5432/d?options=-csearch_path%3Ddesk","DESK_DOCKER_NETWORK":"trading-desk-prod","TOSS_CLIENT_SECRET":"tossSECRETvalue","DESK_WEB_PORT":"10088","NOT_USED_BY_COMPOSE":"x"}}}'
@@ -173,6 +178,26 @@ check "새 자격으로 웹 KV를 읽고 토큰 폐기를 요청한다" "0 1 yes
   "$rc $(grep -c '/v1/kv/data/trading-desk/frontend/prod/env' "$FAKE_DIR/calls") $([ -f "$FAKE_DIR/revoked" ] && echo yes) $([ -s "$TMP/out.env" ] && echo yes)"
 check "새 자격이 curl 인자와 출력에 없다" "0 0" \
   "$(grep -c sid-SECRET-new "$FAKE_DIR/calls") $(grep -c sid-SECRET-new "$TMP/out")"
+
+rm -f "$TMP/out.env"
+rc=$(vault_env --check "$GOOD" ENV_FILE= TMPDIR="$TMP" VAULT_SECRET_ID=sid-SECRET-new FAKE_EXPECT_SECRET_ID=sid-SECRET-new)
+check "배포 없이 백엔드 KV 계약과 토큰 폐기를 확인한다" "0 1 yes no" \
+  "$rc $(grep -c '/v1/kv/data/trading-desk/backend/prod/env' "$FAKE_DIR/calls") $([ -f "$FAKE_DIR/revoked" ] && echo yes) $([ -e "$TMP/out.env" ] && echo yes || echo no)"
+check "검증 출력과 인자에 비밀이 없다" "0 0" "$(grep -cE "$SECRETS" "$TMP/out") $(grep -cE "$SECRETS" "$FAKE_DIR/calls")"
+rc=$(vault_env --check "$FRONT_GOOD" TMPDIR="$TMP" \
+  VAULT_PATH=kv/trading-desk/frontend/prod/env COMPOSE_FILES="$REPO_ROOT/frontend/docker-compose-frontend.yml")
+check "웹 KV 검증은 지정된 env 파일도 쓰지 않는다" "0 1 no" \
+  "$rc $(grep -c '/v1/kv/data/trading-desk/frontend/prod/env' "$FAKE_DIR/calls") $([ -e "$TMP/out.env" ] && echo yes || echo no)"
+rc=$(vault_env --check "$GOOD" TMPDIR="$TMP" FAKE_REVOKE_STATUS=403)
+check "토큰 폐기 거절 시 검증 성공을 출력하지 않는다" "1 1 0" \
+  "$rc $(grep -c '폐기를 확인하지 못했다' "$TMP/out") $(grep -c '토큰 폐기 확인$' "$TMP/out")"
+rc=$(vault_env "$GOOD" FAKE_REVOKE_STATUS=403)
+check "배포 모드의 토큰 폐기 거절은 경고하고 기존 종료 정책을 따른다" "0 1 yes" \
+  "$rc $(grep -c '폐기를 확인하지 못했다' "$TMP/out") $([ -s "$TMP/out.env" ] && echo yes)"
+rm -f "$TMP/out.env"
+rc=$(vault_env --check '{"data":{"data":{"DESK_DOCKER_NETWORK":"n"}}}' TMPDIR="$TMP")
+check "검증 중 필수 키 실패에도 토큰 폐기를 시도한다" "1 yes" "$rc $([ -f "$FAKE_DIR/revoked" ] && echo yes)"
+check "검증용 임시 폴더를 남기지 않는다" 0 "$(find "$TMP" -mindepth 1 -maxdepth 1 -name 'tmp.*' | wc -l | tr -d ' ')"
 
 # ================= wait-ci.sh
 wait_ci() {  # 인자 = 차례로 돌려줄 runs JSON. HEAD(develop 머리 SHA) · HEADRUNS(그 실행) · SUP(CI_SUPERSEDE) · MODE(인자)

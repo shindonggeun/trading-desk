@@ -16,8 +16,21 @@ Jenkins 폴더 `trading-desk`의 `trading-desk-vault-secret-id`를 교체하는 
    ```
 
 3. 출력의 `role_id`가 기존 역할과 일치하는지 확인하고 `new_secret_id`만 같은 ID의 폴더 범위 Secret text에 넣는다. 새 Secret ID의 accessor도 별도로 확인해 안전한 관리 기록에 남긴다. 새 ID를 조회해 확인하거나, 단독 발급 전후 Vault accessor 목록에서 새로 생긴 항목이 정확히 하나일 때 그 차이를 쓴다. 새·구 accessor가 모호하면 폐기를 보류한다.
-4. 새 폴더 자격으로 AppRole 로그인과 `kv/trading-desk/backend/prod/env`, `kv/trading-desk/frontend/prod/env` 두 읽기가 모두 성공하는지 확인한다. 배포 없이 확인할 수 있는 신뢰된 절차에서 값 없이 성공 여부만 남기고 토큰을 폐기한다. 기존 운영 Pipeline의 Vault 다음 단계는 컨테이너 교체다. 읽기 전용 Jenkins 확인 경로가 없다면 다음 승인된 정상 배포에서 두 소비 경로의 성공을 확인할 때까지 구 ID를 유지한다. [공통 배포 코드](../Jenkinsfile.deploy-common.groovy) · [Vault 읽기 스크립트](../scripts/jenkins/vault-env.sh)
+4. 새 자격으로 아래의 [배포 전 검증](#배포-전-검증)을 실행해 두 KV 경로를 확인한다. 검증 호스트에서 확인한 값이 Jenkins 폴더에 실제 바인딩된 값과 같은지도 확인한다. 별도 바인딩 확인이 어렵다면 다음 승인된 정상 배포에서 백엔드와 웹 잡의 Vault 단계가 모두 성공할 때까지 구 ID를 유지한다. [공통 배포 코드](../Jenkinsfile.deploy-common.groovy)
 5. 새 자격 검증이 끝나고 구 자격을 사용하는 잡이 끝났는지 확인한 뒤, 앞에서 확인한 **구 accessor만** `auth/approle/role/jenkins-trading-desk/secret-id-accessor/destroy`로 폐기한다. 이 역할의 Secret ID는 자동 만료되지 않는다. 구 ID 폐기와 이미 발급된 토큰의 취소는 별개다. [Vault accessor 폐기](https://developer.hashicorp.com/vault/api-docs/auth/approle#destroy-approle-secret-id-accessor)
+
+## 배포 전 검증
+
+승인된 검증 호스트의 작업 셸에 `VAULT_BASE`(Jenkins 전역 `VAULT_ADDR`와 같은 HTTPS 주소), `VAULT_ROLE_ID`, 새 `VAULT_SECRET_ID`를 보호된 환경으로 넣는다. `TMPDIR`은 검증 호스트의 보호된 작업 경로로 지정한다. 저장소 루트에서 실행한다.
+
+```bash
+VAULT_AUTH_PATH=approle VAULT_PATH=kv/trading-desk/backend/prod/env \
+  COMPOSE_FILES=backend/docker-compose-backend.yml bash scripts/jenkins/vault-env.sh --check &&
+VAULT_AUTH_PATH=approle VAULT_PATH=kv/trading-desk/frontend/prod/env \
+  COMPOSE_FILES=frontend/docker-compose-frontend.yml bash scripts/jenkins/vault-env.sh --check
+```
+
+검증은 경로별로 AppRole 로그인, KV 읽기, 실제 Compose의 필수 키와 값 형식 검사, 로그인 토큰의 `revoke-self` 성공을 확인한다. 검증은 Compose env 파일을 내보내지 않으며 컨테이너 교체도 실행하지 않는다. 두 명령이 모두 종료 코드 0이어야 검증을 통과한다. 명령이 끝나면 셸 환경에서 자격을 제거한다. [Vault 토큰 폐기](https://developer.hashicorp.com/vault/api-docs/auth/token#revoke-a-token-self)
 
 ## 실패와 복구
 
@@ -26,8 +39,9 @@ Jenkins 폴더 `trading-desk`의 `trading-desk-vault-secret-id`를 교체하는 
 | 발급 실패 또는 발급 결과 유실 | Jenkins 값은 그대로 둔다. 발급 전후 목록과 변경 기록으로 새 accessor의 생성 여부를 확인한다. 새 발급분을 확실히 식별할 수 있을 때만 정리한다. |
 | 교체 뒤 새 로그인 실패 | 자격의 폴더 범위, Role ID, AppRole mount부터 확인한다. 구 ID가 여전히 유효하고 복구에 사용할 수 있으면 기존 폴더 자격 값을 복원한다. 노출된 ID는 복원에 사용하지 않는다. |
 | 로그인 성공 후 KV 읽기 실패 | Vault 경로와 정책을 확인하고 두 소비 경로가 모두 성공할 때까지 구 ID를 폐기하지 않는다. 배포는 Vault 단계에서 컨테이너 교체 전에 중단된다. |
+| 검증 중 로그인 토큰 폐기 확인 실패 | Vault 연결이나 토큰 정책을 확인한다. 구 Secret ID 폐기를 보류하고 두 경로를 다시 검증한다. |
 | 구 ID 폐기 뒤 새 자격 사용 불가 | 같은 역할에서 새 Secret ID를 발급해 같은 폴더 자격을 교체하고 두 경로를 다시 확인한다. 이미 폐기된 ID는 복구에 사용할 수 없다. |
 
 ## 로컬 모의 검증
 
-`bash scripts/tests/jenkins-scripts.test.sh`는 가짜 `curl`로 AppRole 로그인, 교체한 자격으로 백엔드·웹 env 생성, 구 자격으로 로그인 실패 시 KV 읽기 전 중단, 읽기 실패 시 `revoke-self` 요청을 검사한다. jq 설치가 필요하다. 공용 발급 스크립트는 Vault CLI 대역으로 명시 role의 요청 경로와 발급 실패를 별도로 검증한다. 실제 Jenkins 자격 교체, Vault 토큰 폐기 성공, 운영 컨테이너 기동 확인은 운영 검증으로 남는다.
+`bash scripts/tests/jenkins-scripts.test.sh`는 가짜 `curl`로 AppRole 로그인, 교체한 자격으로 백엔드·웹 env 생성, 구 자격으로 로그인 실패 시 KV 읽기 전 중단, 읽기 실패 시 `revoke-self` 요청을 검사한다. `--check`는 두 경로의 env 파일 미생성, 실패 시 정리, 토큰 폐기 거절 처리까지 검사한다. jq 설치가 필요하다. 공용 발급 스크립트는 Vault CLI 대역으로 명시 role의 요청 경로와 발급 실패를 별도로 검증한다. 실제 Jenkins 자격 교체, Vault 토큰과 구 Secret ID 폐기, 운영 컨테이너 기동 확인은 운영 검증으로 남는다.

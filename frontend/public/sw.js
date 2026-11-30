@@ -81,16 +81,17 @@ self.addEventListener("notificationclick", (event) => {
         } catch (_e) {
           continue; // 이 탭을 앞으로 못 꺼내면 다음 탭 · 새 창으로
         }
-        if ("navigate" in tab) {
-          try {
-            await tab.navigate(target);
-          } catch (_e) {
-            tab.postMessage({ type: "open", url: target });
-          }
-        } else {
-          tab.postMessage({ type: "open", url: target });
+        try {
+          if ("navigate" in tab && await tab.navigate(target)) return;
+        } catch (_e) {
+          /* 이동할 수 없으면 탭에서 해시 경로를 열도록 전달한다. */
         }
-        return;
+        try {
+          tab.postMessage({ type: "open", url: target });
+          return;
+        } catch (_e) {
+          /* 닫힌 탭이면 다음 탭 · 새 창으로 넘긴다. */
+        }
       }
     }
     await self.clients.openWindow(target);

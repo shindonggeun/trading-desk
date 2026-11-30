@@ -96,6 +96,15 @@ export function inFlowHours(now = new Date()): boolean {
 
 const keyOf = (a: FlowAlert) => `${a.trade_date}|${a.market}|${a.kind}|${a.t}`;
 
+function unseen<T>(items: T[], seen: Set<string>, keyOf: (item: T) => string): T[] {
+  return items.filter((item) => {
+    const key = keyOf(item);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 /** 토스트 한 건 — 수급 전향(#361) 또는 #579 알림(푸시로 나간 것) */
 /** href: 누르면 갈 곳 — 수급 · 나스닥은 시장 수급, #581 보유 종목은 그 종목 차트(타임라인 행과 같게) */
 type Toast = { key: string; text: string; tone: "buy" | "sell" | "warn"; href?: string };
@@ -116,8 +125,7 @@ export default function FlowAlertToast() {
       seenShift.current = new Set(pushed.map(alertKey));
       return;
     }
-    const fresh = pushed.filter((a) => !seenShift.current!.has(alertKey(a)));
-    fresh.forEach((a) => seenShift.current!.add(alertKey(a)));
+    const fresh = unseen(pushed, seenShift.current, alertKey);
     // #581 보유 종목 · #740 섹터 급등락 · #743 프로그램 알림은 그 종류 설정을, 화면이 아직 모르는 종류는 등급(tone) 설정만 따른다
     const on = (a: MarketAlert) => (a.kind === "flow_shift" ? extra.flow_shift : a.kind === "flow_warn" ? extra.flow_warn
       : a.kind === "nq_alert" ? extra.nq_alert : a.kind === "holding_alert" ? extra.holding_alert
@@ -143,8 +151,7 @@ export default function FlowAlertToast() {
           } else {
             const markets = loadToastMarkets();
             const extra = loadExtraKinds();
-            const fresh = items.filter((a) => !seen.current!.has(keyOf(a)));
-            fresh.forEach((a) => seen.current!.add(keyOf(a)));
+            const fresh = unseen(items, seen.current, keyOf);
             // #642 끈 등급(#641: 매수 전향 = 호재, 매도 전향 = 경고)은 앱 안에서도 띄우지 않는다
             const wanted = fresh.filter((a) => markets[a.market] && extra[a.kind === "buy_turn" ? "tone_positive" : "tone_warning"]);
             if (wanted.length) {

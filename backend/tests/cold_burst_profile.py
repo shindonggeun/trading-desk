@@ -82,6 +82,10 @@ BUNDLES = {   # name -> path -> (route, params)
     },
     **{f"off-hours-{n}": {"off_hours_estimates": ("/api/estimates", {"tickers": ",".join(FAVORITES[:n])})}
        for n in (12, 24)},
+    "off-hours-three-boards": {
+        f"off_hours_estimates_{i + 1}": ("/api/estimates", {"tickers": ",".join(FAVORITES[i * 8:(i + 1) * 8])})
+        for i in range(3)
+    },
 }
 STATES = ("cold", "expired", "warm")
 TARGETS = (("#858", 1000), ("#874", 1500))     # p95 of the batch paths and of the quote board, ms
@@ -225,7 +229,7 @@ def _check(paths: dict, name: str, response: httpx.Response) -> None:
     body = response.json()
     if name == "estimates":
         bad = [i["ticker"] for i in body["items"] if i.get("state") != "live" or i.get("close") is None]
-    elif name == "off_hours_estimates":
+    elif name.startswith("off_hours_estimates"):
         assert [i["ticker"] for i in body["items"]] == paths[name][1]["tickers"].split(",")
         bad = [i["ticker"] for i in body["items"] if (i.get("state"), i.get("session"), i.get("close_date"),
                i.get("close"), i.get("price")) != ("estimate", "post", OFF_HOURS.date().isoformat(), 109.0, 111.18)]
@@ -324,7 +328,8 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
             patches.enter_context(patch.object(api, "BOARD_PARALLEL", board_parallel))
         limits = {"default_workers": default_workers, "bars_parallel": getattr(api, BARS_GATE),
                   "source_workers": pools.SOURCE._max_workers if pools is not None else None,
-                  "board_parallel": api.BOARD_PARALLEL}
+                  "board_parallel": api.BOARD_PARALLEL,
+                  "board_off_hours_parallel": getattr(api, "BOARD_OFF_HOURS_PARALLEL", None)}
         temp = patches.enter_context(TemporaryDirectory(prefix="desk-cold-burst-"))
         settings = _settings(Path(temp) / "desk.db")
         bottoms = bottom_zone.Zones(candles=origin.yahoo_candles, clock=clock) if bundle == "bottom-zone" else None
@@ -424,8 +429,8 @@ def _table(report: dict) -> str:
         lines.append(f"{name:<14}" + "".join(f"{c:>24}" for c in cells))
     batch = [n for n, (route, _) in BUNDLES[report["bundle"]].items() if route.startswith("/api/batch/")]
     worst = {s: max(report["states"][s]["paths"][n]["p95_ms"] for n in batch) for s in states} if batch else {}
-    board = {s: next((v["p95_ms"] for n, v in report["states"][s]["paths"].items() if n.endswith("estimates")), None)
-             for s in states}
+    board = {s: max((v["p95_ms"] for n, v in report["states"][s]["paths"].items()
+                     if BUNDLES[report["bundle"]][n][0] == "/api/estimates"), default=None) for s in states}
     if batch:
         lines.append(f"{'batch p95 max':<14}" + "".join(f"{worst[s]:>24}" for s in states))
     for label, limit in TARGETS:

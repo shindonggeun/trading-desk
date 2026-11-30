@@ -185,7 +185,8 @@ TOKEN_TICK_SEC = 5.0       # #688 the minting process looks at the shared broker
 TOKEN_AHEAD_SEC = 600.0    # and renews one this long before it expires (readers trim 300 s)
 CREDIT_INTERVAL_SEC = 6 * 3600   # KOFIA posts the day's numbers the next business day (#155)
 CREDIT_RETRY_SEC = 15 * 60
-BOARD_PARALLEL = 6      # concurrent Binance / quote lookups per call
+BOARD_PARALLEL = 6      # concurrent session / quote lookups per call
+BOARD_OFF_HOURS_PARALLEL = 12  # per stage across concurrent US off-hours boards
 BATCH_PARALLEL = 4      # #705 /api/batch/{kind}: tickers worked on at once, for the whole app (as a browser asked before)
 BATCH_PARALLEL_BARS = 8  # bars (candles · estimate-candles) are light and cached: the market tiles draw sooner
 # #874 the candles kind's blocking reads run on desk.pools.SOURCE, not the default executor SCREEN_PARALLEL keeps
@@ -3755,6 +3756,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             log.warning("board close for %s failed: %s", ticker, exc)
             return None
 
+    off_hours_stages = EstimateStages(
+        asyncio.Semaphore(BOARD_OFF_HOURS_PARALLEL), asyncio.Semaphore(BOARD_OFF_HOURS_PARALLEL),
+    )
+
     @app.get("/api/estimates")
     async def estimates(tickers: str, request: Request):
         """The quote board (#123/#124): for each ticker the live price while its market is open,
@@ -3770,8 +3775,6 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         request.state.timing_note = {"n": len(names)}                   # #858 the slow-request line: no tickers
         gate = asyncio.Semaphore(BOARD_PARALLEL)
         quotes = asyncio.Semaphore(BOARD_PARALLEL)
-        stages = EstimateStages(asyncio.Semaphore(BOARD_PARALLEL), gate)
-        pipeline = asyncio.Semaphore(2 * BOARD_PARALLEL)  # at most one cohort in each estimate stage
         await _first_trades(names)
 
         async def read_estimate(ticker: str, us_off_hours: bool, staged: bool = False):
@@ -3781,7 +3784,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 async with quotes:
                     await _quote_ahead(ticker)
 
-            async with gate if staged else nullcontext():
+            async with off_hours_stages.binance if staged else nullcontext():
                 if us_off_hours and _off_hours_trade(ticker) is None and await _has_contract(ticker):
                     # Read the fallback quote beside the estimate only for a supported contract.
                     ahead = asyncio.create_task(read_quote_ahead())
@@ -3789,7 +3792,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     ahead.add_done_callback(ahead_tasks.discard)
             est = None
             try:
-                est = await (estimator.estimate(ticker, stages=stages) if staged else estimator.estimate(ticker))
+                est = await (estimator.estimate(ticker, stages=off_hours_stages) if staged else estimator.estimate(ticker))
                 return est, None
             except Exception as exc:         # noqa: BLE001 - one instrument never fails the board
                 log.warning("board estimate for %s failed: %s", ticker, exc)
@@ -3805,8 +3808,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             us_off_hours = us and session in ("pre", "post", "overnight")
             prepared = None
             if us and session != "regular" and isinstance(estimator, BinanceEstimator):
-                async with pipeline:
-                    prepared = await read_estimate(ticker, us_off_hours, staged=True)
+                prepared = await read_estimate(ticker, us_off_hours, staged=True)
             out = await board_row(ticker, session, us_off_hours, prepared)
             async with gate:
                 return await with_change_split(estimator, out)

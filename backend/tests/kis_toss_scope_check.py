@@ -29,6 +29,19 @@ def _source_at(sample: dict) -> datetime:
     return stamp.astimezone(market_calendar.KST)
 
 
+def _cumulative_start(sample: dict) -> datetime:
+    raw = sample.get("cumulative_from")
+    if not isinstance(raw, str):
+        raise NotComparable("cumulative_start_unconfirmed")
+    try:
+        stamp = datetime.fromisoformat(raw)
+    except ValueError:
+        raise NotComparable("cumulative_start_unconfirmed") from None
+    if stamp.utcoffset() is None:
+        raise NotComparable("cumulative_start_unconfirmed")
+    return stamp
+
+
 def _toss_sides(toss: dict, group: str, day: str) -> dict:
     row = toss.get("record")
     if row is None:
@@ -66,6 +79,8 @@ def compare(sample: dict) -> dict:
     opening, closure = market_calendar.session_bounds("kr", day)
     if not opening <= stamp < closure:
         raise NotComparable("outside_krx_regular_session")
+    if (_cumulative_start(kis), _cumulative_start(toss)) != (opening, opening):
+        raise NotComparable("cumulative_window_mismatch")
 
     request = kis["request"]
     market_code, sector = request.get("FID_INPUT_ISCD"), request.get("FID_INPUT_ISCD_2")
@@ -101,6 +116,15 @@ def compare(sample: dict) -> dict:
             "tolerance_pct": TOLERANCE_PCT}
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate capture key")
+        result[key] = value
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path)
@@ -110,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             raw = stream.read(_MAX_BYTES + 1)
         if len(raw) > _MAX_BYTES:
             raise ValueError("sample exceeds size limit")
-        report = compare(json.loads(raw))
+        report = compare(json.loads(raw, object_pairs_hook=_unique_object))
     except NotComparable as exc:
         report = {"status": "not_comparable", "reason": str(exc)}
     except (AttributeError, KeyError, OSError, OverflowError, RecursionError, TypeError, ValueError):

@@ -3,6 +3,7 @@
   "kis": {
     "market": "KOSPI", "exchange_scope": "krx_regular_stock", "investor_scope": "individual",
     "unit": "million_KRW", "source_at": "2026-11-30T10:00:00+09:00",
+    "cumulative_from": "2026-11-30T09:00:00+09:00",
     "request": {"tr_id": "FHPTJ04030000", "FID_INPUT_ISCD": "KSP", "FID_INPUT_ISCD_2": "0002"},
     "response": {"rt_cd": "0", "output": [{
       "prsn_shnu_tr_pbmn": "110", "prsn_seln_tr_pbmn": "100",
@@ -13,6 +14,7 @@
   "toss": {
     "market": "KOSPI", "exchange_scope": "krx_regular_stock", "investor_scope": "individual",
     "unit": "KRW", "source_at": "2026-11-30T01:00:00+00:00",
+    "cumulative_from": "2026-11-30T00:00:00+00:00",
     "record": {"date": "2026-11-30", "investors": {
       "individual": {"buy": 110000000, "sell": 100000000, "net": 10000000}
     }}

@@ -1,11 +1,12 @@
-// node tests/pwa-product-playwright.mjs <playwright/index.mjs> [loopback-port]
+// node tests/pwa-product-playwright.mjs <playwright/index.mjs> [loopback-port] [recovery]
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fixtureJson, startFixturePreview } from "./fixture-preview.mjs";
 
-const [playwrightPath, portArg] = process.argv.slice(2);
+const [playwrightPath, portArg, only] = process.argv.slice(2);
 assert.ok(playwrightPath, "Supply the local Playwright index.mjs path");
+assert.ok(!only || only === "recovery", "The optional scenario is recovery");
 const { chromium } = await import(pathToFileURL(resolve(playwrightPath)));
 const sessionPath = "/api/auth/me";
 const seedPath = "/api/fixture/pwa-session";
@@ -155,11 +156,73 @@ async function fits(page, width) {
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Page overflow");
 }
 
+async function verifySessionRecovery(browser, width, expired) {
+  const mobile = width === 390;
+  const context = await browser.newContext({
+    viewport: { width, height: 900 }, hasTouch: mobile, isMobile: mobile, serviceWorkers: "allow",
+  });
+  try {
+    await context.route((url) => url.origin !== server.origin, (route) => route.abort("blockedbyclient"));
+    assert.ok((await context.request.get(server.origin + seedPath)).ok());
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      const match = window.matchMedia.bind(window);
+      window.matchMedia = (query) => query === "(display-mode: standalone)" ? { matches: true } : match(query);
+    });
+    await page.goto(server.origin + "/offline.html");
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+    });
+
+    let interrupted = false;
+    await page.route(server.origin + sessionPath, async (route) => {
+      if (interrupted) return route.continue();
+      interrupted = true;
+      // Lose the connection after the installed app shell loads, before its first session reply.
+      await context.setOffline(true);
+      await route.abort("internetdisconnected");
+    });
+    await page.goto(settings, { waitUntil: "domcontentloaded" });
+    const badge = page.getByText("API 연결 안 됨", { exact: true });
+    const login = page.getByRole("heading", { name: "로그인", exact: true });
+    await badge.waitFor();
+    const connectionNoticeShown = await page.getByRole("heading", { name: "연결을 확인해 주세요", exact: true }).isVisible();
+    const prematureLogin = await login.count();
+    if (expired) await context.clearCookies({ name: "pwa_product_fixture" });
+
+    const checked = page.waitForResponse((response) => response.url() === server.origin + sessionPath, { timeout: 8_000 })
+      .catch(() => null);
+    await context.setOffline(false);
+    const response = await checked;
+    assert.ok(response, "Reconnecting after the shell's offline session check must request /api/auth/me again");
+    assert.equal(response.status(), expired ? 401 : 200);
+    assert.equal(response.fromServiceWorker(), false);
+    assert.ok(connectionNoticeShown, "An unverified session must show the connection recovery notice");
+    assert.equal(prematureLogin, 0, "A network failure must leave the session unresolved until the server replies");
+    await badge.waitFor({ state: "hidden" });
+    if (expired) {
+      await login.waitFor();
+      assert.equal(await page.locator("#install").count(), 0);
+    } else {
+      await page.locator("#install").getByText("앱으로 실행 중이거나 이미 설치했습니다.", { exact: true }).waitFor();
+      assert.equal(await login.count(), 0);
+    }
+    assert.equal(page.url(), settings, "The settings destination must survive session verification");
+    await fits(page, width);
+    console.log(`${width}px · standalone reconnect ${expired ? "shows login for an expired session" : "restores the valid session"}`);
+  } finally {
+    await context.close();
+  }
+}
+
 try {
   for (const width of [390, 1440]) {
     const browser = await chromium.launch({ channel: "chrome" });
     try {
-      await verify(browser, width);
+      if (!only) await verify(browser, width);
+      await verifySessionRecovery(browser, width, false);
+      await verifySessionRecovery(browser, width, true);
     } finally {
       await browser.close();
     }

@@ -210,7 +210,10 @@ class Client:
         blocks = [v for k, v in body.items() if k.startswith("OutBlock_") and isinstance(v, list)]
         if len(blocks) != 1 or not all(isinstance(r, dict) for r in blocks[0]):
             raise KrxError(f"KRX {api} {day}: no single OutBlock list")
-        return blocks[0]
+        rows = blocks[0]
+        if rows and not any(row_code(api, row) for row in rows):
+            raise KrxError(f"KRX {api} {day}: no rows with a code")
+        return rows
 
 
 class KrxDaily:

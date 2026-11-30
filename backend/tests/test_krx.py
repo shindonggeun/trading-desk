@@ -267,6 +267,27 @@ def test_a_day_that_fails_is_skipped_not_a_wall(engine):
     assert stop["stopped"] == "error" and stop["failed"] == krx.MAX_ERRORS and len(down.calls) == krx.MAX_ERRORS
 
 
+def test_nonempty_answers_without_codes_are_retried_at_any_age(engine):
+    api = "kospi_dd_trd"
+    days = ("20261109", "20261117")
+    fake = Krx({(api, day): {"OutBlock_1": [{"CLSPRC_IDX": "4,012.35"}]} for day in days})
+    desk = krx.KrxDaily(engine, _client(fake), apis=(api,))
+
+    failed = desk.run(WED_0900)[0]
+    assert failed["failed"] == 2 and failed["empty"] == 0
+    assert _count(engine, krx_days, api=api, rows=0) == 0
+    assert desk.missing(api, date(2026, 11, 9), TUE, WED_0900) == [date(2026, 11, 9), TUE]
+
+    fake.answers.clear()
+    fake.calls.clear()
+    assert desk.run(WED_0900 + timedelta(hours=1)) == []
+    assert fake.calls == []
+    recovered_at = WED_0900 + krx.LATER_EVERY
+    assert desk.run(recovered_at)[0]["stored"] == 2
+    assert [request.url.params["basDd"] for request in fake.calls] == list(days)
+    assert desk.run(recovered_at) == []
+
+
 def test_http_403_is_a_refusal_and_the_quota_comes_back_after_midnight_kst():
     with pytest.raises(krx.Refused):
         _client(Krx(status=403)).fetch("kospi_dd_trd", TUE)

@@ -21,3 +21,27 @@ node tests/estimate-stream-playwright.mjs 'C:/path/to/playwright/index.mjs'
 | 미장 주간거래 중 뉴욕 자정 | 같은 종목의 정규 시세와 추정 SSE가 도착해도 토스 주간거래 타일이 유지된다. 뉴욕 자정을 넘겨도 REST가 주간거래 가격을 계속 갱신하며 `실시간 · 주간거래`·토스 출처·직전 종가 기준일이 이어진다. |
 
 #1021의 합성·단위 시험과 #999의 역할 분리 서버 측정을 보완한다. 각 경계에서 서버가 돌려줄 상태와 기준일은 합성 응답에 지정한다. 운영 시세 자격 증명, 실시간 공급자 가용성 및 실제 세션 판정은 #250의 운영 확인 범위다. 운영 장외에서의 실제 갱신 간격과 REST 요청 감소는 #1018에서 별도로 확인한다.
+
+## 분리 API 응답과 실제 시세판 연결 (#999)
+
+위 브라우저 시험은 이벤트를 합성한다. 아래 검증은 기존 종가와 Binance 모의 데이터로 분리 collector가 만든 이벤트를 Redis와 실제 인증 API를 통해 Chrome의 제품 시세판에 전달한다. 초기 조회와 연결 종료 후의 REST도 같은 API가 응답한다.
+
+프런트엔드를 빌드한 뒤 `backend`에서 로컬 Redis 실행 명령과 Playwright의 `index.mjs` 절대 경로를 지정한다.
+
+```bash
+DESK_ESTIMATE_WIRE_REDIS='["redis-server"]' python -B -m tests.estimate_board_wire /path/to/playwright/index.mjs
+```
+
+PowerShell에서는 `$env:DESK_ESTIMATE_WIRE_REDIS = '["redis-server"]'`로 지정한다. 명령 배열에는 Redis 설정을 표준 입력으로 읽을 수 있는 실행 파일과 인자를 넣는다. 검증은 임시 SQLite·Redis와 루프백에 바인딩한 프로세스만 사용한다.
+
+- NVDA와 삼성전자의 USD·KRW 기준 종가, 추정 가격, 등락률, 계약 및 바이낸스 출처를 CDP 메시지와 타일에서 확인한다. 마크 시각(`source_at`), collector가 기록한 관측 시각(`observed_at`), 추정 계산 시각(`fetched_at`)을 따로 비교한다.
+- 연결을 닫으면 새 가격이 실제 API의 REST 응답으로 반영된다. Chrome 컨텍스트를 닫은 뒤 프록시와 API의 구독이 모두 정리되는지 확인한다.
+- fixture만 공유 추정 TTL을 2초로 단축하고 가상 시각으로 가격을 바꾼다. 이 실행은 두 검증 사이의 응답 계약을 확인한다.
+
+| 검증 | 확인한 범위 |
+| --- | --- |
+| #999 로컬 분리 서버 | 148초 실행에서 수신 간격 p95 10.180초, 수요 해제 뒤 마지막 수집 30.057초, 활성 패스당 가짜 마크 요청 1회 |
+| #1049/#1058 제품 브라우저 | 합성 프레임으로 REST 복귀와 거래 구간을 390px·1440px에서 확인 |
+| 이번 루프백 재현 | 실제 Redis SSE에서 NVDA 208.28 USD·삼성전자 222,360 KRW가 표시됐다. 연결 종료 뒤 실제 API REST로 212.37 USD·226,720 KRW가 표시됐고 API 구독 수는 0이 됐다. |
+
+운영 시세와 운영 지연은 별도 인수 범위다.

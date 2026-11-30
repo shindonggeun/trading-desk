@@ -175,6 +175,71 @@ def test_the_market_flow_card_reads_what_the_collector_fetched(redis):
     assert card["freshness"] == snap["freshness"]
 
 
+def test_market_flow_older_fetch_finishing_last_cannot_replace_newer(redis, monkeypatch):
+    monkeypatch.setattr(sc, "TIMEOUT_SEC", 5.0)
+
+    async def go():
+        started, release = asyncio.Event(), asyncio.Event()
+        clock = [NOW]
+
+        class SlowBroker(CountingBroker):
+            async def investor_flow(self, *args, **kwargs):
+                started.set()
+                await release.wait()
+                return await super().investor_flow(*args, **kwargs)
+
+        old = MarketFlow(SlowBroker(), now=lambda: clock[0])
+        new = MarketFlow(CountingBroker(), now=lambda: clock[0])
+        older = asyncio.create_task(old.get("KOSPI", "1d", 1, fresh=True))
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            clock[0] += timedelta(seconds=1)
+            newer = await new.get("KOSPI", "1d", 1, fresh=True)
+        finally:
+            release.set()
+            await older
+        assert older.result()["fetched_at"] < newer["fetched_at"]
+        api = CountingBroker()
+        actual = await MarketFlow(api, now=lambda: clock[0]).get("KOSPI", "1d", 1)
+        assert actual["fetched_at"] == newer["fetched_at"]
+        assert api.calls == 0
+
+    asyncio.run(go())
+
+
+def test_ordered_write_recovers_after_a_redis_socket_timeout(redis, monkeypatch):
+    from redis.exceptions import TimeoutError as RedisTimeout
+
+    clock = [100.0]
+    monkeypatch.setattr(sc, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(sc, "TIMEOUT_SEC", 5.0)
+    client = sc._async
+    pipeline = client.pipeline
+
+    def disconnected():
+        raise RedisTimeout("test socket deadline")
+
+    async def write(sequence):
+        await sc.aput_newer("ns", "k", {"sequence": sequence}, 120, rank=lambda value: value["sequence"])
+
+    async def go():
+        await write(1)
+        monkeypatch.setattr(client, "pipeline", disconnected)
+        await write(2)
+        assert sc.stats()["errors"] == 1 and sc.stats()["down_sec"] == sc.DOWN_SEC
+        monkeypatch.setattr(client, "pipeline", pipeline)
+        await write(3)
+        assert sc.stats()["writes"] == 1
+        clock[0] += sc.DOWN_SEC
+        await write(4)
+        await write(2)
+        hit = await sc.aget("ns", "k")
+        assert hit is not None and hit[0] == {"sequence": 4}
+        assert sc.stats()["writes"] == 2 and sc.stats()["down_sec"] == 0
+
+    asyncio.run(go())
+
+
 def test_a_failed_market_flow_read_is_not_shared(redis):
     api = CountingBroker()
 

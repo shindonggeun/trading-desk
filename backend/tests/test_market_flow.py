@@ -4,8 +4,9 @@ caching, and the API."""
 import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
 
+import fakeredis
 import httpx
 import pytest
 
@@ -177,20 +178,7 @@ def shared_flow(monkeypatch):
     clock = [datetime(2026, 11, 5, 10, tzinfo=KST)]
     now = lambda: clock[0].timestamp()
     monkeypatch.setattr(shared_cache, "time", SimpleNamespace(time=now, monotonic=now))
-    entries = {}
-    redis = Mock()
-
-    async def store(key, value, *, px):
-        entries[key] = (value, now() + px / 1000)
-
-    async def read():
-        key = pipe.get.call_args.args[0]
-        value, expires = entries.get(key, (None, now()))
-        return value, max(0, round((expires - now()) * 1000))
-
-    pipe = redis.pipeline.return_value
-    pipe.execute = AsyncMock(side_effect=read)
-    redis.set = AsyncMock(side_effect=store)
+    redis = fakeredis.FakeAsyncRedis(decode_responses=True)
     shared_cache.use(None, redis)
     try:
         yield clock, redis
@@ -199,7 +187,7 @@ def shared_flow(monkeypatch):
 
 
 @pytest.mark.parametrize(("at", "session_after"), [((10, 0, 0), "regular"), ((15, 40, 30), "closed")])
-def test_a_shared_flow_hit_keeps_its_timestamps_and_skips_the_api_broker(shared_flow, at, session_after):
+def test_a_shared_flow_hit_keeps_its_timestamps_and_skips_the_api_broker(shared_flow, at, session_after, monkeypatch):
     clock, redis = shared_flow
     clock[0] = clock[0].replace(hour=at[0], minute=at[1], second=at[2])
 
@@ -229,7 +217,7 @@ def test_a_shared_flow_hit_keeps_its_timestamps_and_skips_the_api_broker(shared_
             assert not stamp["live"] and stamp["source_delay_sec"] is None
         assert collector.calls == 1 and api.calls == 0
 
-        redis.pipeline.return_value.execute.side_effect = ConnectionError("offline fake Redis")
+        monkeypatch.setattr(redis, "pipeline", Mock(side_effect=ConnectionError("offline fake Redis")))
         clock[0] += timedelta(seconds=39)
         assert (await card.get("KOSPI", "1d", 5))["records"] == snap["records"]
         assert api.calls == 0

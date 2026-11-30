@@ -106,11 +106,13 @@ def _window(bars: list[Bar], start: Bar, observed_at: datetime, as_of: datetime,
     for bar in bars:
         if bar.index <= start.index:
             continue
-        if bar.index != expected or bar.available_at > as_of:
+        if bar.index != expected:
             break
         expected += 1
         if bar.at < observed_at:
             continue
+        if bar.available_at > as_of:
+            break
         window.append(bar)
         if len(window) == horizon:
             break
@@ -159,7 +161,7 @@ def compare(
         if not start.available_at <= alert.observed_at <= as_of:
             results.append({**row, "status": "unavailable_at_alert"})
             continue
-        if any(bar.index > start.index and bar.end <= alert.observed_at for bar in bars):
+        if any(bar.index > start.index and bar.end <= alert.observed_at and bar.available_at <= as_of for bar in bars):
             results.append({**row, "status": "stale_alert"})
             continue
         future = _window(bars, start, alert.observed_at, as_of, horizon)

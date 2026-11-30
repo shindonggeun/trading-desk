@@ -36,6 +36,8 @@ python -m desk.line_alert_replay_cli tests/fixtures/line_alert_replay_input.json
 | --- | --- |
 | UTC와 KST로 적은 같은 사건 | 가장 이른 관측 한 건만 남고 `duplicate_alert_rows` 기록 |
 | 다음 봉은 마감됐으나 아직 원천에서 확인하지 못함 | 이미 도달한 외부 판정은 유지하고 미결 내부 판정은 `incomplete` |
+| 다음 봉은 알림까지 마감됐으나 평가 시각 이후 확보됨 | 해당 봉은 `stale_alert` 판정에서 제외 |
+| 알림 전에 시작한 봉의 확정 데이터가 늦게 확보됨 | 겹친 봉은 결과에 포함하지 않고, 순번이 이어지는 이후 확정 봉부터 평가 |
 | 기준 봉이 확정되기 전에 관측한 알림 | `unavailable_at_alert` |
 | 다른 상품의 봉·알림 또는 다른 시간봉의 기준선이 섞임 | `series_mismatch`. 해당 자료는 선택 시리즈 판정에서 제외 |
 | 알림 대상 봉이나 비교 가격이 없음 | 각각 `anchor_bar_missing`, `levels_missing` |

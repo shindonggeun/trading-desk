@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+  "as_of": "2026-11-18T22:00:00Z",
+  "horizon": 2,
+  "bars": [
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-chart",
+      "index": 0,
+      "at": "2026-11-15T23:00:00Z",
+      "end": "2026-11-16T22:00:00Z",
+      "available_at": "2026-11-16T22:02:00Z",
+      "low": 80, "high": 125, "close": 100
+    },
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-chart",
+      "index": 1,
+      "at": "2026-11-16T23:00:00Z",
+      "end": "2026-11-17T22:00:00Z",
+      "available_at": "2026-11-17T22:02:00Z",
+      "low": 98, "high": 106, "close": 100
+    },
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-chart",
+      "index": 2,
+      "at": "2026-11-17T23:00:00Z",
+      "end": "2026-11-18T22:00:00Z",
+      "available_at": "2026-11-18T22:02:00Z",
+      "low": 80, "high": 125, "close": 100
+    },
+    {
+      "series": {"symbol": "NQ=F", "product": "fixture-yahoo-front", "timeframe": "1d"},
+      "source": "fixture-other-feed",
+      "index": 1,
+      "at": "2026-11-16T23:00:00Z",
+      "end": "2026-11-17T22:00:00Z",
+      "available_at": "2026-11-17T22:02:00Z",
+      "low": 80, "high": 101, "close": 100
+    }
+  ],
+  "alerts": [
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-alerts",
+      "message_id": "sample-b-retry",
+      "bar_at": "2026-11-16T08:00:00+09:00",
+      "observed_at": "2026-11-17T07:05:00+09:00",
+      "rule": "touch_support",
+      "levels": {"target": 105, "invalidation": 95}
+    },
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-alerts",
+      "message_id": "sample-a",
+      "bar_at": "2026-11-15T23:00:00Z",
+      "observed_at": "2026-11-16T22:03:00Z",
+      "rule": "touch_support",
+      "levels": {"target": 105, "invalidation": 95}
+    },
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-alerts",
+      "message_id": "sample-early",
+      "bar_at": "2026-11-16T23:00:00Z",
+      "observed_at": "2026-11-17T22:00:00Z",
+      "rule": "break_up",
+      "levels": {"target": 110, "invalidation": 95}
+    },
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-alerts",
+      "message_id": "sample-no-levels",
+      "bar_at": "2026-11-16T23:00:00Z",
+      "observed_at": "2026-11-17T22:03:00Z",
+      "rule": "touch_resistance",
+      "levels": null
+    },
+    {
+      "series": {"symbol": "NQ=F", "product": "fixture-yahoo-front", "timeframe": "1d"},
+      "source": "fixture-other-alerts",
+      "message_id": "sample-mixed",
+      "bar_at": "2026-11-16T23:00:00Z",
+      "observed_at": "2026-11-17T22:03:00Z",
+      "rule": "touch_resistance",
+      "levels": {"target": 95, "invalidation": 107}
+    },
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-alerts",
+      "message_id": "sample-missing-bar",
+      "bar_at": "2026-11-16T23:00:01Z",
+      "observed_at": "2026-11-17T22:03:00Z",
+      "rule": "touch_support",
+      "levels": {"target": 105, "invalidation": 95}
+    }
+  ],
+  "desk": [
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-desk-snapshot",
+      "bar_at": "2026-11-15T23:00:00Z",
+      "available_at": "2026-11-16T22:02:00Z",
+      "rule": "touch_support",
+      "levels": {"target": 110, "invalidation": 95}
+    }
+  ],
+  "baseline": [
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1d"},
+      "source": "fixture-baseline-late",
+      "bar_at": "2026-11-15T23:00:00Z",
+      "available_at": "2026-11-16T22:04:00Z",
+      "rule": "touch_support",
+      "levels": {"target": 105, "invalidation": 97}
+    },
+    {
+      "series": {"symbol": "NQ1!", "product": "fixture-cme-continuous", "timeframe": "1w"},
+      "source": "fixture-baseline-week",
+      "bar_at": "2026-11-15T23:00:00Z",
+      "available_at": "2026-11-16T22:02:00Z",
+      "rule": "touch_support",
+      "levels": {"target": 105, "invalidation": 97}
+    }
+  ]
+}

@@ -154,6 +154,8 @@ python -m desk.nq_weekly_research nq-weekly.json --as-of 2026-11-22T05:45:00+09:
 
 ### 외부 알림의 오프라인 대조
 
+`python -m desk.line_alert_replay_cli`로 정규화 JSON을 검증하고 알림별 결과표와 근거 누락을 출력한다. [입력 계약과 재현 명령](line-alert-replay-input.md)
+
 `desk.line_alert_replay.compare`에 한 상품의 봉과 알림을 전달한다. 원문 메시지나 계정 정보 대신 아래 메타데이터만 사용한다.
 
 | 입력 | 필요한 값 |

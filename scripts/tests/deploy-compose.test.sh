@@ -153,7 +153,11 @@ export FAKE_IMAGE=trading-desk-backend:prod FAKE_SERVICES=backend-prod
 
 prod_rev() { local id; id=$(cat "$STATE/tags/trading-desk-backend_prod"); cat "$STATE/img/$id.label"; }
 ctr_rev() { local id; read -r id _ < "$STATE/ctr/$1"; cat "$STATE/img/$id.label"; }
-deploy() { REVISION="$1" bash "$SCRIPT" backend "$SRC" > "$TMP/out" 2>&1; echo $?; }
+deploy() {
+  local revision=$1; shift
+  env REVISION="$revision" "$@" bash "$SCRIPT" backend "$SRC" > "$TMP/out" 2>&1
+  echo $?
+}
 check() {  # $1 이름, $2 기대, $3 실제
   if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: 기대 '$2' 실제 '$3'"; sed 's/^/     | /' "$TMP/out"; FAILS=$((FAILS + 1)); fi
 }
@@ -201,7 +205,7 @@ precheck_preserves_deployment() {
   trial=$(mktemp -d "$TMP/precheck.XXXXXX") || exit 1
   cp -R "$STATE/." "$trial/" || exit 1
   : > "$trial/calls"
-  rc=$(export STATE="$trial" "$@"; deploy rev9)
+  rc=$(STATE="$trial" deploy rev9 "$@")
   check "$name 실패는 배포를 중단한다" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
   diff -qr "$STATE/ctr" "$trial/ctr" >/dev/null
   check "$name 실패에 기존 컨테이너가 그대로다" 0 "$?"

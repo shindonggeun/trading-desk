@@ -11,27 +11,16 @@ from pathlib import Path
 from typing import TextIO
 
 from . import market_calendar
-from .market_diagnosis import LOOKBACK, MARKETS, DailyInput, InputHeader, _monday, _sessions
-
-
-class InvalidExport(ValueError):
-    """A structural error with a diagnostic safe to report."""
-
-
-def _unique_object(pairs: list[tuple[str, object]]) -> dict:
-    result: dict = {}
-    for key, value in pairs:
-        if key in result:
-            raise InvalidExport("duplicate_json_key")
-        result[key] = value
-    return result
-
-
-def _decode(line: str) -> dict:
-    result = json.loads(line, object_pairs_hook=_unique_object)
-    if not isinstance(result, dict):
-        raise InvalidExport("expected_json_object")
-    return result
+from .market_diagnosis import (
+    LOOKBACK,
+    MARKETS,
+    DailyInput,
+    InputHeader,
+    InvalidExport,
+    _decode_export_line,
+    _monday,
+    _sessions,
+)
 
 
 @dataclass
@@ -43,7 +32,7 @@ class Feed:
 
 def _read(stream: TextIO, name: str, start: date, end: date) -> Feed:
     try:
-        header = InputHeader.model_validate(_decode(next(stream, "")))
+        header = InputHeader.model_validate(_decode_export_line(next(stream, "")))
         if not header.sessions or header.sessions != sorted(set(header.sessions)):
             raise InvalidExport("calendar_not_unique_and_ordered")
         if header.baseline_start > header.as_of or header.sessions[0] > header.as_of:
@@ -59,7 +48,7 @@ def _read(stream: TextIO, name: str, start: date, end: date) -> Feed:
         if not line.strip():
             continue
         try:
-            payload = _decode(line)
+            payload = _decode_export_line(line)
             row = DailyInput.model_validate(payload)
             if row.date <= prior or row.date not in sessions:
                 raise InvalidExport("daily_date_not_unique_and_ordered_or_missing_from_calendar")

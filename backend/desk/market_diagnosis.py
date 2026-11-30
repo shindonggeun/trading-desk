@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import tempfile
@@ -12,9 +13,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from statistics import fmean, pstdev
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from . import krx, market_calendar
 from .ttl_cache import TTLCache
@@ -31,6 +32,26 @@ PBR_METHOD = "공식 지수 일별 PBR의 주간 산술평균, 전체 기준 기
 log = logging.getLogger(__name__)
 
 
+class InvalidExport(ValueError):
+    """A structural error with a diagnostic safe to report."""
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    result: dict = {}
+    for key, value in pairs:
+        if key in result:
+            raise InvalidExport("duplicate_json_key")
+        result[key] = value
+    return result
+
+
+def _decode_export_line(line: str) -> dict:
+    result = json.loads(line, object_pairs_hook=_unique_object)
+    if not isinstance(result, dict):
+        raise InvalidExport("expected_json_object")
+    return result
+
+
 class FiniteModel(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -45,10 +66,20 @@ class InputHeader(FiniteModel):
     pbr_source: str | None = None
 
 
+def _boolean_bar_as_missing(value: object) -> object:
+    # Pydantic's float conversion would otherwise turn an invalid flag into a price of 0 or 1.
+    if isinstance(value, (list, tuple)) and len(value) == 2 and any(isinstance(price, bool) for price in value):
+        return None
+    return value
+
+
+AdjustedBar = Annotated[tuple[float, float] | None, BeforeValidator(_boolean_bar_as_missing)]
+
+
 class DailyInput(FiniteModel):
     date: date
     members: set[str] | None = None
-    bars: dict[str, tuple[float, float] | None] = Field(default_factory=dict)
+    bars: dict[str, AdjustedBar] = Field(default_factory=dict)
     pbr: float | None = None
 
 
@@ -185,7 +216,7 @@ def _days(lines: Iterable[str], sessions: set[date], export_as_of: date) -> Iter
     for line in lines:
         if not line.strip():
             continue
-        row = DailyInput.model_validate_json(line)
+        row = DailyInput.model_validate(_decode_export_line(line))
         if row.date <= prior or row.date not in sessions:
             raise ValueError("Daily rows must be unique exchange sessions in ascending order")
         if row.date > export_as_of:
@@ -197,7 +228,7 @@ def _days(lines: Iterable[str], sessions: set[date], export_as_of: date) -> Iter
 def build(lines: Iterable[str], as_of: date | None = None) -> Snapshot:
     """Process the supplied exchange calendar and skip future observations, including in the baseline."""
     rows = iter(lines)
-    header = InputHeader.model_validate_json(next(rows, ""))
+    header = InputHeader.model_validate(_decode_export_line(next(rows, "")))
     if not header.sessions or header.sessions != sorted(set(header.sessions)):
         raise ValueError("Exchange sessions must be nonempty, unique, and in ascending order")
     as_of = header.as_of if as_of is None else as_of

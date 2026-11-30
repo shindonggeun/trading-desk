@@ -46,6 +46,33 @@ def test_breadth_uses_point_in_time_members_and_day_weighting_with_missing_obser
     assert week.value == pytest.approx(50 / 3)
 
 
+@pytest.mark.parametrize("index", list(market_diagnosis.MARKETS))
+@pytest.mark.parametrize("bad_bar_offset", [-1, -10], ids=["entry-day", "warmup"])
+def test_boolean_adjusted_price_is_missing_at_the_entry_boundary(index, bad_bar_offset):
+    market = market_diagnosis.MARKETS[index]
+    sessions = market_diagnosis._sessions(market, date(2025, 9, 1), FRIDAY)[-market_diagnosis.LOOKBACK:]
+    rows = [{"date": day, "bars": {ticker: (10, 5) for ticker in ("STAY", "IN", "OUT")}} for day in sessions]
+    rows[0]["members"] = ["STAY", "OUT"]
+    rows[-1]["members"] = ["STAY", "IN"]
+    rows[-1]["bars"] = {"STAY": (11, 5), "IN": (11, 4), "OUT": (50, 1)}
+    rows[bad_bar_offset]["bars"]["IN"] = (11, True)
+
+    snapshot = market_diagnosis.build(_export(sessions, rows, as_of=FRIDAY, index=index,
+                                             breadth="Approved format fixture"))
+    week = snapshot.breadth[-1]
+    assert (week.sample_size, week.eligible_members) == (1, 2)
+    assert (week.high_pct, week.low_pct, week.value) == (100, 0, 100)
+
+
+def test_builder_rejects_ambiguous_duplicate_adjusted_prices():
+    sessions = krx.open_days(date(2025, 9, 1), FRIDAY)[-market_diagnosis.LOOKBACK:]
+    rows = [{"date": day, "bars": {"IN": (10, 5)}} for day in sessions[:-1]]
+    lines = _export(sessions, rows, as_of=FRIDAY, breadth="Approved format fixture")
+    lines.append(f'{{"date":"{FRIDAY}","members":["IN"],"bars":{{"IN":null,"IN":[11,5]}}}}')
+    with pytest.raises(ValueError, match="duplicate_json_key"):
+        market_diagnosis.build(lines)
+
+
 def test_a_record_requires_252_sessions_and_expires_when_the_previous_extreme_leaves():
     window = market_diagnosis.PriceWindow()
     assert window.push(0, 500, 1) is None

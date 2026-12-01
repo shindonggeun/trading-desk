@@ -1,7 +1,8 @@
 import { useId, useState } from "react";
 import {
-  NQ_CHANNEL_LABEL, NQ_PRICE_CONDITIONS, NQ_PRICE_LABEL, confirmedNqMarkers, nqChannelCopy, nqDraft, parseNqDraft,
-  type NqOversoldDelivery, type NqOversoldPoint, type NqOversoldStudy, type NqWeeklyOversoldView,
+  NQ_CHANNEL_LABEL, NQ_DELIVERY_LABEL, NQ_PRICE_CONDITIONS, NQ_PRICE_LABEL,
+  confirmedNqMarkers, nqChannelCopy, nqDraft, nqMarkerCopy, parseNqDraft,
+  type NqOversoldPoint, type NqOversoldStudy, type NqWeeklyOversoldView,
 } from "../nqWeeklyOversold";
 import type { useNqWeeklyOversold } from "../useNqWeeklyOversold";
 import "./NqWeeklyOversoldPanel.css";
@@ -14,11 +15,6 @@ const KST = new Intl.DateTimeFormat("ko-KR", {
 const NUMBER = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
 const STATUS = { matched: "확정 · 조건 충족", not_matched: "확정 · 조건 미충족", pending: "확정 대기", unavailable: "판정 불가" };
 const HIT = { hit: "충족", miss: "미충족", unknown: "자료 부족" };
-const DELIVERY: Record<NqOversoldDelivery["status"], string> = {
-  pending: "대기", sending: "발송 중", sent: "발송 완료", unknown: "결과 미확인 · 자동 재발송 중지",
-  failed: "실패", expired: "발송 기한 종료", superseded: "규칙 변경으로 종료", rate_limited: "요청 제한 · 재시도 대기",
-  rate_limit_exhausted: "요청 제한 · 재시도 종료", unavailable: "채널 미확인", disabled: "채널 설정 꺼짐", needs_reconnect: "재연결 필요",
-};
 const REASON: Record<string, string> = {
   weekly_source_unavailable: "주봉 원천을 받지 못했어요.",
   unsupported_weekly_source: "이 원천의 주봉 확정 기준을 확인할 수 없어요.",
@@ -177,9 +173,11 @@ function Channels({ view }: { view: NqWeeklyOversoldView }) {
       <a href="#/settings?notify">알림 채널 설정·시험 보내기</a>
       {view.deliveries.length > 0 && <details className="nq-oversold-detail">
         <summary>최근 발송 기록</summary>
+        {view.deliveries.some(row => row.status === "sent") &&
+          <p className="muted small">기기 수신 여부는 텔레그램에서 확인해요.</p>}
         <ul className="nq-oversold-list">
           {view.deliveries.map(row => <li key={row.channel + row.week}>
-            {row.week} 주 · {NQ_CHANNEL_LABEL[row.channel]} · {DELIVERY[row.status]} · 시도 {row.attempts}회
+            {row.week} 주 · {NQ_CHANNEL_LABEL[row.channel]} · {NQ_DELIVERY_LABEL[row.status]} · 시도 {row.attempts}회
             <small>기록 <Stamp value={row.updated_at} /> (한국)</small>
             {row.retry_at && <small>재시도 기준 <Stamp value={row.retry_at} /> (한국)</small>}
           </li>)}
@@ -223,7 +221,7 @@ export default function NqWeeklyOversoldPanel({ state, markersOn, onMarkers, sel
             onChange={event => onMarkers(event.currentTarget.checked)} /> 차트에 과매도 마커 표시</label>
           <button type="button" className="secondary" onClick={state.refresh} disabled={loading || state.saving}>새로 읽기</button>
         </div>
-        <p className="muted small">과거 표식은 현재 규칙으로 확정 주봉을 재계산한 관찰이에요. 당시 발송은 최근 발송 기록에서 확인해요.</p>
+        <p className="muted small">{nqMarkerCopy(view)}</p>
         {markers.length > 0 ? (
           <div className="nq-oversold-actions" role="group" aria-label="최근 과매도 충족 주">
             {markers.slice(-5).reverse().map(marker => (

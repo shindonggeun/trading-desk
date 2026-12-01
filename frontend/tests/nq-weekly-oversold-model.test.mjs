@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { confirmedNqMarkers, nqChannelCopy, nqDraft, parseNqDraft } from "../src/nqWeeklyOversold.ts";
+import { NQ_DELIVERY_LABEL, confirmedNqMarkers, nqChannelCopy, nqDraft, nqMarkerCopy, parseNqDraft } from "../src/nqWeeklyOversold.ts";
 
 test("서버 규칙의 네 필드를 전체 저장 요청으로 복원한다", () => {
   const original = { enabled: false, rsi_limit: 0, price_conditions: ["bollinger", "channel", "fib"], min_hits: 2 };
@@ -55,4 +55,14 @@ test("한 채널만 연결된 경우와 재연결·알림 조건 비활성 상�
   assert.match(nqChannelCopy({ channel: "telegram", status: "disabled", needs_reconnect: false }), /꺼짐/);
   assert.match(nqChannelCopy({ channel: "telegram", status: "needs_reconnect", needs_reconnect: true }), /재연결 필요/);
   assert.match(nqChannelCopy({ channel: "telegram", status: "ready", needs_reconnect: true }), /재연결 예정/);
+});
+
+test("발송 기록 안내는 소유자에게만 표시하고 전송 수락과 재시도 상태를 구분한다", () => {
+  const deliveries = [{ channel: "telegram", status: "sent" }];
+  assert.match(nqMarkerCopy({ can_edit: true, deliveries }), /최근 발송 기록/);
+  assert.doesNotMatch(nqMarkerCopy({ can_edit: true, deliveries: [] }), /발송 기록/);
+  assert.doesNotMatch(nqMarkerCopy({ can_edit: false, deliveries: [] }), /발송 기록/);
+  assert.equal(NQ_DELIVERY_LABEL.sent, "발송 요청 수락");
+  assert.match(NQ_DELIVERY_LABEL.rate_limited, /재시도 대기/);
+  assert.match(NQ_DELIVERY_LABEL.unknown, /결과 미확인/);
 });

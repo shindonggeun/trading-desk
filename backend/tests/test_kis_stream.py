@@ -7,6 +7,7 @@ import json
 import logging
 import time
 from datetime import UTC, date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -45,6 +46,10 @@ def _us(symbol="SOXL", price="31.25", rate="-2.10", rsym=False):
 
 def _frame(tr_id, *records):
     return f"0|{tr_id}|{len(records):03d}|" + "^".join("^".join(r) for r in records)
+
+
+def _ack(tr_id, key, message="SUBSCRIBE SUCCESS"):
+    return json.dumps({"header": {"tr_id": tr_id, "tr_key": key}, "body": {"rt_cd": "0", "msg1": message}})
 
 
 def test_parse_domestic_and_overseas_frames():
@@ -335,6 +340,87 @@ def test_reconnects_resubscribes_and_reuses_the_approval_key(caplog):
     assert "ConnectionError" in text
     for secret in (APP_KEY, APP_SECRET, APPROVAL):
         assert secret not in text
+
+
+def test_us_regular_subscription_requires_evidence_and_recovers_quote_source(monkeypatch):
+    exchanges = {"NVDA": "NMS", "SOXL": "PCX", "IBM": "NYQ"}
+    monkeypatch.setattr("yfinance.Ticker", lambda ticker: SimpleNamespace(fast_info={"exchange": exchanges[ticker]}))
+
+    async def no_shared_cache(*_args):
+        return None
+
+    monkeypatch.setattr("desk.prices.shared_cache.aget", no_shared_cache)
+    monkeypatch.setattr("desk.prices.shared_cache.aput", no_shared_cache)
+
+    class PollingBroker(MockBroker):
+        async def quote(self, symbol):
+            return 100.0, "USD"
+
+    async def go():
+        h = Harness()
+
+        async def exchange_of(ticker):
+            return kis_stream.yahoo_exchange(ticker)
+
+        async def flush(socket):
+            before = len(socket.pongs)
+            await socket.inbox.put('{"header":{"tr_id":"PINGPONG"}}')
+            await _until(lambda: len(socket.pongs) > before)
+
+        h.stream._exchange_of = exchange_of
+        assert kis_stream.yahoo_exchange("IBM") == "NYS"
+        for ticker in ("NVDA", "SOXL"):
+            h.stream.want(ticker)
+        task = asyncio.create_task(h.stream.run())
+        prices = PriceSource(PollingBroker(), stream=h.stream)
+        try:
+            await _until(lambda: h.sockets and len(h.sockets[0].subs()) == 2)
+            first = h.sockets[0]
+            assert sorted(first.subs()) == ["DAMSSOXL", "DNASNVDA"]
+            assert h.stream.status()["subscribed"] == 0
+            assert not h.stream.subscribed("NVDA")
+            assert (await prices.quote("NVDA")).source == "mock"
+
+            await first.inbox.put(_ack(US, "DNYSNVDA"))
+            await first.inbox.put(_ack(US, "DAMSSOXL", "UNSUBSCRIBE SUCCESS"))
+            await first.inbox.put(_frame(US, ["RBAQNVDA", *_us("NVDA", "99")]))
+            await first.inbox.put(_frame(US, ["DNASNVDA", *_us("SOXL", "98")]))
+            await flush(first)
+            assert h.stream.status()["tickers"] == []
+            assert h.stream.status()["last_tick"]["US"] is None
+
+            await first.inbox.put(_ack(US, "DNASNVDA"))
+            await flush(first)
+            assert h.stream.status()["tickers"] == ["NVDA"]
+            assert (await prices.quote("NVDA")).source == "mock"  # ACK without a price
+            await first.inbox.put(_frame(US, ["DNASNVDA", *_us("NVDA", "101")]))
+            await first.inbox.put(_frame(US, _us("SOXL", "31")))     # symbol-only provider frame
+            await flush(first)
+            assert h.stream.status()["tickers"] == ["NVDA", "SOXL"]
+            assert ((await prices.quote("NVDA")).price, (await prices.quote("SOXL")).source) == (101, "kis")
+
+            await first.inbox.put(ConnectionError("synthetic drop"))
+            await _until(lambda: len(h.sockets) == 2 and len(h.sockets[1].subs()) == 2)
+            second = h.sockets[1]
+            assert sorted(second.subs()) == sorted(first.subs()) and len(h.approvals) == 1
+            assert h.stream.status()["tickers"] == []
+            assert [(await prices.quote(t)).source for t in ("NVDA", "SOXL")] == ["mock", "mock"]
+            await second.inbox.put(json.dumps({"header": {"tr_id": US, "tr_key": "DAMSSOXL"},
+                                                "body": {"rt_cd": "1", "msg1": "ALREADY IN SUBSCRIBE"}}))
+            await flush(second)
+            assert h.stream.status()["tickers"] == ["SOXL"] and h.stream.status()["refused"] == []
+            await second.inbox.put(_frame(US, ["DNASNVDA", *_us("NVDA", "102")]))
+            await second.inbox.put(_frame(US, ["DAMSSOXL", *_us("SOXL", "32")]))
+            await flush(second)
+            assert h.stream.status()["tickers"] == ["NVDA", "SOXL"]
+            quotes = [await prices.quote(t) for t in ("NVDA", "SOXL")]
+            assert [(quote.source, quote.price) for quote in quotes] == [("kis", 102), ("kis", 32)]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await h.stream._http.aclose()
+
+    asyncio.run(go())
 
 
 def test_failed_approval_is_not_retried_in_a_loop(caplog):
@@ -668,8 +754,9 @@ def test_the_standing_ones_connect_without_a_watcher_take_their_seats_and_go_at_
         for t in ("005930.KS", "000660.KS", "SOXL"):
             h.stream.want(t)
         await _until(lambda: len(sock.subs()) == 5)
-        await asyncio.sleep(0.05)
-        assert len(h.stream.status()["tickers"]) == 1                            # 5 seats - 4 standing
+        quote = sock.sent[-1]["body"]["input"]
+        await sock.inbox.put(_ack(quote["tr_id"], quote["tr_key"]))
+        await _until(lambda: h.stream.status()["subscribed"] == 1)               # 5 seats - 4 standing
         assert h.stream.status()["standing"] == ["index:kosdaq", "index:kospi", "nxt:000660", "nxt:005930"]
 
         await sock.inbox.put(_frame(INDEX_EXP, _index(), _index("1001", index="871.5", sign="2")))
@@ -685,6 +772,9 @@ def test_the_standing_ones_connect_without_a_watcher_take_their_seats_and_go_at_
 
         hour[0] = False                                                          # the bell
         await _until(lambda: sorted(sock.subs("2")) == ["0001", "000660", "005930", "1001"])
+        await _until(lambda: len(sock.subs()) == 7)
+        for request in (m["body"]["input"] for m in sock.sent[-2:]):
+            await sock.inbox.put(_ack(request["tr_id"], request["tr_key"]))
         await _until(lambda: len(h.stream.status()["tickers"]) == 3)             # the seats go back to the pages
         assert h.stream.expected("kospi")["index"]["price"] == 2650.12           # the day's last value stays
         assert h.stream.status()["standing"] == []
@@ -736,6 +826,7 @@ def test_refusal_is_applied_only_to_the_identified_channel(tr_id, has_standing, 
         try:
             await _until(lambda: h.sockets and len(h.sockets[0].subs()) == 1 + has_standing)
             sock = h.sockets[0]
+            await sock.inbox.put(_ack(KR, "005930"))
             header = {"tr_key": "005930"}
             if tr_id is not None:
                 header["tr_id"] = tr_id

@@ -5,6 +5,13 @@
 NAS/NYS/AMS 구독 코드와 RSYM 유무에 따른 파싱, 상태 조회 인증은 기존
 `tests/test_kis_stream.py`에서 검증한다.
 
+본장 합성 스트림에서는 NVDA를 `DNASNVDA`, SOXL을 `DAMSSOXL`로 요청한다.
+`subscribed`와 `tickers`에는 현재 연결에서 구독 성공 응답 또는 유효 체결을 받은 종목만 집계한다.
+RSYM이 있으면 현재 구독 키와 일치해야 한다. RSYM 생략 형식은 구독한 종목 코드로 처리한다.
+구독 확인 뒤에도 새 체결이 도착할 때까지 시세는 기존 조회 경로를 사용한다.
+연결이 끊기면 확인 상태와 마지막 시세를 비우고, 재구독 후 새 체결부터 KIS 시세를 다시 사용한다.
+[KIS WebSocket 응답 예제](https://github.com/koreainvestment/open-trading-api/blob/main/legacy/websocket/python/multi_processing_sample_ws.py)
+
 ## 인수할 증거
 
 - 승인된 동일 관측 구간의 뉴욕 거래일과 시작·종료 시각을 기록한다. 앱의 미국 거래일 달력과

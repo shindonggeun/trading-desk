@@ -43,6 +43,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import random
 import re
 import time
@@ -152,7 +153,7 @@ def parse_frame(raw: str) -> list[tuple[str, str, float, float | None]]:
     """A data frame ``0|tr_id|count|f^f^...`` -> [(tr_id, code, price, change_pct)].
     ``code`` is the 6-digit KRX code or the US symbol. Encrypted frames (``1|``, order notices)
     and anything malformed give []."""
-    return [(tr_id, code, price, rate) for tr_id, code, price, rate, _at in _parse_trades(raw)]
+    return [(tr_id, code, price, rate) for tr_id, code, price, rate, _key, _at in _parse_trades(raw)]
 
 
 def _trade_time(day: str, hour: str) -> str | None:
@@ -165,7 +166,7 @@ def _trade_time(day: str, hour: str) -> str | None:
     return stamp.astimezone(UTC).isoformat(timespec="seconds")
 
 
-def _parse_trades(raw: str) -> list[tuple[str, str, float, float | None, str | None]]:
+def _parse_trades(raw: str) -> list[tuple[str, str, float, float | None, str | None, str | None]]:
     parts = raw.split("|", 3)
     if len(parts) != 4 or parts[0] != "0" or parts[1] not in (KR, US):
         return []
@@ -181,6 +182,7 @@ def _parse_trades(raw: str) -> list[tuple[str, str, float, float | None, str | N
     out = []
     for i in range(count):
         f = fields[i * size:(i + 1) * size]
+        stream_key = None
         if tr_id == KR:
             if size < 6:
                 continue
@@ -188,16 +190,22 @@ def _parse_trades(raw: str) -> list[tuple[str, str, float, float | None, str | N
             # BSOP_DATE and STCK_CNTG_HOUR are the KRX trade date and time.
             at = _trade_time(f[33], f[1]) if size > 33 else None
         else:
-            # KIS documents a leading RSYM ("DNASAAPL") that its own sample omits: it is there when
-            # the first field is "D" + 3-letter market + the symbol in the second
-            off = 1 if size >= 2 and len(f[0]) > 4 and f[0][:1] in "DR" and f[0][4:] == f[1] else 0
+            # The optional RSYM ties a trade to a particular subscription key.
+            has_rsym = size >= 2 and len(f[0]) > 4 and f[0][:1] in "DR" and _US_SYMBOL.fullmatch(f[1])
+            off = int(bool(has_rsym))
             if size < off + 14:
                 continue
+            if has_rsym:
+                if f[0][4:] != f[1]:
+                    continue
+                stream_key = f[0]
             code, price, rate = f[off], _num(f[off + 10]), _num(f[off + 13])
+            if not _US_SYMBOL.fullmatch(code.strip().upper()):
+                continue
             # HDFSCNT0 KYMD and KHMS report this execution in Korea time.
             at = _trade_time(f[off + 5], f[off + 6])
-        if price and price > 0:
-            out.append((tr_id, code.strip().upper(), price, rate, at))
+        if price and price > 0 and math.isfinite(price):
+            out.append((tr_id, code.strip().upper(), price, rate, stream_key, at))
     return out
 
 
@@ -295,6 +303,7 @@ class KisStream:
         self._wanted: dict[str, float] = {}           # ticker -> last asked (clock)
         self._demand = asyncio.Event()
         self._subs: dict[str, tuple[str, str]] = {}    # ticker -> (tr_id, tr_key) on this socket
+        self._confirmed: set[str] = set()            # request acknowledged or a valid trade received
         self._codes: dict[tuple[str, str], str] = {}   # (tr_id, code) -> ticker
         self._ticks: dict[str, Tick] = {}
         self.on_tick: Callable[[str, Tick], None] | None = None   # #690 each trade, on the loop (desk.market_bus)
@@ -330,13 +339,13 @@ class KisStream:
 
     def subscribed(self, ticker: str) -> bool:
         """Subscribed on the open socket now (a trade may not have come yet)."""
-        return self.connected and ticker.upper() in self._subs
+        return self.connected and ticker.upper() in self._confirmed
 
     def latest(self, ticker: str, max_age: float = FRESH_SEC) -> Tick | None:
         """The last trade while the socket is up and the ticker subscribed, if no older than
         ``max_age`` seconds (#257: off hours a thin ETF trades minutes apart)."""
         t = ticker.upper()
-        tick = self._ticks.get(t) if self.connected and t in self._subs else None
+        tick = self._ticks.get(t) if self.subscribed(t) else None
         return tick if tick is not None and self._clock() - tick.seen <= max_age else None
 
     def expected(self, market: str) -> dict | None:
@@ -355,9 +364,9 @@ class KisStream:
         approval key: only counts, ticker symbols, times and exception type names."""
         # read-only (no pruning): call it on the loop thread, where the stream changes these dicts
         now = self._clock()
-        return {"connected": self.connected, "subscribed": len(self._subs),
+        return {"connected": self.connected, "subscribed": len(self._confirmed),
                 "watched": sum(1 for at in self._wanted.values() if now - at <= WANT_SEC),
-                "tickers": sorted(self._subs), "last_tick": dict(self._last_tick),
+                "tickers": sorted(self._confirmed), "last_tick": dict(self._last_tick),
                 "refused": sorted(t for t, until in self._rejected.items() if until > now),
                 "approval_refused_at": self._last_refusal,
                 "connected_at": self._connected_at if self.connected else None,
@@ -394,6 +403,7 @@ class KisStream:
             finally:
                 self.connected = False
                 self._subs.clear()
+                self._confirmed.clear()
                 self._codes.clear()
                 self._ticks.clear()
                 self._fixed.clear()
@@ -479,6 +489,7 @@ class KisStream:
 
     def _drop(self, ticker: str) -> tuple[str, str] | None:
         target = self._subs.pop(ticker, None)
+        self._confirmed.discard(ticker)
         self._ticks.pop(ticker, None)
         if target:
             self._codes.pop(_code_key(target), None)
@@ -583,9 +594,11 @@ class KisStream:
                         self._expected[name] = {"price": e["price"], "change": e["change"], "rate": e["rate"],
                                                 "time": e["hhmmss"],
                                                 "at": self._now().astimezone(KST).isoformat(timespec="seconds")}
-                for tr_id, code, price, rate, traded_at in _parse_trades(raw):
+                for tr_id, code, price, rate, stream_key, traded_at in _parse_trades(raw):
                     ticker = self._codes.get((tr_id, code))
-                    if ticker and ticker in self._subs:
+                    target = self._subs.get(ticker) if ticker else None
+                    if ticker and target and (stream_key is None or target == (tr_id, stream_key)):
+                        self._confirmed.add(ticker)
                         self._last_tick["KR" if tr_id == KR else "US"] = stamp
                         previous = self._ticks.get(ticker)
                         if previous and previous.traded_at and traded_at and traded_at < previous.traded_at:
@@ -608,17 +621,29 @@ class KisStream:
             msg = json.loads(raw)
         except ValueError:
             return
-        header, body = msg.get("header") or {}, msg.get("body") or {}
-        if not body or body.get("rt_cd") in (None, "0"):
+        if not isinstance(msg, dict):
             return
-        reason = str(body.get("msg1") or "")[:80]
+        header, body = msg.get("header"), msg.get("body")
+        if not isinstance(header, dict) or not isinstance(body, dict) or body.get("rt_cd") is None:
+            return
+        reason = str(body.get("msg1") or "").strip()
+        tr_key = str(header.get("tr_key") or "")
+        tr_id = str(header.get("tr_id") or "")
+        acknowledged = body["rt_cd"] == "0" and reason == "SUBSCRIBE SUCCESS"
+        if acknowledged or reason == "ALREADY IN SUBSCRIBE":
+            ticker = self._codes.get(_code_key((tr_id, tr_key)))
+            if header.get("tr_type") != "2" and ticker and self._subs.get(ticker) == (tr_id, tr_key):
+                self._confirmed.add(ticker)
+            return
+        if body["rt_cd"] == "0":
+            return
         if "approval" in reason.lower():
-            log.warning("kis stream: approval key refused (%s)", reason)
+            log.warning("kis stream: approval key refused")
             self._refused_key = True
             self._last_refusal = _now_iso()               # kept: the flag above resets on reconnect
             return
-        tr_key = str(header.get("tr_key") or "")
-        tr_id = str(header.get("tr_id") or "")
+        if header.get("tr_type") == "2":
+            return
         standing = [name for name, (tr, key) in self._fixed.items() if key == tr_key and tr_id in ("", tr)]
         quotes = [ticker for ticker, (tr, key) in self._subs.items() if key == tr_key and tr_id in ("", tr)]
         # A key-only error can only identify a subscription when the two channels do not share it.
@@ -633,7 +658,7 @@ class KisStream:
             ticker = quotes[0]
             self._drop(ticker)
             self._rejected[ticker] = self._clock() + REJECT_SEC
-            log.warning("kis stream refused %s: %s", ticker, reason)
+            log.warning("kis stream refused %s", ticker)
 
 
 def _now_iso() -> str:

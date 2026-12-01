@@ -3543,7 +3543,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     log.warning("batch %s for %r failed: %s", kind, ticker[:24], type(exc).__name__)
                     return ticker, {"error": 503, "detail": type(exc).__name__}
 
-        return {"kind": kind, "items": dict(await asyncio.gather(*(one(t) for t in names)))}
+        payload = {"kind": kind, "items": dict(await asyncio.gather(*(one(t) for t in names)))}
+        if kind == "candles":
+            # PriceSource already builds plain JSON rows. Skip FastAPI's recursive conversion of every bar.
+            return JSONResponse(payload)
+        return payload
 
     @app.get("/api/market/watchboard")
     async def watchboard(group: str = "semiconductors", days: int = 30):

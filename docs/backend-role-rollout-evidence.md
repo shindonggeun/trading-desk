@@ -26,101 +26,36 @@
 수행한다. 하나라도 비어 있거나 관측 구간이 겹치면 운영 판정은 **미확인**이다. 결정에 맞는 충분한
 자료가 있지만 하위 실행 또는 전후 상태가 어긋나면 **불일치**다.
 
-## 오프라인 대조와 합성 예시
+## 오프라인 인수 검사
 
-아래 코드를 `check-role-evidence.py`로 저장한다. `python -B check-role-evidence.py`는 네트워크 없이
-합성 사례를 검증한다. `python -B check-role-evidence.py approved-summary.json`은 같은 구조로 정리한
-승인 파일 한 개를 읽는다. 이 명령의 일치는 입력값 대조 결과다. 운영 완료 판단에는 위 실행별 증거도
-필요하다.
+저장소 루트에서 [합성 API 전용 표본](../scripts/tests/fixtures/backend-rollout-evidence.json)으로 실행을 확인한 뒤,
+동일한 구조로 정리한 승인 파일을 지정한다.
 
-```python
-import copy
-import json
-import sys
-from datetime import datetime
-from pathlib import Path
-
-ROLES = ["api", "collector", "analyst"]
-FIELDS = ["id", "image", "started_at", "revision"]
-
-
-def started(row):
-    return datetime.fromisoformat(row["started_at"].replace("Z", "+00:00"))
-
-
-def compare(data):
-    try:
-        scopes = {"api-only": (ROLES[:1], {"merged-pr-labels"}),
-                  "shared": (ROLES, {"shared-path", "migration"})}
-        expected, reasons = scopes[data["case"]]
-        before, after = data["before"], data["after"]
-        if not all(data[field] for field in ("mode", "reason", "image", "revision")):
-            return "missing"
-        if set(before) != set(ROLES) or set(after) != set(ROLES):
-            return "missing"
-        for states in (before, after):
-            for row in states.values():
-                if not all(isinstance(row[key], str) and row[key].strip() for key in FIELDS):
-                    return "missing"
-                if started(row).utcoffset() is None:
-                    return "missing"
-        if (data["mode"] != "auto" or data["reason"] not in reasons
-                or data["selected"] != expected
-                or data["children"] != [[role, "success"] for role in expected]):
-            return "mismatch"
-        for role in ROLES:
-            old, new = before[role], after[role]
-            if role in expected:
-                if (old["id"] == new["id"] or old["image"] == data["image"] or started(new) <= started(old)
-                        or new["revision"] != data["revision"] or new["image"] != data["image"]):
-                    return "mismatch"
-            elif any(old[key] != new[key] for key in FIELDS):
-                return "mismatch"
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return "missing"
-    return "match"
-
-
-def example(case):
-    target = ROLES[:1] if case == "api-only" else ROLES
-    before = {role: {"id": f"{role}-old", "image": "image-a", "revision": "revision-a",
-                     "started_at": "2026-01-01T08:00:00Z"} for role in ROLES}
-    after = copy.deepcopy(before)
-    for role in target:
-        after[role] = {"id": f"{role}-new", "image": "image-b", "revision": "revision-b",
-                       "started_at": "2026-01-01T09:00:00Z"}
-    return {"case": case, "mode": "auto", "selected": target,
-            "reason": "merged-pr-labels" if case == "api-only" else "shared-path",
-            "revision": "revision-b", "image": "image-b",
-            "children": [[role, "success"] for role in target],
-            "before": before, "after": after}
-
-
-if len(sys.argv) > 1:
-    try:
-        result = compare(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        result = "missing"
-    print(result)
-    raise SystemExit({"match": 0, "mismatch": 1, "missing": 2}[result])
-
-api, shared = example("api-only"), example("shared")
-assert compare(api) == compare(shared) == "match"
-already_prepared = example("api-only")
-already_prepared["before"]["api"]["image"] = already_prepared["image"]
-assert compare(already_prepared) == "mismatch"
-api["after"]["collector"]["started_at"] = "2026-01-01T09:00:00Z"
-assert compare(api) == "mismatch"
-shared["after"]["analyst"] = shared["before"]["analyst"]
-assert compare(shared) == "mismatch"
-del shared["after"]["analyst"]
-assert compare(shared) == "missing"
-print("synthetic cases passed")
+```sh
+python -B -X utf8 scripts/jenkins/check_backend_rollout_evidence.py scripts/tests/fixtures/backend-rollout-evidence.json
+python -B -X utf8 scripts/jenkins/check_backend_rollout_evidence.py /path/to/approved-summary.json
 ```
 
-`match`는 정규화한 결정·하위 결과·전후 상태가 일치한다는 뜻이다. `mismatch` 또는 `missing`을
-받으면 해당 운영 완료 기준을 보류한다. 합성 사례와 격리 리허설 결과는 두 운영 시나리오의 완료 증거로
-기록하지 않는다.
+| 항목 | 승인 파일에 기록할 값 |
+| --- | --- |
+| `expectation` | 변경 근거를 별도로 대조해 `reason`을 `merged-pr-labels`, `shared-path`, `migration` 중 하나로 기록한다. 역할 라벨 판정에는 `roles`를 `api → collector → analyst`의 실행 순서로 적는다. 공용 변경·마이그레이션은 자동으로 세 역할을 기대한다. |
+| 확인 근거 | 역할별 이전 리비전부터 대상 리비전까지의 변경과 해당 PR 라벨 또는 공용·마이그레이션 경로를 확인한 뒤에만 `expectation.selection_basis_confirmed`를 `true`로 둔다. 각 증거의 출처가 같은 실행이고 관측 구간에 다른 배포·재생성이 없음을 확인한 뒤에만 `expectation.exclusive_window_confirmed`를 `true`로 둔다. |
+| `parent` | `id`, `revision`, 준비한 단일 `image`, `mode`, `result`, `started_at`, `finished_at`, 같은 부모 실행의 `decision` 한 줄을 넣는다. `decision`은 기존 선택 스크립트의 `백엔드 배포 판정: SERVICES=… reason=… PR=…` 형식을 유지한다. 완료한 자동 배포는 `mode: "auto"`, `result: "success"`로 옮긴다. |
+| `children` | 관측한 전체 하위 실행을 실제 순서대로 기록한다. 각 행에 `role`, `parent_id`, `revision`, `image`, `result`를 넣고 기존 인계의 성공을 확인한 실행만 `success`로 옮긴다. 전체 목록을 확인할 수 없으면 `null`로 두거나 필드를 생략한다. 관측 결과가 하위 실행 0건이면 빈 배열을 사용한다. |
+| `before` / `after` | 각 `captured_at`과 `services`를 넣는다. `services`의 세 역할마다 `id`, `image`, `started_at`, `revision`을 기록한다. 모든 시각은 UTC `Z` 표기와 원래 소수점 정밀도(최대 9자리)를 유지한다. |
+
+같은 부모 ID·이미지·리비전에는 일관된 별칭을 사용한다. 하위 실행 결과에서 항목만 옮기고 원시 `TD_RESULT`
+행과 인계 토큰은 포함하지 않는다. 실행은 파일 한 개만 읽으며 Jenkins, Docker, GitHub에 접속하지 않는다.
+
+| 종료 코드 | JSON 결과 | 판정 |
+| --- | --- | --- |
+| 0 | `match` | 선택 방식·근거·기대 역할·하위 실행 목록·전후 관측이 일치한다. 대상의 교체 시각이 부모 실행 안에 있으며 비대상은 네 관측값이 그대로다. |
+| 1 | `mismatch` | 자료는 갖췄지만 결정, 하위 실행 또는 전후 상태가 어긋난다. `issues`로 확인할 항목을 찾는다. 예를 들어 #1150의 `pr-merge-changed`로 `all`을 선택했더라도 공용 변경 사례의 일치로 판정하지 않는다. |
+| 2 | `missing` | 파일이나 필수 관측값이 없거나 형식이 잘못됐거나 관측 구간·근거가 확인되지 않았다. 근거를 보완한 뒤 같은 명령을 실행한다. |
+
+`match`는 승인 파일의 일치 판정이다. #965의 운영 완료 기준에 기록하려면 API 전용 사례의 PR 근거가
+API 라벨에만 해당하는지 출력의 `pr_label_roles`에서 확인하고, 공용 변경 또는 마이그레이션 사례도 별도로 검사한다. 합성 표본은
+검사 도구의 회귀 확인에 사용한다.
 
 ## 역할 분리 전후 지연 비교 (#688)
 

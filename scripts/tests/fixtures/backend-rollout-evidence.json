@@ -1,0 +1,75 @@
+{
+  "expectation": {
+    "reason": "merged-pr-labels",
+    "roles": [
+      "api"
+    ],
+    "selection_basis_confirmed": true,
+    "exclusive_window_confirmed": true
+  },
+  "parent": {
+    "id": "run-a",
+    "mode": "auto",
+    "result": "success",
+    "revision": "rev-b",
+    "image": "image-b",
+    "started_at": "2026-01-01T08:59:00Z",
+    "finished_at": "2026-01-01T09:01:00Z",
+    "decision": "백엔드 배포 판정: SERVICES=api reason=merged-pr-labels PR=#1:backend-api"
+  },
+  "children": [
+    {
+      "role": "api",
+      "parent_id": "run-a",
+      "revision": "rev-b",
+      "image": "image-b",
+      "result": "success"
+    }
+  ],
+  "before": {
+    "captured_at": "2026-01-01T08:58:59Z",
+    "services": {
+      "api": {
+        "id": "api-old",
+        "image": "image-a",
+        "started_at": "2026-01-01T08:00:00.000000001Z",
+        "revision": "rev-a"
+      },
+      "collector": {
+        "id": "collector-old",
+        "image": "image-a",
+        "started_at": "2026-01-01T08:00:00.000000001Z",
+        "revision": "rev-a"
+      },
+      "analyst": {
+        "id": "analyst-old",
+        "image": "image-a",
+        "started_at": "2026-01-01T08:00:00.000000001Z",
+        "revision": "rev-a"
+      }
+    }
+  },
+  "after": {
+    "captured_at": "2026-01-01T09:01:01Z",
+    "services": {
+      "api": {
+        "id": "api-new",
+        "image": "image-b",
+        "started_at": "2026-01-01T09:00:00Z",
+        "revision": "rev-b"
+      },
+      "collector": {
+        "id": "collector-old",
+        "image": "image-a",
+        "started_at": "2026-01-01T08:00:00.000000001Z",
+        "revision": "rev-a"
+      },
+      "analyst": {
+        "id": "analyst-old",
+        "image": "image-a",
+        "started_at": "2026-01-01T08:00:00.000000001Z",
+        "revision": "rev-a"
+      }
+    }
+  }
+}

@@ -128,25 +128,9 @@ Design notes (Korean): [git workflow](docs/git-workflow.md) · [security](docs/s
 
 ## Local development
 
-The full walk-through, with every optional integration, is in **[docs/getting-started.md](docs/getting-started.md)**. The short version:
-
-```bash
-cp .env.example .env            # then set DESK_FAKE_RUNS=true — a scripted debate goes through the same StateDiffer, no LLM calls
-
-# backend
-cd backend
-python -m venv .venv && .venv/Scripts/activate      # Linux / macOS: source .venv/bin/activate
-pip install -e ".[dev]"
-ruff check desk tests && pytest -q
-python -m desk.cli create-user <username>           # the sign-in account (there is no sign-up API)
-uvicorn desk.api:create_app --factory --reload --port 8000
-
-# frontend (another terminal)
-cd frontend
-npm install
-npm run dev                     # http://localhost:5173 (/api is proxied to 8000)
-npm run build                   # tsc --noEmit + vite build
-```
+Use **Python 3.12**, **Node.js 22** and Git. Follow the [PowerShell](docs/getting-started.md#windows-powershell)
+or [Bash](docs/getting-started.md#bash) commands to install dependencies, start both servers and complete a fake
+analysis with a fresh local SQLite database. The demo needs no API keys.
 
 <details>
 <summary><b>Real runs on a ChatGPT plan · speed options</b></summary>

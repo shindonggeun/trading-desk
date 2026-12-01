@@ -113,6 +113,24 @@ export function krFlowMetricValue(day: KrFlowDay, metric: KrFlowMetric): number 
   return valid(day.ownership.ratio_pct, 0, 100) ? day.ownership.ratio_pct : null;
 }
 
+const stockSearchKey = (value: string) => value.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+
+export function krFlowMatchesStock(stock: Pick<KrFlowFavorite, "ticker" | "name">, query: string): boolean {
+  const key = stockSearchKey(query);
+  return stockSearchKey(stock.ticker).includes(key) || stockSearchKey(stock.name ?? "").includes(key);
+}
+
+export function krFlowPriorOwnership(stock: KrFlowFavorite, date: string): KrFlowOwnership | null {
+  let prior: KrFlowOwnership | null = null;
+  for (const holding of [stock.latest_ownership, ...stock.history.map((row) => row.ownership)]) {
+    if (holding.status === "available" && valid(holding.ratio_pct, 0, 100) &&
+        holding.as_of && holding.as_of < date && (!prior?.as_of || holding.as_of > prior.as_of)) {
+      prior = holding;
+    }
+  }
+  return prior;
+}
+
 export function krFlowScatter(items: readonly KrFlowRankedItem[]) {
   const points = items.flatMap((item) => {
     const participation = krFlowMetricValue(item.latest, "participation");

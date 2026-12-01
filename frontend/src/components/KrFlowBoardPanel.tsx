@@ -1,7 +1,8 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState, type RefObject } from "react";
 import { money, tone } from "../format";
 import {
-  KR_FLOW_METRICS, KR_FLOW_STATE, krFlowHistorySegments, krFlowMetricStatus, krFlowMetricValue, krFlowPercent, krFlowScatter,
+  KR_FLOW_METRICS, KR_FLOW_STATE, krFlowHistorySegments, krFlowMatchesStock, krFlowMetricStatus, krFlowMetricValue,
+  krFlowPercent, krFlowPriorOwnership, krFlowScatter,
   type KrFlowBoardLinks, type KrFlowBoardResponse, type KrFlowDay, type KrFlowFavorite, type KrFlowMarket,
   type KrFlowMetric, type KrFlowRankedItem, type KrFlowStatus,
 } from "../krFlowBoard";
@@ -81,7 +82,9 @@ function MetricNumber({ value, status, signed }: { value: number | null; status:
     : krFlowPercent(value, signed)}</span>;
 }
 
-function RankDetail({ item, links }: { item: KrFlowRankedItem; links: KrFlowBoardLinks }) {
+function RankDetail({ item, links, onFavorite }: {
+  item: KrFlowRankedItem; links: KrFlowBoardLinks; onFavorite: (() => void) | null;
+}) {
   const { latest, latest_ownership: ownership } = item;
   const name = item.name ?? item.ticker;
   return (
@@ -96,12 +99,18 @@ function RankDetail({ item, links }: { item: KrFlowRankedItem; links: KrFlowBoar
       <Basis date={latest.date} source={latest.turnover.source ?? latest.foreign_flow.source} otherSource={latest.foreign_flow.source} />
       <p className="kr-flow-ownership-inline">외국인 지분율 <b><MetricNumber value={ownership.ratio_pct} status={ownership.status} /></b></p>
       <Basis date={ownership.as_of} source={ownership.source} publishedAt={ownership.published_at} />
+      {onFavorite
+        ? <button className="kr-flow-history-jump" type="button" onClick={onFavorite}>{name} 관심종목 이력으로 이동</button>
+        : <p className="muted small">거래일별 이력은 관심종목에서 제공됩니다.</p>}
       <TickerLinks ticker={item.ticker} name={name} links={links} />
     </article>
   );
 }
 
-function Ranking({ ranking, links }: { ranking: KrFlowBoardResponse["ranking"]; links: KrFlowBoardLinks }) {
+function Ranking({ ranking, links, favorites, openFavorite }: {
+  ranking: KrFlowBoardResponse["ranking"]; links: KrFlowBoardLinks;
+  favorites: KrFlowFavorite[]; openFavorite: (ticker: string) => void;
+}) {
   const picker = useId();
   const [selection, setSelection] = useState<string | null>(null);
   const scatter = krFlowScatter(ranking.items);
@@ -128,11 +137,66 @@ function Ranking({ ranking, links }: { ranking: KrFlowBoardResponse["ranking"]; 
                 {item.rank}위 · {item.name ?? item.ticker} ({item.ticker}){!plottable.has(item.ticker) ? " · 산점도 자료 없음" : ""}
               </option>)}
             </select>
-            <RankDetail item={selected} links={links} />
+            <RankDetail item={selected} links={links} onFavorite={favorites.some((item) => item.ticker === selected.ticker)
+              ? () => openFavorite(selected.ticker) : null} />
           </div>
         </div>
       )}
     </section>
+  );
+}
+
+function DailySources({ day, item }: { day: KrFlowDay; item: KrFlowFavorite }) {
+  const { turnover, foreign_flow: flow, ownership } = day;
+  const prior = krFlowMetricValue(day, "ownership") === null ? krFlowPriorOwnership(item, day.date) : null;
+  return (
+    <div className="kr-flow-daily-sources" aria-live="polite">
+      <section aria-label="거래대금 원천">
+        <h4>거래대금</h4>
+        <p className="small"><Quote value={turnover.value_krw} /> · {turnover.venue?.toUpperCase() ?? "거래소 미확인"}
+          {turnover.status !== "available" && ` · ${KR_FLOW_STATE[turnover.status]}`}</p>
+        <Basis date={turnover.as_of} source={turnover.source} publishedAt={turnover.published_at} />
+      </section>
+      <section aria-label="외국인 매매 원천">
+        <h4>외국인 매매</h4>
+        <p className="small">매수 <Quote value={flow.buy_krw} /> · 매도 <Quote value={flow.sell_krw} />
+          {" · "}{flow.venue?.toUpperCase() ?? "거래소 미확인"}
+          {flow.status !== "available" && ` · ${KR_FLOW_STATE[flow.status]}`}</p>
+        <Basis date={flow.as_of} source={flow.source} publishedAt={flow.published_at} />
+        {day.participation_status === "scope_mismatch" && <p className="small">거래대금과 외국인 매매의 집계 범위가 달라 참여율을 계산할 수 없습니다.</p>}
+      </section>
+      <section aria-label="외국인 지분율 원천">
+        <h4>외국인 지분율</h4>
+        <p className="small">선택 거래일 <MetricNumber value={krFlowMetricValue(day, "ownership")} status={ownership.status} /></p>
+        <Basis date={ownership.as_of} source={ownership.source} publishedAt={ownership.published_at} />
+        {prior && <>
+          <p className="small">이전 지분율 <strong>{krFlowPercent(prior.ratio_pct)}</strong></p>
+          <Basis date={prior.as_of} source={prior.source} publishedAt={prior.published_at} />
+        </>}
+      </section>
+    </div>
+  );
+}
+
+function FavoriteHistory({ item }: { item: KrFlowFavorite }) {
+  const picker = useId();
+  const [date, setDate] = useState<string | null>(null);
+  const day = item.history.find((row) => row.date === date) ?? item.history.at(-1);
+  const name = item.name ?? item.ticker;
+  return (
+    <details className="kr-flow-history">
+      <summary>{name} 거래일별 수치</summary>
+      {day ? <>
+        <div className="kr-flow-filter">
+          <label htmlFor={picker} className="small">{name} 거래일</label>
+          <select id={picker} value={day.date} onChange={(event) => setDate(event.target.value)}>
+            {[...item.history].reverse().map(({ date }) => <option key={date} value={date}>{date}</option>)}
+          </select>
+        </div>
+        <DailySources day={day} item={item} />
+        <HistoryTable history={item.history} />
+      </> : <p className="kr-flow-empty">표시할 거래일이 없습니다.</p>}
+    </details>
   );
 }
 
@@ -179,15 +243,28 @@ function FavoriteMetric({ item, sessions, metric }: {
   );
 }
 
-function Favorites({ data, links }: { data: KrFlowBoardResponse; links: KrFlowBoardLinks }) {
+function Favorites({ data, links, query, onQueryChange, headingRef }: {
+  data: KrFlowBoardResponse; links: KrFlowBoardLinks; query: string; onQueryChange: (query: string) => void;
+  headingRef: RefObject<HTMLHeadingElement>;
+}) {
   const { favorites, sessions } = data;
+  const search = useId();
+  const matches = favorites.items.filter((item) => krFlowMatchesStock(item, query));
   return (
     <section className="kr-flow-section card">
-      <div className="kr-flow-heading"><h2>관심종목 22거래일</h2>{favorites.status !== "available" && <span className="kr-flow-state small">{KR_FLOW_STATE[favorites.status]}</span>}</div>
+      <div className="kr-flow-heading"><h2 ref={headingRef} tabIndex={-1}>관심종목 22거래일</h2>{favorites.status !== "available" && <span className="kr-flow-state small">{KR_FLOW_STATE[favorites.status]}</span>}</div>
       {sessions.length > 0 && <p className="muted small kr-flow-favorite-range">{sessions[0]} ~ {sessions.at(-1)} · {sessions.length}거래일 · 결측일에서 선을 끊어 표시합니다.</p>}
+      {favorites.items.length > 0 && (
+        <div className="kr-flow-filter">
+          <label htmlFor={search} className="small">관심종목 검색</label>
+          <input id={search} type="search" placeholder="종목명 또는 코드" value={query}
+            onChange={(event) => onQueryChange(event.target.value)} />
+          <p role="status" className="muted small">{matches.length ? `${matches.length}종목` : "검색과 일치하는 관심종목이 없습니다."}</p>
+        </div>
+      )}
       {!favorites.items.length ? <p className="kr-flow-empty">이 시장에 저장된 관심종목이 없습니다.</p> : (
         <div className="kr-flow-favorites-grid">
-          {favorites.items.map((item) => {
+          {matches.map((item) => {
             const name = item.name ?? item.ticker;
             return (
               <article className="kr-flow-favorite" key={item.ticker}>
@@ -198,10 +275,7 @@ function Favorites({ data, links }: { data: KrFlowBoardResponse; links: KrFlowBo
                 <div className="kr-flow-favorite-metrics">
                   {METRICS.map((metric) => <FavoriteMetric key={metric} item={item} sessions={sessions} metric={metric} />)}
                 </div>
-                <details className="kr-flow-history">
-                  <summary>{name} 거래일별 수치</summary>
-                  <HistoryTable history={item.history} />
-                </details>
+                <FavoriteHistory item={item} />
               </article>
             );
           })}
@@ -209,6 +283,18 @@ function Favorites({ data, links }: { data: KrFlowBoardResponse; links: KrFlowBo
       )}
     </section>
   );
+}
+
+function StockSections({ board, links }: { board: KrFlowBoardResponse; links: KrFlowBoardLinks }) {
+  const [query, setQuery] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  return <>
+    <Ranking ranking={board.ranking} links={links} favorites={board.favorites.items} openFavorite={(ticker) => {
+      setQuery(ticker);
+      heading.current?.focus();
+    }} />
+    <Favorites data={board} links={links} query={query} onQueryChange={setQuery} headingRef={heading} />
+  </>;
 }
 
 export default function KrFlowBoardPanel({ market, onMarketChange, data, loading, error, onRetry, links }: {
@@ -246,8 +332,7 @@ export default function KrFlowBoardPanel({ market, onMarketChange, data, loading
             </p>
           </div>
           <MarketSummary data={board} />
-          <Ranking key={market} ranking={board.ranking} links={links} />
-          <Favorites data={board} links={links} />
+          <StockSections key={market} board={board} links={links} />
         </>
       ) : null}
     </main>

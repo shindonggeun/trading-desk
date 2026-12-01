@@ -84,6 +84,35 @@ python -m desk.market_diagnosis_preflight --index kospi --from 2026-11-23 --as-o
 - 파일 점검과 합성 재현이 확인하는 범위는 입력 구조, 집계 및 관측 커버리지다. 실사용 전 원천 정확성,
   분할 조정 방법, 앱 표시 권한과 같은 기준일의 공식 표본을 별도 확인한다.
 
+## 공식 표본 대조와 표시용 내보내기
+
+`market_diagnosis_preflight --out`으로 만든 후보 파일은 API가 읽는 디렉터리 밖에 둔다.
+한 지수씩 해당 거래일의 독립 기준값과 표시 승인을 검토한 뒤 아래 명령을 실행한다.
+
+```sh
+python -m desk.market_diagnosis_accept --index kospi --snapshot ./review/kospi.json --reference ./review/official-kospi.json
+python -m desk.market_diagnosis_accept --index kospi --snapshot ./review/kospi.json --reference ./review/official-kospi.json --out ./accepted/kospi.json
+```
+
+기준 파일에는 `version: 1`, `index`, 후보와 같은 거래일 `as_of`, 독립 기준 이름 `source`를 적는다.
+`approval`에는 증빙 식별자 `record`, 후보의 두 출처명 `breadth_source`와 `pbr_source`, 그리고
+해당 지수와 기간을 앱에 표시할 권한이 확인된 경우에만 `app_display: true`를 적는다.
+담당자가 원천·표시 권한을 확인해 작성하는 기록이며 명령이 라이선스를 조회하거나 증명하지 않는다.
+
+- `days`에는 해당 주 월요일부터 `as_of`까지 실제 거래일을 순서대로 모두 넣는다.
+  거래일마다 `date`, 당시 편입 종목 수 `eligible_members`, 유효 분모 `sample_size`,
+  신고가·신저가 건수 `highs`·`lows`, 공식 지수 배수 `pbr`를 기록한다.
+  `pbr_unit`은 `"x"`다. 기준선 확인에는 같은 `baseline_start`와 완료·완전 관측 주 수
+  `baseline_weeks`를 적는다.
+- 후보와 독립 표본을 같은 기준일의 주간 값으로 비교한다. 거래일 커버리지와 진행 중 주 여부,
+  폭 집계 분모와 편입 표본 수, 기준선 표본 수는 정확히 맞아야 한다. 주간 수치의 표시 반올림
+  허용치는 0.005이며 폭은 %p, PBR은 배수로 비교한다. 이 검사는 해당 주의 집계와 기준선
+  표본 수를 대조하므로 승인 기간 전체의 일별 값이나 기준선 평균을 개별 확인하는 절차는 별도로 남는다.
+- `display_allowed: true`일 때 종료 코드 0이며, `--out`을 지정했다면 해당 지수의 파일을
+  원자적으로 내보낸다. 결측·불일치·권한 미확인은 1과 사유를 반환한다. 형식·입출력 오류는 2다.
+  두 경우 모두 기존 출력은 유지된다. 대조 결과의 후보·기준 파일 SHA-256과 승인 참조를 함께 보관한다.
+  미검증 지수의 후보 파일을 읽기 디렉터리에 복사하면 이 검사를 우회하게 되므로 표시에는 통과한 파일만 사용한다.
+
 ## 계산과 응답
 
 - 거래일마다 당시 구성증권 중 당일과 직전 251거래일 모두 유효한 일봉이 있는 증권을 분모로 사용한다. 상장 초기에 252일이 부족하거나 창 안에 거래정지·누락이 있으면 해당 거래일 분모에서 제외한다. 신고가는 직전 251일 최고가 초과, 신저가는 최저가 미만이다. 동률은 기록으로 세지 않고, 같은 날 양쪽 조건을 충족하면 두 비율의 분자에 각각 한 번 들어간다.

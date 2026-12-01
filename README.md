@@ -1,220 +1,247 @@
 # Trading Desk
 
-> [TradingAgents](https://github.com/TauricResearch/TradingAgents) 의 멀티 에이전트 토론을 **채팅처럼 실시간으로 보고**,
-> 결과(등급 · 진입가 · 손절가 · 목표가)를 **대시보드에 쌓는** 1인용 트레이딩 데스크.
+**English** · [한국어](README.ko.md)
+
+> Watch the multi-agent debate of [TradingAgents](https://github.com/TauricResearch/TradingAgents) **live, like a chat**,
+> and keep the outcome (rating · entry · stop · target) **on a dashboard**. A trading desk built for one person.
 >
-> 종목 하나를 넣으면 애널리스트 → 강세 / 약세 토론 → 트레이더 → 리스크 토론 → PM 이 차례로 말하고, 끝나면 **스캘핑 · 단타 · 짧은 스윙 · 스윙 네 기간의 계획**이 남습니다.
-> 그 옆에서 실시간 시세 · 선물 · 수급 · 섹터 · 알림이 "지금 시장이 그 계획에 동의하는지"를 보여 줍니다.
+> Enter one ticker and the analysts → bull / bear debate → trader → risk debate → portfolio manager speak in turn. When they finish you get
+> **plans for four horizons: scalp, day trade, short swing and swing**. Next to them, live quotes, futures, investor flows, sectors and alerts
+> show whether "the market right now agrees with that plan".
 
-| 항목 | 내용 |
+| | |
 | --- | --- |
-| 프로젝트명 | Trading Desk (trading-desk) |
-| 한 줄 소개 | LLM 멀티 에이전트 분석 토론 + 시장 · 수급 대시보드 |
-| 형태 | 1인 개발 · 1인 사용(계정은 CLI 로만 만든다) · 홈랩 운영 |
-| 개발 기간 | 2026.11 ~ 진행 중 (커밋 960+ · PR 600+) |
-| 운영 | `https://trading.8llow8llowme.com` (로그인 필요) |
-| 주문 | **일부러 없음** — 브로커 포트에 주문 메서드가 없다. 붙이기 전 조건은 [아래](#실행주문--아직-없음-붙이기-전-조건) |
+| Project | Trading Desk (trading-desk) |
+| In one line | LLM multi-agent analysis debate + market and investor-flow dashboard |
+| Shape | Built and used by one person (accounts are made only from the CLI), self-hosted in a homelab |
+| Timeline | 2026-11 – ongoing (960+ commits, 600+ PRs) |
+| Live instance | `https://trading.8llow8llowme.com` (the owner's; sign-in required) |
+| Orders | **None, on purpose** — the broker port has no order methods. What must come first is [below](#execution-orders--not-yet-and-what-comes-first) |
+| License | [Apache-2.0](LICENSE) |
 
-## 설계 포인트
+> [!WARNING]
+> **Not financial advice.** Trading Desk shows what language models argue and plan. The plans can be wrong, late or made up.
+> Nothing here is a recommendation to buy or sell anything. You are responsible for your own decisions and for following the
+> terms of every data source and broker API you connect.
 
-- **TradingAgents 를 라이브러리로**: 포크하지 않고 커밋 SHA 로 고정해 의존한다. `stream_run()` 의 상태를 이전과 비교해 **새 필드 = 그 에이전트의 발언**으로 바꾸므로(`events.StateDiffer`) LangGraph 노드 이름이 바뀌어도 덜 깨진다.
-- **SSE 는 DB 에서 재생**: 이벤트 테이블이 정본이고 `Last-Event-ID`(= `seq`)부터 다시 읽는다. 새로고침 · 재접속해도 토론이 그대로 남는다. 프로세스 사이는 PostgreSQL `pg_notify` 로 알린다.
-- **한 이미지, 세 역할**: 백엔드 하나를 `DESK_ROLE=api | collector | analyst` 로 나눠 돌린다. 화면(HTTP · SSE)은 모델 실행 · 수집에 막히지 않고, 역할별로 따로 배포한다.
-- **수요 기반 수집 + 공유 캐시**: 화면이 지금 읽는 종목만 collector 가 원천(토스 · 한투)에서 모아 Redis 로 나눈다. 화면을 닫으면 그 수집도 멈춘다 — 원천 호출 한도 안에서 빠르게.
-- **계획은 구조화 출력에서**: TradingAgents 가 고정 영어 라벨(`**Entry Price**: 182.5`)로 렌더링한 결과를 읽고, 모델이 비운 가격은 ATR(14)로 채우며 출처를 표시한다.
-- **계좌는 소유자만**: 모든 경로가 로그인(세션 쿠키 · CSRF · 시도 제한) 뒤에 있고, 브로커 계좌 데이터와 계좌를 읽은 분석은 첫 계정만 본다([docs/security.md](docs/security.md)).
-- **배포는 develop 머지 뒤 자동**: Jenkins 가 CI 성공을 기다려 바뀐 역할만 올리고, 진행 중 분석을 기다렸다가 교체 · 확인하며 실패하면 직전 이미지로 되돌린다. 운영 env 는 Vault 에서 받는다.
+**Start here:** [Getting started](docs/getting-started.md) (runs with no API keys) · [Contributing](CONTRIBUTING.md) ·
+[Roadmap](ROADMAP.md) · [Working with Claude Code](docs/claude-code.md) · [Security policy](SECURITY.md)
 
-## 주요 기능
+## Design highlights
 
-> 모든 기능을 흐름 순서대로 GIF 로 보여 주는 소개는 **[docs/FEATURES.md](docs/FEATURES.md)** 에 있습니다. 운영 서버를 Playwright 로 직접 조작해 녹화했습니다(2026-11-27, 소유자가 아닌 녹화용 계정 — 계좌 정보 없음).
+- **TradingAgents as a library**: the web, DB and broker code do not live inside a TradingAgents fork. The app depends on it pinned to a commit SHA. It compares each `stream_run()` state with the previous one and turns **a new field into that agent's message** (`events.StateDiffer`), so it breaks less when LangGraph node names change.
+- **SSE replayed from the database**: the events table is the source of truth and the stream resumes from `Last-Event-ID` (= `seq`). A reload or reconnect keeps the whole debate. Between processes, PostgreSQL `pg_notify` carries the wake-up.
+- **One image, three roles**: one backend runs as `DESK_ROLE=api | collector | analyst`. The screens (HTTP · SSE) never wait on model runs or data collection, and each role deploys on its own.
+- **Demand-driven collection + shared cache**: the collector fetches from the sources (Toss, KIS) only the instruments a screen is reading right now and shares them through Redis. Close the screen and that collection stops — fast, inside the sources' rate limits.
+- **Plans from structured output**: TradingAgents renders its result with fixed English labels (`**Entry Price**: 182.5`). The app reads them, fills prices the model left empty from ATR(14), and marks where each one came from.
+- **The account belongs to the owner**: every route sits behind sign-in (session cookie · CSRF · attempt limits), and broker account data and the analyses that read it are shown to the first account only ([docs/security.md](docs/security.md), Korean).
+- **Deploys after a merge to develop**: Jenkins waits for CI, ships only the roles that changed, waits for running analyses, swaps and checks, and rolls back to the previous image on failure. Production env comes from Vault.
 
-### 사용 흐름
+## Features
+
+> A walk-through of every feature as GIFs, in the order you use them, is in **[docs/FEATURES.md](docs/FEATURES.md)** (Korean). It was recorded by driving the live server with Playwright (2026-11-27, with a recording account that is not the owner — no account data).
+
+### How it is used
 
 ```text
-로그인 → 대시보드(알림 · 아침 시황 · 오늘 방향) → 종목 입력 · 분석 시작 → 토론을 채팅으로 지켜보기 → 네 기간 계획 · 차트 · 근거
-      └→ 실시간 시세 · 선물 · 수급 · 섹터로 "지금 시장이 동의하나" 확인 → 알림(웹 푸시 · 텔레그램) → 백테스트 · 모의 투자 · 방향 기록으로 채점
+Sign in → dashboard (alerts · morning brief · today's call) → enter a ticker · start an analysis → watch the debate as a chat → four horizon plans · chart · evidence
+       └→ live quotes · futures · flows · sectors: "does the market agree right now?" → alerts (web push · Telegram) → score with backtests · paper trading · call history
 ```
 
-| 대시보드 — 알림 · 아침 시황 · 오늘 방향 · 카드 | AI 분석 — 네 기간 계획 · 토론 · 차트 · 근거 |
+| Dashboard — alerts · morning brief · today's call · cards | AI analysis — four horizon plans · debate · chart · evidence |
 | --- | --- |
-| [<img src="docs/images/features/dashboard.gif" alt="대시보드" width="420">](docs/FEATURES.md#1-대시보드) | [<img src="docs/images/features/analysis.gif" alt="AI 분석" width="420">](docs/FEATURES.md#2-ai-분석--토론--계획--차트) |
-| **실시간 시세 — 한투 실시간 · 바이낸스 추정 · 롱/숏 비율** | **모바일 — 대시보드 · 시세 · 분석 · 선물** |
-| [<img src="docs/images/features/live.gif" alt="실시간 시세" width="420">](docs/FEATURES.md#3-실시간-시세--시장-모니터) | [<img src="docs/images/features/mobile.gif" alt="모바일" width="200">](docs/FEATURES.md#9-모바일) |
+| [<img src="docs/images/features/dashboard.gif" alt="Dashboard" width="420">](docs/FEATURES.md#1-대시보드) | [<img src="docs/images/features/analysis.gif" alt="AI analysis" width="420">](docs/FEATURES.md#2-ai-분석--토론--계획--차트) |
+| **Live quotes — KIS real time · Binance estimate · long/short ratio** | **Mobile — dashboard · quotes · analysis · futures** |
+| [<img src="docs/images/features/live.gif" alt="Live quotes" width="420">](docs/FEATURES.md#3-실시간-시세--시장-모니터) | [<img src="docs/images/features/mobile.gif" alt="Mobile" width="200">](docs/FEATURES.md#9-모바일) |
 
-| 기능 | GIF 로 보기 |
+| Feature | See the GIF |
 | --- | --- |
-| 코스피200 선물 주간 · 야간 세션, 1 · 5 · 15분 봉 | [선물](docs/FEATURES.md#4-코스피200-선물) |
-| 분석 없이 여는 차트(지지 · 저항 · 추세선 · 매물대 · 보조 지표 · 차트 읽기) | [차트](docs/FEATURES.md#5-차트) |
-| 시장 수급(외국인 · 기관 · 개인 · 프로그램) · 국장 수급 현황판 | [수급](docs/FEATURES.md#6-수급) |
-| 섹터별 등락 · 구성 종목 · 급등락 주범, 주간 지도 | [섹터](docs/FEATURES.md#7-섹터--주간-지도) |
-| 초보자용 리포트 · 백테스트 · 모의 투자 · 오늘 방향 기록 | [리포트 · 채점](docs/FEATURES.md#8-리포트--백테스트--모의-투자--방향-기록) |
+| KOSPI 200 futures, day and night sessions, 1 · 5 · 15-minute bars | [Futures](docs/FEATURES.md#4-코스피200-선물) |
+| Charts without an analysis (support · resistance · trend lines · volume profile · indicators · chart reading) | [Charts](docs/FEATURES.md#5-차트) |
+| Market flows (foreign · institutional · retail · program trading) · Korean flow board | [Flows](docs/FEATURES.md#6-수급) |
+| Sector moves · constituents · biggest movers, weekly map | [Sectors](docs/FEATURES.md#7-섹터--주간-지도) |
+| Beginner-friendly reports · backtests · paper trading · call history | [Reports · scoring](docs/FEATURES.md#8-리포트--백테스트--모의-투자--방향-기록) |
 
-### 기능 목록
+### Feature list
 
-| 영역 | 기능 |
+| Area | Features |
 | --- | --- |
-| AI 분석 | 종목 검색(한글 이름 · 티커) → 분석 대기열 → TradingAgents 토론을 채팅으로 실시간 표시 → 네 기간 계획(등급 · bias · 진입 · 손절 · 목표 · 손익비). 같은 종목은 차례로, 모델 속도 제한 뒤 자동 감속. 30분 안 재분석은 뉴스 · 재무 보고서 재사용 |
-| 분석 화면 | 요약 · 차트(계획선) · 토론 · 근거 · 쉽게 보기, AI 에게 묻기(분석을 문맥으로 한 후속 질문) |
-| AI 채팅 | 데스크 자료(시세 · 분석 기록 · 수급 · 일정)를 도구로 읽어 답한다. 모델 선택 |
-| 시세 | 실시간 시세판(한투 WebSocket · 토스 · 바이낸스 장외 추정 · NXT), 시장 모니터, 즐겨찾기, 작은 창(늘 위) |
-| 선물 · 수급 | 코스피200 선물 주간 · 야간 분봉, 시장 수급 · 프로그램 매매, 국내 공매도, 바이낸스 펀딩비, 미장 옵션, 국장 · 미장 수급 현황판 |
-| 시장 읽기 | 아침 시황, 오늘 방향(국장 · 미장 확률), 섹터 · 급등락 주범, 주간 지도, 거시 · 정책 브리핑, 섹터 뉴스, 시장 일정 · 실적, 빚투 · 예탁금, 13F 기관 포트폴리오, 반감기 사이클, 레짐 |
-| 알림 | 장중 수급 급변 · 나스닥 선물 이상 징후 · 주봉 과매도 · 채널 / 추세선 신호 · 섹터 급등락 · 보유 종목 손절 / 익절. 웹 푸시(VAPID) · 텔레그램 |
-| 채점 · 검증 | 분석 계획 적중률(1시간마다 채점), 오늘 방향 기록, 백테스트 스냅샷, 모의 투자(1,000만 원 가상 계좌), 매매 복기(체결 ↔ 분석 대조, 소유자만) |
-| 계정 · 보안 | 세션 쿠키 로그인 · CSRF · 로그인 시도 제한 · TOTP 2단계 인증, 계좌 데이터 소유자 전용, 보호 모드 |
+| AI analysis | Ticker search (Korean names · tickers) → analysis queue → TradingAgents debate shown live as a chat → four horizon plans (rating · bias · entry · stop · target · reward/risk). The same instrument runs one at a time, and runs slow down automatically after the model's rate limit. A re-analysis within 30 minutes reuses the news and fundamentals reports |
+| Analysis view | Summary · chart (plan lines) · debate · evidence · plain-language view, Ask the AI (follow-up questions with the analysis as context) |
+| AI chat | Answers by reading the desk's data (quotes · analysis history · flows · calendar) as tools. Model picker |
+| Quotes | Live quote board (KIS WebSocket · Toss · Binance after-hours estimate · NXT), market monitor, favorites, small always-on-top window |
+| Futures · flows | KOSPI 200 futures day and night minute bars, market flows · program trading, Korean short sales, Binance funding rates, US options, Korean and US flow boards |
+| Market reading | Morning brief, today's call (Korean and US market probabilities), sectors and biggest movers, weekly map, macro and policy briefing, sector news, market calendar and earnings, margin debt and deposits, 13F institutional portfolios, halving cycle, regime |
+| Alerts | Intraday flow swings · Nasdaq futures anomalies · weekly oversold · channel / trend-line signals · sector spikes · stop / take-profit on holdings. Web push (VAPID) · Telegram |
+| Scoring · validation | Plan hit rate (scored every hour), call history, backtest snapshots, paper trading (a virtual account of 10 million KRW), trade review (fills ↔ analyses, owner only) |
+| Account · security | Session cookie sign-in · CSRF · sign-in attempt limits · TOTP two-factor, account data for the owner only, protected mode |
 
-## 시스템 아키텍처
+The UI is in Korean today. An English UI is on the [roadmap](ROADMAP.md).
 
-### 전체 구성
+## Architecture
 
-![Trading Desk 시스템 아키텍처](docs/images/architecture.png)
+### Overview
 
-**핵심 흐름**
+![Trading Desk system architecture](docs/images/architecture.png)
 
-- 브라우저 → 홈랩 Nginx 인그레스(TLS · fail2ban) → web 컨테이너(nginx + React 빌드)가 `/api` 를 backend 로 넘긴다. backend 는 호스트 포트를 열지 않는다. SSE 때문에 앞단은 `proxy_buffering off` 와 긴 `proxy_read_timeout` 을 쓴다.
-- **분석**: `POST /api/runs` → api 가 run 행과 `queued` 이벤트를 쓰고 대기열에 넣는다 → analyst 가 가져가 종목 잠금 · 동시 실행 게이트를 지나 워커 스레드에서 TradingAgents 를 돌린다 → 발언마다 이벤트를 쓰고 `pg_notify` → api 의 SSE 가 DB 에서 읽어 보낸다 → 끝나면 `plan` → `done`.
-- **시세**: 화면이 읽는 종목을 api 가 Redis 수요 목록에 적고 → collector 가 토스 · 한투에서 모아 공유 캐시에 쓴다 → api 는 로컬 → Redis → 원천 순으로 읽는다. 한투 실시간 틱은 api 의 WebSocket 이 받는다.
-- **알림**: collector 가 수급 · 선물 · 추세선 · 섹터 신호를 판정해 웹 푸시 · 텔레그램으로 보내고, 시장 스트림(Redis pub/sub → api SSE)으로 화면에도 띄운다.
+**Main flows**
 
-구성도는 코드로 그린다 — [docs/diagrams/generate-diagrams.mjs](docs/diagrams/generate-diagrams.mjs).
+- Browser → homelab Nginx ingress (TLS · fail2ban) → web container (nginx + the React build) passes `/api` to the backend. The backend opens no host port. Because of SSE, the front proxies use `proxy_buffering off` and a long `proxy_read_timeout`.
+- **Analysis**: `POST /api/runs` → the api writes the run row and a `queued` event and puts it in the queue → the analyst takes it, passes the per-instrument lock and the concurrency gate, and runs TradingAgents on a worker thread → writes an event per message and `pg_notify` → the api's SSE reads it from the DB and sends it → when finished, `plan` → `done`.
+- **Quotes**: the api writes the instruments a screen reads to a demand list in Redis → the collector fetches them from Toss and KIS into the shared cache → the api reads local → Redis → source. KIS real-time ticks arrive on the api's WebSocket.
+- **Alerts**: the collector judges flow, futures, trend-line and sector signals, sends web push and Telegram, and also puts them on the screen over the market stream (Redis pub/sub → api SSE).
 
-### 기술 스택
+The diagram is drawn from code — [docs/diagrams/generate-diagrams.mjs](docs/diagrams/generate-diagrams.mjs).
 
-| 영역 | 스택 |
+### Tech stack
+
+| Area | Stack |
 | --- | --- |
-| Backend | Python 3.12 · FastAPI · Uvicorn · SQLAlchemy Core · Alembic · httpx · TradingAgents(LangGraph, 포크 커밋 SHA 고정) |
-| LLM | ChatGPT 구독 플랜(OAuth 로그인) — 공급자 · 모델은 `TRADINGAGENTS_*` env |
-| Frontend | React 18 · TypeScript · Vite · lightweight-charts · react-grid-layout · react-markdown · driver.js · PWA(서비스 워커 · 웹 푸시) |
-| Data | PostgreSQL(운영) · SQLite(로컬) · Redis(공유 캐시 · 시장 스트림) |
-| 원천 | 토스증권 Open API · 한국투자증권 KIS(REST · WebSocket) · Yahoo Finance · Binance · KRX OPEN API · 네이버 · GDELT · SEC EDGAR · 금융투자협회 |
-| Infra | Docker Compose · 홈랩 Nginx 인그레스 · Jenkins · HashiCorp Vault · GitHub Actions |
-| 품질 | ruff · pytest(테스트 2,600+, CI 에서 PostgreSQL 로도) · `tsc --noEmit` · 배포 스크립트 시험(가짜 docker) |
+| Backend | Python 3.12 · FastAPI · Uvicorn · SQLAlchemy Core · Alembic · httpx · TradingAgents (LangGraph, pinned to a fork commit SHA) |
+| LLM | ChatGPT subscription plan (OAuth sign-in) — provider and models from `TRADINGAGENTS_*` env |
+| Frontend | React 18 · TypeScript · Vite · lightweight-charts · react-grid-layout · react-markdown · driver.js · PWA (service worker · web push) |
+| Data | PostgreSQL (production) · SQLite (local) · Redis (shared cache · market stream) |
+| Sources | Toss Securities Open API · Korea Investment & Securities KIS (REST · WebSocket) · Yahoo Finance · Binance · KRX OPEN API · Naver · GDELT · SEC EDGAR · Korea Financial Investment Association |
+| Infra | Docker Compose · homelab Nginx ingress · Jenkins · HashiCorp Vault · GitHub Actions |
+| Quality | ruff · pytest (2,600+ tests, also against PostgreSQL in CI) · `tsc --noEmit` · deploy script tests (fake docker) |
 
-### 백엔드 구조
+### Code layout
 
 ```text
 backend/desk/
-  api.py            FastAPI 팩토리(create_app). 모든 경로가 세션 쿠키를 요구(/api/health · /api/auth/login 제외)
-  roles.py          DESK_ROLE 별 백그라운드 작업 표 — api · collector · analyst
-  runner.py         TradingAgents 실행(워커 스레드) · FAKE 러너 · RunManager(종목 잠금 · 동시 실행 게이트)
-  run_queue.py      api → analyst 분석 대기열(DB)          run_events.py  pg_notify 로 이벤트 알림
-  events.py         stream_run 상태 diff → 채팅 이벤트      plan.py        최종 상태 → 등급 · bias · 가격
-  levels.py         모델이 비운 진입 · 손절 · 목표를 ATR(14)로 채운다
-  store.py · db.py  runs · events 저장, 스키마(SQLAlchemy Core) · 기동 시 Alembic upgrade
-  demand.py         화면 수요 → collector 수집 → Redis 공유 캐시
-  broker/           읽기 전용 브로커 포트(toss · kis_stream 실시간 · mock). 주문 메서드는 없다
-  …                 시세 · 선물 · 수급 · 섹터 · 알림 · 리포트 · 아침 시황 · 오늘 방향 · 채점 모듈
+  api.py            FastAPI factory (create_app). Every route needs the session cookie (except /api/health · /api/auth/login)
+  roles.py          background jobs per DESK_ROLE — api · collector · analyst
+  runner.py         TradingAgents run (worker thread) · FAKE runner · RunManager (instrument lock · concurrency gate)
+  run_queue.py      api → analyst analysis queue (DB)       run_events.py  event wake-ups over pg_notify
+  events.py         stream_run state diff → chat events     plan.py        final state → rating · bias · prices
+  levels.py         fills the entry · stop · target the model left empty from ATR(14)
+  store.py · db.py  runs · events storage, schema (SQLAlchemy Core) · Alembic upgrade at start
+  demand.py         screen demand → collector → Redis shared cache
+  broker/           read-only broker port (toss · kis_stream real time · mock). No order methods
+  …                 quotes · futures · flows · sectors · alerts · reports · morning brief · today's call · scoring modules
 frontend/src/
-  App.tsx           해시 라우팅 · 메뉴(대시보드 · 시장 · 분석 · 차트 · 운영)
+  App.tsx           hash routing · menu (dashboard · market · analysis · chart · operations)
   pages/            Dashboard · RunView · Live · FuturesView · ChartView · KrFlowBoard · Sectors · Reports · Backtest · Paper …
 ```
 
-설계 문서: [git 흐름](docs/git-workflow.md) · [보안](docs/security.md) · [배포](docs/deploy.md) · [시장 스트림](docs/market-stream.md) · [공유 캐시 운영](docs/shared-cache-operations.md) · [메뉴와 연결 위치](docs/feature-navigation.md) · [오늘 방향](docs/day-call.md)
+Design notes (Korean): [git workflow](docs/git-workflow.md) · [security](docs/security.md) · [deployment](docs/deploy.md) · [market stream](docs/market-stream.md) · [shared cache operations](docs/shared-cache-operations.md) · [menus and where things live](docs/feature-navigation.md) · [today's call](docs/day-call.md)
 
-## 로컬 개발
+## Local development
+
+The full walk-through, with every optional integration, is in **[docs/getting-started.md](docs/getting-started.md)**. The short version:
 
 ```bash
-cp .env.example .env            # 먼저 DESK_FAKE_RUNS=true 로 두고 UI부터 — 대본 러너가 같은 StateDiffer 를 거친다
+cp .env.example .env            # then set DESK_FAKE_RUNS=true — a scripted debate goes through the same StateDiffer, no LLM calls
 
 # backend
 cd backend
-python -m venv .venv && .venv/Scripts/activate      # Linux: source .venv/bin/activate
+python -m venv .venv && .venv/Scripts/activate      # Linux / macOS: source .venv/bin/activate
 pip install -e ".[dev]"
 ruff check desk tests && pytest -q
+python -m desk.cli create-user <username>           # the sign-in account (there is no sign-up API)
 uvicorn desk.api:create_app --factory --reload --port 8000
-python -m desk.cli create-user <아이디>             # 로그인 계정 (가입 API 없음)
 
-# frontend (다른 터미널)
+# frontend (another terminal)
 cd frontend
 npm install
-npm run dev                     # http://localhost:5173 (/api 는 8000으로 프록시)
+npm run dev                     # http://localhost:5173 (/api is proxied to 8000)
 npm run build                   # tsc --noEmit + vite build
 ```
 
 <details>
-<summary><b>ChatGPT 플랜으로 실제 실행 · 속도 옵션</b></summary>
+<summary><b>Real runs on a ChatGPT plan · speed options</b></summary>
 
-`.env` 에서 `DESK_FAKE_RUNS=false`, `TRADINGAGENTS_LLM_PROVIDER=chatgpt` 로 두고 한 번 로그인한다.
+Set `DESK_FAKE_RUNS=false` and `TRADINGAGENTS_LLM_PROVIDER=chatgpt` in `.env` and sign in once.
 
 ```bash
-cd backend && tradingagents login chatgpt     # 브라우저로 로그인 → ~/.tradingagents/chatgpt-auth.json
+cd backend && tradingagents login chatgpt     # signs in through the browser → ~/.tradingagents/chatgpt-auth.json
 ```
 
-모델 ID는 로그인 후 `tradingagents` CLI의 Subscription 메뉴에 나오는 목록에서 골라 `TRADINGAGENTS_QUICK_THINK_LLM` / `TRADINGAGENTS_DEEP_THINK_LLM` 에 넣는다.
+Pick model IDs from the list the `tradingagents` CLI shows in its Subscription menu after signing in, and put them in `TRADINGAGENTS_QUICK_THINK_LLM` / `TRADINGAGENTS_DEEP_THINK_LLM`.
 
-속도 옵션(#171, 포크 브랜치 `feat/parallel-openings`)은 기본으로 꺼져 있다. 품질 비교(#171 8번)를 하기 전에는 켜지 않는다.
+The speed options (#171, fork branch `feat/parallel-openings`) are off by default. Do not turn them on before comparing quality (#171 item 8).
 
-| env | 켜면 |
-|-----|------|
-| `TRADINGAGENTS_DEBATE_PARALLEL_FIRST_ROUND=true` | 강세 · 약세가 첫 차례를 동시에 쓴다(서로 반박은 2라운드부터) |
-| `TRADINGAGENTS_RISK_PARALLEL_FIRST_ROUND=true` | 공격 · 보수 · 중립이 첫 의견을 동시에 낸다 |
-| `TRADINGAGENTS_QUICK_THINK_REASONING_EFFORT` / `_DEEP_THINK_` | 모델 등급별 추론 강도(`low` · `medium` · `high`). 비우면 `TRADINGAGENTS_OPENAI_REASONING_EFFORT`. quick 은 애널리스트 · 토론 · 트레이더, deep 은 두 매니저. 채팅도 기본으로 deep 값을 쓴다 |
-| `DESK_CHAT_MODEL_TIER` | 채팅 모델이 얹히는 등급(`quick` · `deep`, 기본 `deep`) — 그 등급의 공급자 설정 · 추론 강도를 쓴다. run 은 읽지 않는다(#404) |
-| `DESK_CHAT_MODELS` / `DESK_CHAT_MODEL` | 채팅창에서 고를 수 있는 모델(쉼표, 기본 `gpt-6-luna,gpt-6-sol`)과 기본 모델(#414). 기본이 비면 `DESK_CHAT_MODEL_TIER` 등급의 모델(목록에 있을 때), 아니면 목록 첫 항목. 답변 아래에 쓴 모델 이름이 보인다 |
-| `DESK_CHAT_REASONING_EFFORT` | 채팅만의 추론 강도(`minimal`~`xhigh`, openai · chatgpt 공급자만). 비우면 그 등급의 `TRADINGAGENTS_*` 값 |
-| `DESK_REUSE_REPORTS_MIN=30` | 같은 종목 · 거래일 · 보기 · 출력 언어로 30분 안에 다시 분석하면 앞 run 의 뉴스 · 펀더멘털 보고서를 재사용한다(채팅에 "N분 전 보고서 재사용"). 시세 · 기술 · 심리 분석은 매번 새로 한다. 0 = 끔 |
-| `DESK_MAX_CONCURRENT_RUNS=2` | 서로 다른 종목 2개를 동시에 돌린다. 같은 종목(레버리지 상품과 기초자산 포함)은 앞 run 이 끝날 때까지 기다린다. 모델 속도 제한(429)을 만나면 `DESK_RATE_LIMIT_COOLDOWN_MIN`(기본 30)분 동안 1개씩 |
+| env | When on |
+|-----|---------|
+| `TRADINGAGENTS_DEBATE_PARALLEL_FIRST_ROUND=true` | Bull and bear write their first turn at the same time (rebuttals start in round 2) |
+| `TRADINGAGENTS_RISK_PARALLEL_FIRST_ROUND=true` | Aggressive, conservative and neutral give their first view at the same time |
+| `TRADINGAGENTS_QUICK_THINK_REASONING_EFFORT` / `_DEEP_THINK_` | Reasoning effort per model tier (`low` · `medium` · `high`). Empty = `TRADINGAGENTS_OPENAI_REASONING_EFFORT`. quick = analysts · debaters · trader, deep = the two managers. The chat uses the deep value by default too |
+| `DESK_CHAT_MODEL_TIER` | The tier the chat model runs on (`quick` · `deep`, default `deep`) — uses that tier's provider settings and reasoning effort. Runs do not read it (#404) |
+| `DESK_CHAT_MODELS` / `DESK_CHAT_MODEL` | Models the chat window may pick (comma list, default `gpt-6-luna,gpt-6-sol`) and the default (#414). An empty default means the `DESK_CHAT_MODEL_TIER` tier's model (when listed), else the list's first. The model used is shown under each answer |
+| `DESK_CHAT_REASONING_EFFORT` | Reasoning effort for the chat only (`minimal`–`xhigh`, openai · chatgpt providers only). Empty = that tier's `TRADINGAGENTS_*` value |
+| `DESK_REUSE_REPORTS_MIN=30` | Re-analysing the same ticker · trading day · horizon · output language within 30 minutes reuses the earlier run's news and fundamentals reports ("reused the report from N minutes ago" in the chat). Price, technical and sentiment analysis run fresh every time. 0 = off |
+| `DESK_MAX_CONCURRENT_RUNS=2` | Runs two different instruments at once. The same instrument (including a leveraged product and its underlying) waits for the run before it. After the model's rate limit (429), one at a time for `DESK_RATE_LIMIT_COOLDOWN_MIN` (default 30) minutes |
 
-효과는 `python -m desk.cli timing --last 20` 으로 본다(같이 도착한 오프닝 발언은 한 단계로 잰다). 서버(Docker)에서의 로그인은 [docs/deploy.md](docs/deploy.md) 5절.
+See the effect with `python -m desk.cli timing --last 20` (opening messages that arrive together count as one step). Signing in on a server (Docker) is in [docs/deploy.md](docs/deploy.md) section 5.
 
 </details>
 
 <details>
-<summary><b>백테스트 리포트 스냅샷</b></summary>
+<summary><b>Backtest report snapshots</b></summary>
 
-백테스트 화면(`GET /api/backtest/reports`, #185)은 저장소에 커밋한 리포트를 그대로 보여 준다.
-서버는 백테스트를 돌리지 않는다(야후에서 몇 년 치 봉을 받느라 수 분이 걸린다). 규칙을 바꾼 뒤 로컬에서 다시 만들어 커밋한다.
+The backtest screen (`GET /api/backtest/reports`, #185) shows the reports committed to the repository as they are.
+The server does not run backtests (fetching years of bars from Yahoo takes minutes). After changing the rules, rebuild them locally and commit.
 
 ```bash
 cd backend
 PYTHONIOENCODING=utf-8 .venv/Scripts/python -m desk.cli backtest --basket --horizon swing --from 2019-06-01 --out desk/data/backtest/swing.json
 PYTHONIOENCODING=utf-8 .venv/Scripts/python -m desk.cli backtest --basket --horizon intraday --out desk/data/backtest/intraday.json
-PYTHONIOENCODING=utf-8 .venv/Scripts/python -m desk.cli day-call backtest --market all --out-dir desk/data/day_call   # #572 오늘 방향 판정 모델 · 리포트 (docs/day-call.md)
+PYTHONIOENCODING=utf-8 .venv/Scripts/python -m desk.cli day-call backtest --market all --out-dir desk/data/day_call   # #572 today's call model · report (docs/day-call.md)
 ```
 
-파일 이름이 곧 보기 id 다(`desk/horizons.py`). 이미지에는 package-data 로 들어간다.
+The file name is the horizon id (`desk/horizons.py`). They ship in the image as package data.
 
 </details>
 
 <details>
-<summary><b>README 그림 다시 만들기</b></summary>
+<summary><b>Rebuilding the README images</b></summary>
 
 ```bash
 cd docs/diagrams && npm install
 npm run build                                       # docs/images/architecture.png
-npm run record                                      # 운영 화면 녹화 → frames/ (소유자가 아닌 녹화용 계정: DESK_DEMO_USER · DESK_DEMO_PASS)
+npm run record                                      # records the live screens → frames/ (a non-owner recording account: DESK_DEMO_USER · DESK_DEMO_PASS)
 npm run gif                                         # frames/ → docs/images/features/*.gif (Pillow)
 ```
 
-녹화는 소유자가 아닌 계정으로만 한다 — 서버가 계좌 경로 · 계좌 분석을 거르고, 녹화 브라우저도 같은 경로와 보유 종목 알림을 한 번 더 막는다. 소유자 계정이면 녹화기가 시작하지 않는다. 커밋 전에 프레임을 훑어 계좌 값 · 개인 정보가 없는지 본다([docs/FEATURES.md](docs/FEATURES.md#다시-녹화하기)).
+Record only with a non-owner account — the server filters the account routes and account analyses, and the recording browser blocks the same routes and holding alerts once more. With the owner account the recorder refuses to start. Before committing, look through the frames for account values and personal data ([docs/FEATURES.md](docs/FEATURES.md#다시-녹화하기)).
 
 </details>
 
-## 배포 (홈랩)
+## Deployment (homelab)
 
-`https://trading.8llow8llowme.com` — backend-server 에 web · backend(api · collector · analyst) 컨테이너, DB 는 홈랩 PostgreSQL, 공유 캐시는 홈랩 Redis.
-절차 · 서버 env · 첫 계정 · ChatGPT 로그인 · 토스 IP 등록 · 역할 나누기 · 공유 캐시 · 백업은 [docs/deploy.md](docs/deploy.md).
+`https://trading.8llow8llowme.com` — the web and backend (api · collector · analyst) containers on the owner's `backend-server`, with the homelab PostgreSQL for the DB and the homelab Redis for the shared cache.
+The procedure, server env, first account, ChatGPT sign-in, Toss IP registration, role split, shared cache and backups are in [docs/deploy.md](docs/deploy.md) (Korean).
 
-develop 에 머지하면 Jenkins 가 CI 성공을 기다렸다가 바뀐 쪽(backend 역할별 · web)을 올리고, 확인이 실패하면 직전 이미지로 되돌린다. 운영 env 는 Vault 에서 받는다.
-Jenkins · Vault 를 쓸 수 없을 때만:
+A merge to develop makes Jenkins wait for CI and ship what changed (backend per role · web), and roll back to the previous image if the check fails. Production env comes from Vault.
+Only when Jenkins or Vault cannot be used:
 
 ```bash
-scripts/deploy.sh          # HEAD 를 git archive 로 보내 서버에서 빌드 · 기동 (서버 .env.runtime)
+scripts/deploy.sh          # sends HEAD with git archive, builds and starts on the server (server .env.runtime)
 ```
 
-## 왜 TradingAgents 포크가 아니라 별도 프로젝트인가
+This deployment is specific to the owner's homelab. A generic self-hosting path is on the [roadmap](ROADMAP.md).
 
-- **업스트림을 계속 받기 위해.** TradingAgents는 한두 주에 한 번 릴리스된다. 포크 안에 웹 · DB · 브로커 코드를 섞으면 매 릴리스가 충돌이다.
-- **라이브러리 경계가 이미 있다.** `TradingAgentsGraph.stream_run()` · `create_run_state()` · `save_reports()` 를 CLI와 같은 순서로 부르면 된다.
-- **고칠 일이 생기면** 포크(`shindonggeun/TradingAgents`)에 브랜치로 고치고 `backend/pyproject.toml` 의 커밋 SHA만 올린다. 지금 SHA 는 포크 브랜치 `feat/parallel-openings`(#171) 끝이다.
-- **비밀이 섞이지 않는다.** 토스 키 · DB 비밀번호는 이 앱의 서버 env(Vault)에만 있다.
+## Why a separate project, not a TradingAgents fork
 
-## 실행(주문) — 아직 없음, 붙이기 전 조건
+- **To keep taking upstream.** TradingAgents releases every week or two. Mixing web, DB and broker code into a fork would make every release a conflict.
+- **The library boundary already exists.** Calling `TradingAgentsGraph.stream_run()` · `create_run_state()` · `save_reports()` in the same order as its CLI is enough.
+- **When something needs fixing**, it is fixed on a branch of the fork (`shindonggeun/TradingAgents`) and only the commit SHA in `backend/pyproject.toml` moves. The current SHA is the tip of fork branch `feat/parallel-openings` (#171).
+- **Secrets stay apart.** Toss keys and DB passwords live only in this app's server env (Vault).
 
-`broker/base.py` 에는 일부러 주문 메서드가 없다.
+## Execution (orders) — not yet, and what comes first
 
-1. **백테스트 먼저.** 대상 종목에서 등급별 성과를 본다(백테스트 화면 · 오늘 방향 기록).
-2. **모의 운영.** 계획을 알림 · 모의 투자로만 받으며 기간을 둔다.
-3. **주문 붙일 때 필수:** kill switch, 주문 idempotency 키, 일일 최대 주문 수 · 금액 하드캡, 사람 승인 단계(대시보드 버튼), 손절은 토스 조건주문으로 서버 측에 걸기.
-4. LLM 출력은 **계획**이고, 진입 타이밍은 규칙 엔진이 정한다.
+`broker/base.py` has no order methods, on purpose.
+
+1. **Backtest first.** Check per-rating results on the target instruments (the backtest screen · call history).
+2. **Paper operation.** Take the plans only as alerts and paper trades, for a while.
+3. **Required before orders:** a kill switch, an idempotency key per order, hard caps on daily order count and amount, a human approval step (a dashboard button), and stops placed server-side as Toss conditional orders.
+4. The LLM output is a **plan**; a rules engine decides when to enter.
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first — PRs target `develop`, and the checks are `ruff`, `pytest` and `npm run build`.
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md), not in public issues.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). Third-party notices are in [NOTICE](NOTICE).

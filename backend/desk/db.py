@@ -324,6 +324,18 @@ reports = Table(
     Index("ix_reports_created_at", "created_at"),
 )
 
+report_deliveries = Table(
+    "report_deliveries", metadata,
+    Column("report_id", String(32), ForeignKey("reports.id", ondelete="CASCADE"), primary_key=True),
+    Column("owner_id", Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("status", String(12), nullable=False),
+    Column("attempts", Integer, nullable=False),
+    Column("due_at", Timestamp),
+    Column("expires_at", Timestamp, nullable=False),
+    Column("updated_at", Timestamp, nullable=False),
+    Index("ix_report_deliveries_status_due_at", "status", "due_at"),
+)
+
 # #571 the morning market briefs: one or more a Korean day (the automatic one at 07:00, manual reruns)
 morning_briefs = Table(
     "morning_briefs", metadata,

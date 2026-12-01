@@ -26,10 +26,20 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, or_, select, update
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
-from desk import explain, indicators, market_calendar, primary_trend, report_charts, report_plan, runner, sr
+from desk import (
+    explain,
+    indicators,
+    market_calendar,
+    primary_trend,
+    report_charts,
+    report_delivery,
+    report_plan,
+    runner,
+    sr,
+)
 from desk.db import now as db_now
 from desk.db import reports as reports_t
 from desk.db import users as users_t
@@ -490,12 +500,14 @@ class Reports:
     def __init__(self, engine: Engine, fetch: Fetch = yahoo_fetch, every_days: int = 3,
                  topics: Iterable[tuple[str, str]] | None = None, calls: Callable[[], dict] | None = None,
                  events: Callable[[datetime], list[dict]] | None = None,
-                 bars: report_charts.BarsFetch | None = None) -> None:
+                 bars: report_charts.BarsFetch | None = None, *,
+                 delivery_fence: Callable[[Connection], None] | None = None) -> None:
         """``every_days`` > 0: the automatic reports are on (#681: the schedule is desk.report_plan's, no longer
         every few days); ``calls``: the week's day-call record; ``events``: the macro calendar after a time."""
         self.engine, self.fetch, self.every_days = engine, fetch, every_days
         self.topics = tuple(topics or report_plan.TOPICS)
         self.calls, self.events = calls, events
+        self.delivery_fence = delivery_fence
         # #682 the four timeframes' bars of a report's charts: made-up with the made-up prices, else Yahoo
         self.bars = bars or (report_charts.fake_bars if fetch is fake_fetch else report_charts.yahoo_bars)
         self.generating = False
@@ -584,6 +596,11 @@ class Reports:
                     raise SlotAlreadyWritten(slot)
                 conn.execute(reports_t.insert().values(id=rid, created_at=at, symbol=report["subject"]["symbol"],
                                                        title=report["title"][:200], source=report["source"], body=report))
+                if slot and self.delivery_fence is not None:
+                    self.delivery_fence(conn)
+                    owner = conn.scalar(select(users_t.c.id).order_by(users_t.c.id).limit(1))
+                    if owner is not None:
+                        report_delivery.enqueue(conn, rid, owner, at)
         except IntegrityError as exc:
             if existing is not None:
                 with self.engine.connect() as conn:

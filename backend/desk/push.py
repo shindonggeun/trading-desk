@@ -131,24 +131,40 @@ class Pusher:
     def enabled(self) -> bool:
         return bool(self.public_key and self._private and self._subject)
 
-    def _deliver(self, subs: list[dict], payload: dict) -> int:
+    def _deliver(self, subs: list[dict], payload: dict, outcomes: set[str] | None = None,
+                 allowed: Callable[[], bool] | None = None) -> int:
         if not self.enabled:
             return 0
         data = json.dumps(payload, ensure_ascii=False)
         sent = 0
         for sub in subs:
             if not allowed_endpoint(sub["endpoint"]):
-                log.warning("push skipped: %r is not a push service", sub.get("device"))
+                if outcomes is None:
+                    log.warning("push skipped: %r is not a push service", sub.get("device"))
                 continue
+            if allowed is not None and not allowed():
+                if outcomes is not None:
+                    outcomes.add("suppressed")
+                break
             try:
                 status = self._send(sub, data)
             except Exception as exc:  # noqa: BLE001 - one bad endpoint never stops the rest
-                log.warning("push to %r failed: %s", sub.get("device"), exc)
+                if outcomes is None:
+                    log.warning("push to %r failed: %s", sub.get("device"), exc)
+                else:
+                    outcomes.add("unknown")
                 continue
             if status in (404, 410):
                 self.store.remove(sub["endpoint"])
             elif 200 <= status < 300:
                 sent += 1
+            elif outcomes is not None:
+                if status == 0 or 500 <= status < 600:
+                    outcomes.add("unknown")
+                elif status == 429:
+                    outcomes.add("retry")
+                else:
+                    outcomes.add("failed")
         return sent
 
     def broadcast(self, *kinds: str, payload: dict, user_id: int | None = None) -> int:
@@ -161,3 +177,10 @@ class Pusher:
 
     def to_user(self, user_id: int, payload: dict) -> int:
         return self._deliver(self.store.of_user(user_id), payload)
+
+    def report_to_user(self, user_id: int, payload: dict, allowed: Callable[[], bool]) -> str:
+        """Classify provider acceptance, without implying that a device received the push."""
+        outcomes: set[str] = set()
+        if self._deliver(self.store.of_user(user_id), payload, outcomes, allowed):
+            return "accepted"
+        return next((outcome for outcome in ("unknown", "suppressed", "retry", "failed") if outcome in outcomes), "no_target")

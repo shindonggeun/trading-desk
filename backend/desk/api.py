@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import not_, select
 from sqlalchemy.engine import Connection
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from . import (
@@ -105,6 +106,7 @@ from . import (
     projection,
     regime,
     regime_live,
+    report_delivery,
     report_images,
     report_plan,
     reports,
@@ -618,9 +620,12 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     halving_cache = halving.Cache(halving.fake_closes if settings.fake_runs else halving.yahoo_closes)
     # #495 the beginner reports (made-up prices with scripted runs: no network)
     # (scripted runs: no automatic reports, so no "next due" either)
+    report_delivery_queue = report_delivery.ReportDelivery(engine)
+    report_push_enabled = not protected and all((settings.vapid_public_key, settings.vapid_private_key, settings.vapid_subject))
     report_desk = reports.Reports(engine, reports.fake_fetch if settings.fake_runs else reports.yahoo_fetch,
                                   0 if settings.fake_runs else settings.report_every_days,
-                                  topics=report_plan.topics(settings.report_topics))
+                                  topics=report_plan.topics(settings.report_topics),
+                                  delivery_fence=policy.lock if report_push_enabled else None)
     # #681 the report's one model call: the deep tier, or DESK_REPORT_MODEL / DESK_REPORT_REASONING
     report_model = reports.model_call(settings.report_model, settings.report_reasoning)
     report_tasks: set[asyncio.Task] = set()
@@ -668,6 +673,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if out is None:
             return "none"
         log.info("report %s on %s (%s)", out["id"], out["subject"]["symbol"], out["source"])
+        if auto:
+            log.info("report saved slot=%s report_id=%s", out["slot"], out["id"])
+            if report_push_enabled:
+                try:
+                    await asyncio.to_thread(report_delivery_queue.release, out["id"], datetime.now(UTC))
+                except SQLAlchemyError as exc:  # the committed delivery becomes eligible after the recovery grace
+                    log.warning("report delivery release failed: %s", type(exc).__name__)
+            return "made"                 # the scheduled job drains the committed notification separately
         try:                             # a push problem never loses the report
             owner = None if policy.protected else await asyncio.to_thread(report_desk.owner)
             if owner is not None and policy.current():        # the owner only: the subject may be one of the owner's favorites
@@ -677,6 +690,36 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         except Exception as exc:  # noqa: BLE001
             log.warning("report push failed: %s", exc)
         return "made"
+
+    def deliver_report(now: datetime) -> None:
+        attempt = report_delivery_queue.claim(now)
+        if attempt is None:
+            return
+
+        def allowed() -> bool:
+            return not policy.protected and report_desk.owner() == attempt.owner_id and policy.current()
+
+        try:
+            permits_delivery = allowed()
+            report = report_desk.get(attempt.report_id) if permits_delivery else None
+        except SQLAlchemyError:  # there was no outbound request
+            outcome = "retry"
+        else:
+            if not permits_delivery:
+                outcome = "suppressed"
+            elif report is None:
+                outcome = "no_target"
+            else:
+                try:
+                    outcome = app.state.pusher.report_to_user(attempt.owner_id, {
+                        "title": report["title"], "body": report.get("summary") or "",
+                        "tag": f"report-{attempt.report_id}", "url": f"/#/reports/{attempt.report_id}",
+                    }, allowed)
+                except Exception:  # noqa: BLE001 - an uncertain send is not safe to replay
+                    outcome = "unknown"
+        status = report_delivery_queue.finish(attempt, outcome, datetime.now(UTC))
+        if status is not None:
+            log.info("report push %s attempt=%d outcome=%s", attempt.report_id, attempt.attempts, status)
     # #571 the morning brief (made-up numbers with scripted runs: no network, no model)
     brief_desk = morning_brief.Briefs(engine, None if settings.fake_runs else morning_brief.parse_at(settings.morning_brief_at))
     brief_tasks: set[asyncio.Task] = set()
@@ -1243,8 +1286,25 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             return funds.next_delay()
 
         report_failures = {"n": 0}
+        next_report_generation: datetime | None = None
 
         async def write_reports() -> float:
+            nonlocal next_report_generation
+            now = datetime.now(UTC)
+            if next_report_generation is None or next_report_generation <= now:
+                generation_wait = await generate_report_slot()
+                next_report_generation = datetime.now(UTC) + timedelta(seconds=generation_wait)
+            now = datetime.now(UTC)
+            try:
+                await asyncio.to_thread(deliver_report, now)
+            except SQLAlchemyError as exc:
+                jobs.mark_error("reports", type(exc).__name__)
+                log.warning("report delivery state update failed: %s", type(exc).__name__)
+            now = datetime.now(UTC)
+            delivery_due = await asyncio.to_thread(report_delivery_queue.next_due, now)
+            return (min(next_report_generation, delivery_due or next_report_generation) - now).total_seconds()
+
+        async def generate_report_slot() -> float:
             # #681 the slots of desk.report_plan (each US trading day after the close, Saturday, Sunday); while a
             # run holds the ChatGPT slot it waits and tries again; a failure (no prices, the model, the DB) tries
             # again later and later (30 min doubling to 8 h) so a lasting fault never burns the quota or Yahoo
@@ -1260,6 +1320,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             except Exception as exc:  # a failed pass must not stop the next one
                 log.exception("report failed")
                 failed, got = exc, "failed"
+            log.info("report slot=%s outcome=%s", slot.key, got)
             if got in ("made", "already_written"):
                 report_failures["n"] = 0
                 return 0

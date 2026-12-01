@@ -159,7 +159,7 @@ def test_a_down_redis_leaves_the_cold_read_as_it_was(monkeypatch):
         assert time.monotonic() - started < 1 and complete and set(bars) == set(tickers)
         assert sorted(asked) == sorted(plain)             # every ETF's full read, as with no shared tier
         # one failed read marks it down (the ETFs read side by side may each have asked first); no write tries
-        assert 1 <= sc.stats()["errors"] <= ds.FETCH_PARALLEL and calls == ["get"] * sc.stats()["errors"]
+        assert 1 <= sc.stats()["errors"] <= ds.READ_PARALLEL and calls == ["get"] * sc.stats()["errors"]
     finally:
         sc.use(None, None)
 
@@ -269,3 +269,30 @@ def test_a_shared_value_of_another_shape_reads_the_full_history(server, monkeypa
         TICKERS, _source(lambda t, n: _flat(min(n, 30), date(2026, 11, 20)), asked), _kst(DAY, 9))
     assert sorted(asked) == sorted((t, ds.HISTORY_BARS) for t in TICKERS) and complete
     assert sc.stats()["hits"] == len(TICKERS) and not any(r.restored for r in reads)
+
+
+def test_small_reads_go_wider_than_full_reads():
+    """#864 a restart's first pass asks only the last few bars of every ETF: those go READ_PARALLEL side by side,
+    a full ten-year read never more than FETCH_PARALLEL at once."""
+    import threading
+
+    tickers = list(dict.fromkeys(ds.symbols(ds.KR)))
+    peak = {ds.RECENT_BARS: 0, ds.HISTORY_BARS: 0}
+    now_in = {ds.RECENT_BARS: 0, ds.HISTORY_BARS: 0}
+    lock = threading.Lock()
+
+    def candles(t, interval, n):
+        with lock:
+            now_in[n] += 1
+            peak[n] = max(peak[n], now_in[n])
+        time.sleep(0.05)
+        with lock:
+            now_in[n] -= 1
+        return _flat(min(n, 30), date(2026, 11, 20))
+
+    cache = ds.Cache()
+    cache._read_bars(tickers, candles, _kst(DAY, 9))                  # the day's full reads
+    assert peak[ds.HISTORY_BARS] == min(ds.FETCH_PARALLEL, len(tickers))
+    cache._bars = {t: (cache.clock() - ds.BARS_FRESH_SEC - 1, d, b) for t, (_, d, b) in cache._bars.items()}
+    cache._read_bars(tickers, candles, _kst(DAY, 10))                 # a later rebuild: the last few only
+    assert peak[ds.RECENT_BARS] == min(ds.READ_PARALLEL, len(tickers)) > ds.FETCH_PARALLEL

@@ -234,10 +234,16 @@ class MarketAlerts:
                 source_at = alert["t"] if source == "yahoo" else None
             publish_market_event("alert", alert["kind"], line, source, source_at)
             if row["pushed"]:
-                (self.send_notice or notify.send)(self.pusher, alert["kind"], f"tone_{row['tone']}", user_id=owner, payload={
+                payload = {
                     "title": TITLE[alert["kind"]], "body": row["text"], "tag": _tag(alert),
-                    "url": URLS.get(alert["kind"], ALERT_URL), "kind": alert["kind"], "rule": alert["rule"], "market": alert["market"],
-                    "severity": alert["severity"], "tone": row["tone"]})
+                    "url": URLS.get(alert["kind"], ALERT_URL), "kind": alert["kind"], "rule": alert["rule"],
+                    "market": alert["market"], "severity": alert["severity"], "tone": row["tone"],
+                }
+                if nq_timing is not None:
+                    payload["alert_at"] = alert["t"]
+                (self.send_notice or notify.send)(
+                    self.pusher, alert["kind"], f"tone_{row['tone']}", user_id=owner, payload=payload,
+                )
         return out
 
     def owner(self) -> int | None:

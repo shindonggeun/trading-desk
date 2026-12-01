@@ -67,6 +67,16 @@ def test_a_telegram_failure_is_a_short_code_without_the_token():
     assert not nc.Telegram("", CHAT).configured and "SECRET" not in repr(nc.Telegram(TOKEN, CHAT))
 
 
+@pytest.mark.parametrize("body", [{"ok": False}, {}, {"ok": 1}])
+def test_nq_send_needs_telegram_acceptance_even_with_http_200(body, caplog):
+    http = _Http((200, body))
+    payload = {**ALERT, "kind": "nq_alert", "rule": "nq_drop", "alert_at": NOW.isoformat()}
+    with pytest.raises(nc.ChannelUnknown, match="channel result unknown"):
+        nc.Telegram(TOKEN, CHAT, client=http.client(), sleep=lambda s: None).send(payload)
+    assert len(http.requests) == 1
+    assert "nq_telegram_accepted" not in caplog.text
+
+
 def test_httpx_request_lines_never_show_the_bot_token(caplog):
     nc.install_log_filter()
     logger = logging.getLogger("httpx")

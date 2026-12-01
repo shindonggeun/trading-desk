@@ -5,10 +5,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from sqlalchemy import select
 
-from desk import db, market_alerts, nq_fast, nq_watch
+from desk import db, market_alerts, notify, notify_channels, nq_fast, nq_watch
 
 BAR_END = datetime(2026, 11, 18, 6, 0, tzinfo=UTC)
 
@@ -82,7 +83,33 @@ def test_fast_completed_mark_reaches_storage_on_the_first_eligible_pass(ledger, 
     assert [(a["rule"], a["delay_sec"]) for a in alerts] == [("nq_drop", 5)]
     monkeypatch.setattr(market_alerts, "now", lambda: stored)
     _set_storage_clock(monkeypatch, committed)
-    row, = ledger.dispatch(alerts)
+    accepted = committed + timedelta(seconds=4)
+
+    class TelegramClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return accepted
+
+    monkeypatch.setattr(notify_channels, "datetime", TelegramClock)
+    caplog.set_level("INFO", logger="desk.notify_channels")
+    replies = iter((httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 1}}),
+                    httpx.Response(200, json={"ok": True})))
+    delays = []
+    with httpx.Client(transport=httpx.MockTransport(lambda _request: next(replies))) as client:
+        telegram = notify_channels.Telegram("fixture-token", "fixture-chat", client=client, sleep=delays.append)
+        notify.install([telegram], SimpleNamespace(wants=lambda *_: True))
+        ledger.send_notice = notify.send
+        try:
+            row, = ledger.dispatch(alerts)
+            notify.drain()
+        finally:
+            notify.shutdown()
+    logged = [line for line in caplog.messages if line.startswith("nq_telegram_accepted ")]
+    assert logged == [
+        f"nq_telegram_accepted rule=nq_drop alert_at={row['t']} accepted_at={accepted.isoformat()}",
+    ]
+    assert delays == [1.0]
+    assert 'fixture-token' not in caplog.text and 'fixture-chat' not in caplog.text
     assert "_nq_timing" not in row
     assert ledger.dispatch(alerts) == []  # a duplicate emits no second timing line
 

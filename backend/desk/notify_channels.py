@@ -20,6 +20,7 @@ import math
 import re
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 import httpx
 from sqlalchemy import select, update
@@ -180,8 +181,24 @@ class Telegram:
                 raise ChannelError("telegram rejected")
             code = _json(resp).get("error_code") or resp.status_code
             raise ChannelError(f"telegram {code}")
-        if once and _json(resp).get("ok") is not True:
+        nq_alert = payload.get("kind") == "nq_alert"
+        if (once or nq_alert) and _json(resp).get("ok") is not True:
             raise ChannelUnknown("channel result unknown")
+        if nq_alert:
+            _log_nq_acceptance(payload)
+
+
+def _log_nq_acceptance(payload: dict) -> None:
+    rule, stamp = payload.get("rule"), payload.get("alert_at")
+    if rule not in ("nq_drop", "nq_drop15", "nq_from_high") or not isinstance(stamp, str):
+        return
+    try:
+        alert_at = datetime.fromisoformat(stamp)
+    except ValueError:
+        return
+    if alert_at.utcoffset() is not None:
+        log.info("nq_telegram_accepted rule=%s alert_at=%s accepted_at=%s",
+                 rule, alert_at.isoformat(), datetime.now(UTC).isoformat())
 
 
 def _json(resp: httpx.Response) -> dict:

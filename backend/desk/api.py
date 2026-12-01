@@ -2753,9 +2753,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         key = hash_token(token or "")
         # Existing holding alerts have no verified owner generation, including Redis snapshots.
         owner = owners is None and await asyncio.to_thread(app.state.market_alerts.owner) == request.state.user.id
+
+        def can_replay_quotes() -> bool:
+            return active_session(request) and sees_diagnostics(request)
+
+        approved_replay = protected and "quote" in wanted and bool(names) and await _admit(can_replay_quotes)
         if market_streams.get(key, 0) >= MARKET_STREAMS_PER_SESSION:
             raise HTTPException(429, f"at most {MARKET_STREAMS_PER_SESSION} market streams at once")
-        sub = bus.subscribe(wanted, names, owner)
+        sub = bus.subscribe(wanted, names, owner, replay_quotes=not protected or approved_replay)
         market_streams[key] = market_streams.get(key, 0) + 1
 
         def frame(event: str, data: dict, event_id: str | None = None) -> str:
@@ -2771,7 +2776,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     want_estimates(names)
                 yield "retry: 3000" + NL2
                 for event in bus.snapshot(sub):
+                    if approved_replay and event["kind"] == "quote" and not await _admit(can_replay_quotes):
+                        return
                     yield frame(event["kind"], event, event["event_id"])
+                if approved_replay and not await _admit(can_replay_quotes):
+                    return
                 degraded, _why = bus.degraded(sub)
                 yield frame("ready", {"v": market_bus.VERSION, "channels": list(wanted), "bus": bus.mode,
                                       "degraded": degraded})
@@ -2785,7 +2794,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     heartbeat = loop.time() >= next_check
                     if heartbeat:
                         # Logout, revocation, or expiry takes effect before sending more market data.
-                        if await asyncio.to_thread(auth.resolve, token, touch=False) is None:
+                        current = (await _admit(can_replay_quotes) if approved_replay else
+                                   await asyncio.to_thread(auth.resolve, token, touch=False) is not None)
+                        if not current:
                             return
                         for ticker in watched_quotes:
                             kis_feed.want(ticker)
@@ -2796,23 +2807,29 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                         yield frame("reset", {"v": market_bus.VERSION, "reason": "overflow" if bus.on else "shutdown"})
                         return
                     if event is not None:
+                        if approved_replay and event["kind"] == "quote" and not await _admit(can_replay_quotes):
+                            return
                         yield frame(event["kind"], event, event["event_id"])
                     now_degraded, why = bus.degraded(sub)
-                    if now_degraded != degraded:
-                        degraded = now_degraded
-                        yield frame("degraded", {"v": market_bus.VERSION, "degraded": degraded, "reason": why})
-                    if heartbeat:
-                        yield frame("heartbeat", {"v": market_bus.VERSION,
-                                                  "t": datetime.now(UTC).isoformat(timespec="seconds"),
-                                                  "degraded": degraded})
+                    if now_degraded != degraded or heartbeat:
+                        if approved_replay and not await _admit(can_replay_quotes):
+                            return
+                        if now_degraded != degraded:
+                            degraded = now_degraded
+                            yield frame("degraded", {"v": market_bus.VERSION, "degraded": degraded, "reason": why})
+                        if heartbeat:
+                            yield frame("heartbeat", {"v": market_bus.VERSION,
+                                                      "t": datetime.now(UTC).isoformat(timespec="seconds"),
+                                                      "degraded": degraded})
             finally:
                 bus.unsubscribe(sub)
                 market_streams[key] -= 1
                 if not market_streams[key]:
                     del market_streams[key]
 
+        cache = _RUN_READ_CACHE if protected else {"Cache-Control": "no-cache"}
         return StreamingResponse(frames(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+                                 headers={**cache, "X-Accel-Buffering": "no"})
 
     @app.get("/api/live/kis")
     async def kis_status():   # on the loop thread: status() reads dicts the stream mutates there

@@ -50,8 +50,7 @@ RECONNECT_MAX_SEC = 30.0
 LAG_KEEP = 500
 ESTIMATE_SOURCE = "binance-estimate"   # desk.estimate.STREAM_SOURCE: a quote event that is an estimate
 ESTIMATE_SLOT = "|estimate"            # its slot: the ticker and this (no ticker has a "|")
-# a reconnecting stream gets an estimate only this fresh (desk.estimate.SHARED_KEEP_SEC): one kept longer would tell
-# any account that some screen read that ticker off hours, and when (docs/security.md §5.2)
+# Replayed estimates live no longer than the shared estimate (desk.estimate.SHARED_KEEP_SEC).
 ESTIMATE_REPLAY_SEC = 27.0
 
 
@@ -81,11 +80,23 @@ def _current_estimate(event: dict, now: datetime, max_age: float) -> bool:
     )
 
 
+def _observation_time(value: object) -> float | None:
+    if isinstance(value, str):
+        with contextlib.suppress(ValueError):
+            stamp = datetime.fromisoformat(value)
+            if stamp.tzinfo is not None:
+                return stamp.timestamp()
+    return None
+
+
 class Subscription:
     """One open stream: what it asked for and its queue (filled on the loop thread)."""
 
-    def __init__(self, channels: tuple[str, ...], tickers: frozenset[str], owner: bool) -> None:
+    def __init__(self, channels: tuple[str, ...], tickers: frozenset[str], owner: bool, *,
+                 replay_quotes: bool = True) -> None:
         self.channels, self.tickers, self.owner = frozenset(channels), tickers, owner
+        self.quote_after = None if replay_quotes else datetime.now(UTC).timestamp()
+        self.quote_sent: dict[str, tuple[float, dict]] = {}
         self.queue: asyncio.Queue = asyncio.Queue(QUEUE_MAX)
         self.overflowed = False
 
@@ -99,13 +110,19 @@ class Subscription:
             return self.owner
         return True
 
-    def offer(self, event: dict) -> None:
+    def offer(self, event: dict, delivered_at: float, quote_at: float | None) -> None:
         if self.overflowed or not self.wants(event):
             return
+        live_quote_only = self.quote_after is not None and event["kind"] == "quote"
+        if live_quote_only and (quote_at is None or quote_at <= self.quote_after):
+            return     # A provider read, a coalesced quote or a delayed relay can predate this subscription.
         try:
             self.queue.put_nowait(event)
         except asyncio.QueueFull:
             self.overflowed = True
+        else:
+            if live_quote_only:
+                self.quote_sent[_slot(event)] = (delivered_at, event)
 
 
 OWNER_ONLY = frozenset({"holding_alert"})   # desk.market_alerts.OWNER_ONLY: a holding's alert is the owner's
@@ -233,25 +250,32 @@ class Bus:
     def _deliver(self, event: dict) -> None:
         kind = event["kind"]
         self._counts[kind] += 1
-        self._last_at[kind] = self._clock()
+        delivered_at = self._clock()
+        self._last_at[kind] = delivered_at
         if kind != "alert":
             self._latest[(kind, _slot(event) if kind == "quote" else event["key"])] = event
             if len(self._latest) > 2000:                  # never unbounded: drop the oldest quote
                 oldest = next((k for k in self._latest if k[0] == "quote"), None)
                 if oldest is not None:
                     del self._latest[oldest]
-        with contextlib.suppress(ValueError, TypeError):
-            observed = datetime.fromisoformat(event["observed_at"]).timestamp()
+        observed = _observation_time(event["observed_at"])
+        if observed is not None:
             self._lag[kind].append(max(0.0, time.time() - observed))
             # #690 how old the source's own stamp was when the desk saw it (only sources that stamp it; #999 not an
             # estimate's - the age of the Binance mark it used is not a quote source's delay)
-            if event.get("source_at") and event.get("source") != ESTIMATE_SOURCE:
-                source = datetime.fromisoformat(event["source_at"])
-                source = source if source.tzinfo else source.replace(tzinfo=UTC)
-                self._source_lag[kind].append(max(0.0, observed - source.timestamp()))
+            with contextlib.suppress(ValueError, TypeError):
+                if event.get("source_at") and event.get("source") != ESTIMATE_SOURCE:
+                    source = datetime.fromisoformat(event["source_at"])
+                    source = source if source.tzinfo else source.replace(tzinfo=UTC)
+                    self._source_lag[kind].append(max(0.0, observed - source.timestamp()))
+        quote_at = None
+        if kind == "quote":
+            # Provider reads can wait on shared-cache writes before this event is published.
+            fetched = _observation_time(event["payload"].get("fetched_at"))
+            quote_at = min(observed, fetched) if observed is not None and fetched is not None else None
         for sub in list(self._subs):
             before = sub.overflowed
-            sub.offer(event)
+            sub.offer(event, delivered_at, quote_at)
             if sub.overflowed and not before:
                 self._counts["overflows"] += 1
 
@@ -319,8 +343,9 @@ class Bus:
         self._admit(event, relay=False)
 
     # -- streams ---------------------------------------------------------------------------------------
-    def subscribe(self, channels: tuple[str, ...], tickers: frozenset[str], owner: bool) -> Subscription:
-        sub = Subscription(channels, tickers, owner)
+    def subscribe(self, channels: tuple[str, ...], tickers: frozenset[str], owner: bool, *,
+                  replay_quotes: bool = True) -> Subscription:
+        sub = Subscription(channels, tickers, owner, replay_quotes=replay_quotes)
         self._subs.add(sub)
         return sub
 
@@ -336,6 +361,8 @@ class Bus:
 
         def replayed(kind: str, key: str, event: dict) -> bool:
             if kind == "alert" or not sub.wants(event):
+                return False
+            if kind == "quote" and sub.quote_after is not None:
                 return False
             if not key.endswith(ESTIMATE_SLOT):
                 return True
@@ -353,18 +380,7 @@ class Bus:
         if self._remote_required and self._bus_down:
             out, reason = list(REMOTE_KINDS), "bus_down"
         now = self._clock()
-        wall_now = self._wall()
-
-        def quote_stale(ticker: str) -> bool:
-            if now - self._quote_sent.get(ticker, -math.inf) <= QUOTE_STALE_SEC:
-                return False
-            slot = ticker + ESTIMATE_SLOT
-            last = self._latest.get(("quote", slot))
-            return (last is None or now - self._quote_sent.get(slot, -math.inf) > QUOTE_STALE_SEC
-                    or not _current_estimate(last, wall_now, QUOTE_STALE_SEC))
-
-        # a ticker's live quote or (#999) its estimate keeps it fresh: off hours the estimate is what moves
-        if sub is not None and "quote" in sub.channels and any(quote_stale(ticker) for ticker in sub.tickers):
+        if sub is not None and "quote" in sub.channels and self._quotes_stale(sub, now):
             out.append("quote")
             reason = reason or "stale"
         for kind, live in self._expect.items():
@@ -378,6 +394,26 @@ class Bus:
                 out.append(kind)
                 reason = reason or "stale"
         return sorted(out), reason
+
+    def _quotes_stale(self, sub: Subscription, now: float) -> bool:
+        wall_now = self._wall()
+
+        def quote_stale(ticker: str) -> bool:
+            slot = ticker + ESTIMATE_SLOT
+            if sub.quote_after is None:
+                live_at = self._quote_sent.get(ticker, -math.inf)
+                estimate_at = self._quote_sent.get(slot, -math.inf)
+                estimate = self._latest.get(("quote", slot))
+            else:
+                live_at, _ = sub.quote_sent.get(ticker, (-math.inf, None))
+                estimate_at, estimate = sub.quote_sent.get(slot, (-math.inf, None))
+
+            if now - live_at <= QUOTE_STALE_SEC:
+                return False
+            return (estimate is None or now - estimate_at > QUOTE_STALE_SEC
+                    or not _current_estimate(estimate, wall_now, QUOTE_STALE_SEC))
+
+        return any(quote_stale(ticker) for ticker in sub.tickers)
 
     def stats(self) -> dict:
         """For /api/status: counts and, per kind, p50 · p95 in seconds of the last LAG_KEEP events' delivery lag

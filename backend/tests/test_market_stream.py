@@ -117,6 +117,57 @@ def test_quote_fallback_depends_on_the_tickers_the_stream_requested():
     _run(go())
 
 
+def test_restricted_quote_freshness_uses_reads_observed_after_connecting(monkeypatch):
+    wall = [datetime(2026, 11, 20, 14, 29, 55, tzinfo=UTC)]
+    clock = [0.0]
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return wall[0].astimezone(tz)
+
+    monkeypatch.setattr(market_bus, "datetime", FixedDatetime)
+
+    async def go():
+        bus = _local(lambda: clock[0])
+        first_read = wall[0].isoformat()
+        bus.publish("quote", "AAPL", {"price": 1, "fetched_at": first_read}, "kis")
+        bus.publish("quote", "AAPL", {"price": 2, "fetched_at": first_read}, "kis")  # coalesced before subscribing
+        wall[0] += timedelta(seconds=1, milliseconds=500)
+        sub = bus.subscribe(("quote",), frozenset({"AAPL"}), owner=False, replay_quotes=False)
+        assert bus.snapshot(sub) == [] and bus.degraded(sub) == (["quote"], "stale")
+
+        clock[0] += market_bus.QUOTE_GAP_SEC
+        bus._flush_quote("AAPL")
+        wall[0] += timedelta(milliseconds=100)
+        same_second = wall[0].isoformat(timespec="seconds")
+        bus.publish("quote", "AAPL", {"price": 3, "fetched_at": same_second}, market_bus.ESTIMATE_SOURCE)
+        assert sub.queue.empty() and bus.degraded(sub) == (["quote"], "stale")
+
+        clock[0] += market_bus.QUOTE_GAP_SEC
+        bus.publish("quote", "AAPL", {"price": 4}, "kis")
+        assert sub.queue.empty() and bus.degraded(sub) == (["quote"], "stale")
+
+        clock[0] += market_bus.QUOTE_GAP_SEC
+        wall[0] += timedelta(seconds=1)
+        fresh = {"price": 5, "fetched_at": wall[0].isoformat()}
+        old_read = (wall[0] - timedelta(seconds=2)).isoformat()
+        bus.publish("quote", "AAPL", fresh, market_bus.ESTIMATE_SOURCE, source_at=old_read)
+        event, = _drain(sub)
+        assert event["payload"] == fresh and event["source_at"] == old_read
+        assert bus.degraded(sub) == ([], None)
+        clock[0] += market_bus.QUOTE_STALE_SEC + 1
+        assert bus.degraded(sub) == (["quote"], "stale")
+        clock[0] -= market_bus.QUOTE_STALE_SEC + 1
+
+        # A quote from before the regular session no longer keeps the stream fresh after the open.
+        wall[0] = datetime(2026, 11, 20, 14, 30, tzinfo=UTC)
+        assert bus.degraded(sub) == (["quote"], "stale")
+        await bus.aclose()
+
+    _run(go())
+
+
 def test_a_stream_that_falls_behind_is_marked_for_reset(monkeypatch):
     monkeypatch.setattr(market_bus, "QUEUE_MAX", 2)
 
@@ -458,6 +509,96 @@ def test_the_route_sends_the_latest_values_then_ready_then_events(db_url, monkey
     assert ready["v"] == 1 and ready["channels"] == ["futures", "quote", "alert"] and ready["bus"] == "local"
     assert after[-1][1]["payload"] == {"text": "외국인 순매도 전환"} and after[-1][1]["kind"] == "alert"
     assert status["on"] is True and status["mode"] == "local" and status["alert"] == 1
+
+
+def test_protected_quote_history_is_private_to_the_approved_owner(db_url, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tests.test_api import OWNER
+    from tests.test_status_access import OTHER, _app, _login
+
+    bus = Bus()
+    monkeypatch.setattr(market_bus, "BUS", bus)
+    monkeypatch.setattr(market_bus, "HEARTBEAT_SEC", 0.05)
+    monkeypatch.setattr(market_bus, "QUOTE_GAP_SEC", 0)
+    path = "/api/stream/market?channels=quote,futures,alert&tickers=NVDA"
+    with TestClient(_app(db_url, protected=True), base_url="https://testserver") as client:
+        _login(client, OWNER)
+        read_at = datetime.now(UTC).isoformat()
+        quote = {"ticker": "NVDA", "price": 200.0, "fetched_at": read_at}
+        base = {"pct": 0.5, "base": 200.0, "base_date": "2026-11-27"}
+        estimate = {
+            "ticker": "NVDA", "price": 201.0, "fetched_at": read_at, "state": "estimate",
+            "change_split": {
+                "regular": None,
+                "extended": {**base, "session": "pre", "source": market_bus.ESTIMATE_SOURCE, "at": read_at},
+                "total": base,
+            },
+        }
+        futures = {"price": 400.5}
+        bus.publish("quote", "NVDA", quote, "toss")
+        bus.publish("quote", "NVDA", estimate, market_bus.ESTIMATE_SOURCE)
+        bus.publish("quote", "AAPL", {"price": 100.0, "fetched_at": read_at}, "kis")
+        bus.publish("futures", "view", futures, "kis_futures")
+        assert _wait_sync(lambda: bus.stats()["quote"] == 3 and bus.stats()["futures"] == 1)
+
+        with client.stream("GET", path) as response:
+            lines = response.iter_lines()
+            first = _frames(lines, "ready")
+            assert response.headers["cache-control"] == "private, no-store"
+            assert [event["payload"] for kind, event in first if kind == "quote"] == [quote, estimate]
+            assert "quote" not in first[-1][1]["degraded"]
+            bus.publish("alert", "holding_alert", {"text": "synthetic holding"}, "desk")
+            bus.publish("alert", "flow_shift", {"text": "public flow"}, "desk")
+            assert _frames(lines, "alert")[-1][1]["key"] == "flow_shift"
+
+        _login(client, OTHER)
+        with client.stream("GET", path) as response:
+            lines = response.iter_lines()
+            first = _frames(lines, "ready")
+            assert response.headers["cache-control"] == "private, no-store"
+            assert [kind for kind, _ in first] == ["futures", "ready"]
+            assert first[0][1]["payload"] == futures and "quote" in first[-1][1]["degraded"]
+            before = _frames(lines, "heartbeat")
+            assert [kind for kind, _ in before] == ["heartbeat"] and "quote" in before[-1][1]["degraded"]
+
+            live = {"ticker": "NVDA", "price": 202.0, "fetched_at": datetime.now(UTC).isoformat()}
+            bus.publish("quote", "AAPL", {"price": 101.0}, "kis")
+            bus.publish("alert", "holding_alert", {"text": "synthetic holding"}, "desk")
+            live_estimate = {**estimate, "fetched_at": live["fetched_at"]}
+            bus.publish("quote", "NVDA", live, "toss")
+            bus.publish("quote", "NVDA", live_estimate, market_bus.ESTIMATE_SOURCE)
+            bus.publish("alert", "flow_shift", {"text": "public flow"}, "desk")
+            after = _frames(lines, "alert")
+            assert [event["payload"] for kind, event in after if kind == "quote"] == [live, live_estimate]
+            assert any(kind == "degraded" and "quote" not in event["degraded"] for kind, event in after)
+            assert after[-1][1]["key"] == "flow_shift"
+
+
+@pytest.mark.parametrize("lost", ["approval", "session"])
+def test_protected_quote_stream_checks_access_before_the_next_quote(db_url, monkeypatch, lost):
+    from fastapi.testclient import TestClient
+
+    from desk.privacy import OwnerResources
+    from tests.test_api import OWNER
+    from tests.test_status_access import _app, _login
+
+    bus = Bus()
+    monkeypatch.setattr(market_bus, "BUS", bus)
+    monkeypatch.setattr(market_bus, "HEARTBEAT_SEC", 5)
+    with TestClient(_app(db_url, protected=True), base_url="https://testserver") as client:
+        _login(client, OWNER)
+        bus.publish("quote", "NVDA", {"price": 200.0, "fetched_at": datetime.now(UTC).isoformat()}, "toss")
+        assert _wait_sync(lambda: bus.stats()["quote"] == 1)
+        with client.stream("GET", "/api/stream/market?channels=quote&tickers=NVDA") as response:
+            lines = response.iter_lines()
+            assert [kind for kind, _ in _frames(lines, "ready")] == ["quote", "ready"]
+            if lost == "approval":
+                monkeypatch.setattr(OwnerResources, "current", lambda *_: False)
+            else:
+                assert client.post("/api/auth/logout").status_code == 204
+            bus.publish("quote", "NVDA", {"price": 201.0, "fetched_at": datetime.now(UTC).isoformat()}, "toss")
+            assert _frames(lines, "quote") == []
 
 
 def _wait_sync(predicate, seconds=3.0):

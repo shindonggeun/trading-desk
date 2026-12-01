@@ -26,6 +26,7 @@ MARKETS = {"kospi": "kr", "nasdaq100": "us", "sp500": "us"}
 Status = Literal["ok", "stale", "missing", "unsupported"]
 DEFAULT_PATH = Path.home() / ".tradingagents" / "market-diagnosis" / "kospi.json"
 CACHE_SEC = 30
+SNAPSHOT_BYTES = 16 * 1024 * 1024
 LOOKBACK = 252
 BREADTH_METHOD = "시점별 구성종목의 분할 조정 252거래일 신고가% - 신저가%의 거래일별 주간 산술평균"
 PBR_METHOD = "공식 지수 일별 PBR의 주간 산술평균, 전체 기준 기간 완료 주의 모표준편차"
@@ -341,17 +342,23 @@ def _range_start(as_of: date, span: Range) -> date:
         return as_of.replace(year=year, day=28)
 
 
+def _latest_point(series: list[Week] | list[BreadthWeek]) -> Week | None:
+    return next((point for point in reversed(series) if point.as_of is not None), None)
+
+
 def _metric(series: list[Week] | list[BreadthWeek], source: str | None, start: date, expected: date,
-            supported: bool, baseline: Baseline | None = None) -> dict:
+            supported: bool, baseline: Baseline | None = None, *, issue: str | None = None) -> dict:
     first_week = _monday(start)
     visible = [p for p in series if p.week >= first_week]
-    last = next((p for p in reversed(series) if p.value is not None), None)
+    last = _latest_point(series)
     latest = last if last is not None and last.week >= first_week else None
     status: Status
     if not supported:
-        status, reason = "unsupported", "이 지수의 앱 사용이 확인된 역사 데이터 원천이 없습니다."
+        status, reason = "unsupported", issue or "이 지수의 앱 사용이 확인된 역사 데이터 원천이 없습니다."
     elif last is None:
-        status, reason = "missing", "이 기간에 승인된 원천의 유효 관측값이 없습니다."
+        status, reason = "missing", issue or "이 기간에 승인된 원천의 유효 관측값이 없습니다."
+    elif issue:
+        status, reason = "stale", issue
     elif last.as_of is None or last.as_of < expected:
         status, reason = "stale", "갱신 예정 기준일보다 이전 관측값입니다."
     else:
@@ -367,26 +374,77 @@ def _metric(series: list[Week] | list[BreadthWeek], source: str | None, start: d
     return result
 
 
+_FILE_MISSING = "표시용 스냅숏 파일이 없습니다."
+
+
+@dataclass(frozen=True)
+class _Loaded:
+    snapshot: Snapshot | None = None
+    baseline: Baseline = field(default_factory=Baseline)
+    issue: str | None = None
+
+    def for_time(self, today: date, expected: date, market: str) -> _Loaded:
+        snapshot = self.snapshot
+        if snapshot is not None and (snapshot.as_of > today or (
+            market == "us" and any(p.as_of and p.as_of > expected for p in (*snapshot.breadth, *snapshot.pbr))
+        )):
+            return _Loaded(issue="스냅숏에 아직 확정되지 않은 거래일 관측이 있습니다.")
+        return self
+
+
+def _load(path: Path, index: Index) -> _Loaded:
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(SNAPSHOT_BYTES + 1)
+        if len(raw) > SNAPSHOT_BYTES:
+            raise InvalidExport("input_too_large")
+        snapshot = Snapshot.model_validate(_decode_export_line(raw.decode("utf-8")))
+        if snapshot.index != index:
+            raise InvalidExport("index_mismatch")
+        return _Loaded(snapshot, _baseline(snapshot))
+    except FileNotFoundError:
+        return _Loaded(issue=_FILE_MISSING)
+    except OSError as exc:
+        log.warning("market diagnosis snapshot unavailable (%s): %s", index, type(exc).__name__)
+        return _Loaded(issue="표시용 스냅숏을 읽을 수 없습니다.")
+    except (ValueError, OverflowError, RecursionError) as exc:
+        log.warning("market diagnosis snapshot invalid (%s): %s", index, type(exc).__name__)
+        return _Loaded(issue="표시용 스냅숏 파일 검증에 실패했습니다.")
+
+
+def _diagnosis_metric(name: str, current: _Loaded, recovery: _Loaded, start: date, expected: date,
+                      supported: bool) -> dict:
+    primary, backup = current.snapshot, recovery.snapshot
+    chosen, issue = current, current.issue
+    if primary is None and backup is not None:
+        chosen = recovery
+    elif primary is not None and backup is not None and backup.as_of <= primary.as_of:
+        source = getattr(primary, f"{name}_source")
+        if source and source == getattr(backup, f"{name}_source"):
+            live_last = _latest_point(getattr(primary, name))
+            saved_last = _latest_point(getattr(backup, name))
+            if saved_last is not None and (live_last is None or saved_last.as_of > live_last.as_of):
+                chosen = recovery
+                issue = "부분 갱신에 최신 유효 관측이 없어 마지막 승인 값을 표시합니다."
+    snapshot = chosen.snapshot
+    source = getattr(snapshot, f"{name}_source") if snapshot else None
+    series = getattr(snapshot, name) if source else []
+    baseline = (chosen.baseline if source else Baseline()) if name == "pbr" else None
+    return _metric(series, source, start, expected, supported, baseline, issue=issue)
+
+
 class Diagnosis:
     def __init__(self, path: Path | None = None) -> None:
         self.path = DEFAULT_PATH if path is None else path
         self._lock = threading.Lock()
-        self.cache: TTLCache[Index, tuple[Snapshot | None, Baseline]] = TTLCache(max_items=len(MARKETS), ttl=CACHE_SEC)
+        self.cache: TTLCache[Index, tuple[_Loaded, _Loaded]] = TTLCache(max_items=len(MARKETS), ttl=CACHE_SEC)
 
-    def _read(self, index: Index) -> tuple[Snapshot | None, Baseline]:
+    def _read(self, index: Index) -> tuple[_Loaded, _Loaded]:
         with self._lock:
             if (hit := self.cache.get(index)) is not None:
                 return hit
-            try:
-                snapshot = Snapshot.model_validate_json(_snapshot_path(self.path, index).read_bytes())
-                if snapshot.index != index:
-                    raise ValueError("Snapshot index does not match its destination")
-            except FileNotFoundError:
-                snapshot = None
-            except (OSError, ValueError) as exc:
-                log.warning("market diagnosis snapshot unavailable: %s", type(exc).__name__)
-                snapshot = None
-            value = (snapshot, _baseline(snapshot) if snapshot is not None else Baseline())
+            path = _snapshot_path(self.path, index)
+            value = (_load(path, index), _load(recovery_path(path), index))
             self.cache.put(index, value)
             return value
 
@@ -394,27 +452,28 @@ class Diagnosis:
         now = datetime.now(UTC) if now is None else now
         market = MARKETS[index]
         today = market_calendar.local_today(market, now)
-        snapshot, baseline = self._read(index)
-        supported = index == "kospi" or snapshot is not None
+        primary, recovery = self._read(index)
+        supported = index == "kospi" or primary.snapshot is not None or recovery.snapshot is not None
         expected = market_calendar.previous_open(market, today)
         if market == "kr" and krx.ready_at(expected) > now:
             expected = market_calendar.previous_open(market, expected)
         elif (market == "us" and market_calendar.is_open(market, today)
               and now >= market_calendar.session_close(market, today)):
             expected = today
-        if snapshot is not None and (snapshot.as_of > today or (
-            market == "us" and any(p.as_of and p.as_of > expected for p in (*snapshot.breadth, *snapshot.pbr))
-        )):
-            snapshot, baseline = None, Baseline()
+        primary = primary.for_time(today, expected, market)
+        recovery = recovery.for_time(today, expected, market)
+        snapshot = primary.snapshot or recovery.snapshot
+        if not supported and primary.issue == recovery.issue == _FILE_MISSING:
+            primary = _Loaded()  # an unconfigured US index keeps the standard unsupported explanation
+        elif snapshot is None and primary.issue == _FILE_MISSING:
+            primary = recovery if recovery.issue != _FILE_MISSING else primary
         start = _range_start(today, span)
         return {
             "index": index,
             "range": span,
             "as_of": snapshot.as_of if snapshot is not None else None,
-            "breadth": _metric(snapshot.breadth if snapshot else [], snapshot.breadth_source if snapshot else None,
-                               start, expected, supported),
-            "pbr": _metric(snapshot.pbr if snapshot else [], snapshot.pbr_source if snapshot else None,
-                           start, expected, supported, baseline),
+            "breadth": _diagnosis_metric("breadth", primary, recovery, start, expected, supported),
+            "pbr": _diagnosis_metric("pbr", primary, recovery, start, expected, supported),
         }
 
 
@@ -423,12 +482,33 @@ def publish(snapshot: Snapshot, path: Path) -> None:
     name = path.stem.lower()
     if path.suffix.lower() == ".json" and name in MARKETS and name != snapshot.index:
         raise ValueError("Snapshot cannot replace another index's file")
+    _replace_snapshot(snapshot, path)
+
+
+def recovery_path(path: Path) -> Path:
+    return path.with_name(f"{path.name}.last-good")
+
+
+def save_recovery(snapshot: Snapshot, path: Path) -> bool:
+    """Keep the approved export recoverable across API restarts without API write access."""
+    try:
+        _replace_snapshot(snapshot, recovery_path(path))
+    except OSError as exc:
+        log.warning("market diagnosis recovery copy not saved (%s): %s", snapshot.index, type(exc).__name__)
+        return False
+    return True
+
+
+def _replace_snapshot(snapshot: Snapshot, path: Path) -> None:
+    payload = snapshot.model_dump_json().encode("utf-8")
+    if len(payload) > SNAPSHOT_BYTES:
+        raise InvalidExport("output_too_large")
     path.parent.mkdir(parents=True, exist_ok=True)
     pending = None
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w", delete=False) as file:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="wb", delete=False) as file:
             pending = Path(file.name)
-            file.write(snapshot.model_dump_json())
+            file.write(payload)
         os.replace(pending, path)
     finally:
         if pending is not None:

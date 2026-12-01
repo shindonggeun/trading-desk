@@ -14,6 +14,7 @@ from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from .market_diagnosis import (
     MARKETS,
+    SNAPSHOT_BYTES,
     BreadthWeek,
     FiniteModel,
     Index,
@@ -26,9 +27,10 @@ from .market_diagnosis import (
     _monday,
     _sessions,
     publish,
+    recovery_path,
+    save_recovery,
 )
 
-_SNAPSHOT_BYTES = 16 * 1024 * 1024
 _REFERENCE_BYTES = 64 * 1024
 _DISPLAY_TOLERANCE = 0.005000000001
 
@@ -148,9 +150,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="Write an accepted snapshot to this explicit local path")
     args = parser.parse_args(argv)
     try:
-        if args.out is not None and args.out.resolve() in {args.snapshot.resolve(), args.reference.resolve()}:
-            raise InvalidExport("output_overlaps_input")
-        raw = _read(args.snapshot, _SNAPSHOT_BYTES)
+        if args.out is not None:
+            targets = {args.out.resolve(), recovery_path(args.out).resolve()}
+            if targets & {args.snapshot.resolve(), args.reference.resolve()}:
+                raise InvalidExport("output_overlaps_input")
+        raw = _read(args.snapshot, SNAPSHOT_BYTES)
         snapshot = Snapshot.model_validate(_decode_export_line(raw.decode("utf-8")))
         ref = _read(args.reference, _REFERENCE_BYTES)
         reference = Reference.model_validate(_decode_export_line(ref.decode("utf-8")))
@@ -159,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         result["reference_sha256"] = hashlib.sha256(ref).hexdigest()
         if result["display_allowed"] and args.out is not None:
             publish(snapshot, args.out)
+            result["recovery_saved"] = save_recovery(snapshot, args.out)
     except InvalidExport as exc:
         print(json.dumps({"display_allowed": False, "reason": str(exc)}))
         return 2

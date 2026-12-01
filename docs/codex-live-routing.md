@@ -34,6 +34,12 @@ python -B -X utf8 scripts/codex_team.py send S1 --from-role supervisor --live --
 
 작업자의 회신도 `send supervisor --from-role S1 --live`로 보낼 수 있다. 감독 세션이 이미 일하고 있다면 현재 turn에 추가된다. 단순 상태 조회는 inbox로 처리하고 상호 회신을 무한히 유발하지 않는다. 모든 메시지는 다른 에이전트의 입력으로 표시하며 승인·운영 권한을 부여하지 않는다.
 
+### 내부 보조 실행기 연동
+
+CLI 사용자는 전송 방식을 메시지 생성 시 선택한다. 일반 `send`는 `pending`으로 저장해 전경 큐에 맡기고, `send --live`는 `live_pending`으로 저장한 뒤 공용 서버 전달을 시도한다.
+
+저장 API를 직접 호출하는 내부 보조 실행기는 실시간 전달을 선택할 때 `Team.send(..., live_delivery=True)`로 생성하고, 반환된 ID를 `Team.deliver_live(id, client)`에 넘긴다. 기본 `Team.send(...)`로 만든 메시지는 전경 큐가 가져갈 수 있으므로 `deliver_live`가 거절한다. 이 경우 기존 ID를 수신 역할의 `inbox`에서 확인해 처리한다. 상태를 변경하거나 같은 메시지를 새 ID로 다시 저장하면 두 전달 경로에서 중복 처리될 수 있다.
+
 ## 연결 모드와 실패 경계
 
 - `codex_team.py launch`는 단독 터미널에서 `codex --no-daemon`을 실행한다. 이 세션은 공용 서버 경로의 대상이 아닐 수 있다. 현재 열린 창 통신에는 공용 서버 모드를 우선한다.

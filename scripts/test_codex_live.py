@@ -406,6 +406,46 @@ class RoutingTests(unittest.TestCase):
                 saved, = store.inbox("S1", worker)
                 self.assertEqual(("pending", "live_accepted"), (saved["state"], saved["transport"]))
 
+    def test_internal_sender_selects_delivery_before_saving_the_message(self):
+        with TemporaryDirectory() as tmp, closing(team.Team(Path(tmp) / "team.sqlite")) as store:
+            owner, worker = str(uuid.uuid4()), str(uuid.uuid4())
+            store.join("supervisor", owner, tmp)
+            store.join("S1", worker, tmp)
+            token, _ = store.reserve("S1", tmp)
+            queue_id = store.send("supervisor", owner, "S1", "일반 메시지")
+            live_id = store.send("supervisor", owner, "S1", "실시간 메시지", live_delivery=True)
+            self.assertEqual(
+                {queue_id: "pending", live_id: "live_pending"},
+                {row["id"]: row["transport"] for row in store.inbox("S1", worker)},
+            )
+
+            target = {"id": worker, "cwd": tmp}
+            client = Mock()
+            client.target.return_value = target
+            client.push.return_value = ("turn", live.recipient_evidence(target))
+            with self.assertRaises(ValueError):
+                store.deliver_live(queue_id, client)
+            self.assertEqual([], client.mock_calls)
+
+            with patch.object(team, "codex", return_value="codex"), \
+                 patch.object(team.subprocess, "run", return_value=Mock(returncode=0)) as queue:
+                store.deliver("S1", token)
+                store.deliver("S1", token)
+            queue.assert_called_once()
+            queue_args = queue.call_args.args[0]
+            queued_text = queue_args[queue_args.index("--message") + 1]
+            self.assertIn(queue_id, queued_text)
+            self.assertNotIn(live_id, queued_text)
+
+            with patch.object(live, "same_repo"):
+                store.deliver_live(live_id, client)
+            client.push.assert_called_once()
+            self.assertIn(live_id, client.push.call_args.args[1])
+            self.assertEqual(
+                {queue_id: ("pending", "queued"), live_id: ("pending", "live_accepted")},
+                {row["id"]: (row["state"], row["transport"]) for row in store.inbox("S1", worker)},
+            )
+
     def test_live_cli_failure_guides_to_the_same_saved_message(self):
         for mode in ("preflight", "dispatch"):
             with self.subTest(mode=mode), TemporaryDirectory() as tmp:

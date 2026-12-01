@@ -1,0 +1,28 @@
+Trading Desk
+Copyright 2026 Donggeun Shin and the Trading Desk contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+-------------------------------------------------------------------------------
+Third-party software
+-------------------------------------------------------------------------------
+
+This product depends on the following software. It is installed by the package
+managers (pip, npm) and is not copied into this repository unless noted.
+
+TradingAgents
+  https://github.com/TauricResearch/TradingAgents
+  Licensed under the Apache License, Version 2.0.
+  Used as a library, pinned to a commit of the fork
+  https://github.com/shindonggeun/TradingAgents (backend/pyproject.toml).
+
+TradingView Lightweight Charts(TM)
+  Copyright (c) TradingView, Inc. https://www.tradingview.com/
+  Licensed under the Apache License, Version 2.0.
+  Its license asks for this attribution notice and a link to
+  https://www.tradingview.com/ on the pages that show the charts. The charts keep
+  the library's attributionLogo option on for that link.
+
+All other dependencies are listed in backend/pyproject.toml and
+frontend/package.json (with frontend/package-lock.json); each is distributed
+under its own license.

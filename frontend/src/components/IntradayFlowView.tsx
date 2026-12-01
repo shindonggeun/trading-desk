@@ -152,7 +152,7 @@ function drawPane(el: HTMLElement, date: string, bucketMin: number, pane: Pane):
   const up = css("--up"), down = css("--down");
   const chart = createChart(el, {
     autoSize: true,
-    layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css("--muted"), attributionLogo: false },
+    layout: { background: { type: ColorType.Solid, color: "transparent" }, textColor: css("--muted") },
     grid: { vertLines: { color: grid }, horzLines: { color: grid } },
     rightPriceScale: { visible: true, borderColor: grid, scaleMargins: { top: 0.08, bottom: 0.3 } },
     leftPriceScale: { visible: false },

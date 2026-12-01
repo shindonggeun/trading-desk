@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,7 @@ name = "trading-desk"
 version = "0.1.0"
 description = "Web desk for TradingAgents: watch the agents argue like a chat, keep the plans on a dashboard."
 requires-python = ">=3.11"
+license = "Apache-2.0"
 dependencies = [
     # TradingAgents is used as a library and pinned to one commit of the fork.
     # Bump the SHA deliberately after reading upstream's CHANGELOG.

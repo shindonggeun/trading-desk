@@ -134,6 +134,7 @@ python -m desk.extreme_fear_reports research-input.json extreme_fear_koru.json -
 리포트는 입력 SHA-256, 규칙 SHA-256, 산출 기준 시각과 원천 버전을 포함한다. 같은 입력과 코드 버전으로
 다시 생성하면 같은 결과가 나온다. 공개 가능한 승인 리포트만 기존 `desk/data/backtest/` 위치에 넣는다.
 합성 산출물은 테스트에 사용하며 API는 무시한다.
+규칙 SHA-256이 바뀌면 새 코드와 같은 승인 입력으로 조회용 리포트를 다시 생성한다.
 같은 JSON 객체에 공표 시각이나 가격 등 키가 두 번 나오면 입력과 저장 리포트 모두 거부한다.
 
 ### 캡처 신호일 대조
@@ -184,7 +185,29 @@ python -m pytest -q tests/test_extreme_fear_capture.py tests/test_extreme_fear.p
   사이에 있다는 사실만으로 새 묶음으로 세지 않는다. 목록 밖의 날짜도 데이터셋 안에서는 묶음 판단에 쓰인다.
 - 공개 VIX 일자, CNN 조회 그래프, 기업행동 공지로 실제 최초 공표 시각과 그때 알 수 있었던 조정 OHLC를
   대신할 수 없다. 승인 자료가 없으면 이 근거와 이용 조건이 미확인이라는 #958의 결론을 유지한다.
-  이 명령의 결과에는 거래·수익률·승률을 넣지 않는다.
+  기본 대조 결과는 조건과 묶음만 보여준다.
+
+### 캡처와 성과를 한 번에 재실행
+
+승인 자료를 확보했다면 기대하는 입력 SHA-256을 이전 리포트의 `dataset.sha256`이나 검토 기록에서
+가져온다. 해당 버전의 파일과 정규화한 캡처 날짜 목록으로 한 번에 대조한다.
+
+```bash
+python -m desk.extreme_fear_capture capture-dates.json --dataset research-input.json --replay EXPECTED_SHA256
+```
+
+- `--replay`는 데이터셋 원본 바이트가 기대 해시와 다르면 오류로 종료하고 아무 결과도 출력하지 않는다.
+  보고서의 `dataset`에 원천 이름과 버전, 입력 해시가 들어가고 `as_of`와 `rules_sha256`,
+  `replay.capture_sha256`을 함께 보관하면 재실행에 사용한 시각·계산 코드·날짜 목록을 추적할 수 있다.
+- `comparisons`에서 조건, 자료 누락 사유와 묶음의 첫날을 확인한다.
+  `replay.symbols[종목].signal_history`에서 캡처의 첫 신호와 `signal_date`가 같은 행을 찾으면
+  다음 정규장 진입일과 5·20·60·252 거래일 결과를 볼 수 있다. 최근 신호 이력에서 이미 빠진 첫날도
+  조회할 수 있다. 묶음 후속일은 첫날을 가리키며 독립 성과를 추가하지 않는다.
+- `outcomes`는 고정 청산을 완료한 건, 기간 미경과, 미진입, 가격 누락, 보유 기간 중복을 구분한다.
+  `strategies`는 해당 데이터셋의 전체 후보 기간에서 세 조건·RSI 단독·단순 보유를 기존 규칙으로
+  비교한다. KORU에는 SOXL 신호를 적용하는 별도 가설도 들어간다. 캡처 날짜를 좁혀도 전략 표본은 같다.
+- 재실행 결과는 로컬 연구용이다. 합성 데이터셋의 결과는 `dataset.kind: synthetic`으로 식별한다.
+  파일 해시는 동일한 파일을 확인하는 증거이며 원천의 승인·이용 권한은 사람이 확인한다.
 
 세션 인증 `GET /api/research/extreme-fear?symbol=SOXL`에서 `SOXL` 또는 `KORU`를 지정한다.
 `current`에는 최근 완료 거래일·충족 수·조건별 시각과 사유, `signal_history`에는 제한된 신호,

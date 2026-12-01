@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -107,3 +108,83 @@ def test_capture_observation_labels_do_not_become_a_verified_outcome(note):
     claims = capture.load_captures(_raw({"schema_version": 1, "records": rows}))
     row, = capture.compare(claims)["comparisons"]
     assert row["capture_note"] == note and row["status"] == "unverified"
+
+
+def test_pinned_replay_cli_joins_both_etfs_and_keeps_strategy_scope(tmp_path):
+    raw = _synthetic()
+    raw["cnn"][17]["value"] = 10  # adjacent match in the same episode
+    raw["cnn"].pop(18)  # unverifiable capture row
+    first, grouped, missing = [raw["sessions"][i]["date"] for i in (16, 17, 18)]
+    dataset_raw = _raw(raw)
+    digest = hashlib.sha256(dataset_raw).hexdigest()
+    capture_raw = _raw({"schema_version": 1, "records": [
+        {"symbol": "SOXL", "date": first},
+        {"symbol": "SOXL", "date": grouped},
+        {"symbol": "SOXL", "date": missing},
+        {"symbol": "KORU", "date": first},
+        {"symbol": "KORU", "date": "2009-11-05"},
+    ]})
+    dataset_file = tmp_path / "dataset.json"
+    dataset_file.write_bytes(dataset_raw)
+    captures_file = tmp_path / "captures.json"
+    captures_file.write_bytes(capture_raw)
+    cmd = [sys.executable, "-m", "desk.extreme_fear_capture", str(captures_file),
+           "--dataset", str(dataset_file), "--replay", digest]
+
+    def run():
+        return subprocess.run(cmd, cwd=FIXTURE.parents[2], capture_output=True, encoding="utf-8", check=False)
+
+    result = run()
+    assert result.returncode == 0 and not result.stderr
+    assert run().stdout == result.stdout
+    output = json.loads(result.stdout)
+    assert output["dataset"]["kind"] == "synthetic"
+    assert output["dataset"]["sha256"] == digest
+    assert output["dataset"]["sources"]["cnn"]["version"] == "fixture"
+    assert output["rules_sha256"] == reports._rules_hash()
+    assert output["replay"]["capture_sha256"] == hashlib.sha256(capture_raw).hexdigest()
+    rows = output["comparisons"]
+    assert rows[1]["episode"] == {"status": "grouped", "start_date": first}
+    assert rows[2]["reason"] == "condition_evidence_missing"
+    assert rows[4]["reason"] == "before_inception"
+    for symbol, joined in output["replay"]["symbols"].items():
+        standalone = reports.build(dataset_raw, symbol)
+        assert joined["strategies"] == standalone["strategies"]
+        assert {"triple", "rsi_only", "buy_hold"} <= joined["strategies"].keys()
+        assert joined["signal_history"] == standalone["signal_history"]
+        signal, = joined["signal_history"]
+        assert signal["signal_date"] == first
+        assert signal["entry_date"] == grouped
+        assert signal["outcomes"]["5"]["status"] == "complete"
+        assert signal["outcomes"]["252"]["status"] == "immature"
+
+    dataset_file.write_bytes(dataset_raw + b"\n")
+    changed = run()
+    assert changed.returncode == 2 and not changed.stdout
+    assert "dataset SHA-256 does not match" in changed.stderr
+
+
+def test_historical_capture_uses_full_strategy_overlap_rules(monkeypatch):
+    raw = _synthetic()
+    for i, bar in enumerate(raw["prices"]["SOXL"]):
+        bar.update(open=100 - i, high=102 - i, low=99 - i, close=100 - i)
+    for i in (18, 20):
+        raw["cnn"][i]["value"] = 10
+    day = raw["sessions"][18]["date"]
+    dataset_raw = _raw(raw)
+    monkeypatch.setattr(capture.research, "_HISTORY_LIMIT", 1)
+    standalone = reports.build(dataset_raw, "SOXL")
+    assert standalone["signal_history"][0]["signal_date"] > day
+    captures = _raw({"schema_version": 1, "records": [{"symbol": "SOXL", "date": day}]})
+    output = capture.replay(captures, dataset_raw, hashlib.sha256(dataset_raw).hexdigest())
+    joined = output["replay"]["symbols"]["SOXL"]
+    assert joined["strategies"] == standalone["strategies"]
+    signal, = joined["signal_history"]
+    assert signal["signal_date"] == day
+    assert signal["outcomes"]["5"]["status"] == "overlap_skipped"
+
+
+def test_capture_rejects_duplicate_session_date_keys():
+    raw = b'{"schema_version":1,"records":[{"symbol":"SOXL","date":"2009-11-05","date":"2024-11-05"}]}'
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        capture.load_captures(raw)

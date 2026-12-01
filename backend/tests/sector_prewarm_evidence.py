@@ -13,7 +13,8 @@ from pathlib import Path
 LIMIT_MS = 2_000
 PHASES = ("restart_first", "steady", "unknown")
 STAGES = ("lock_ms", "bars_ms", "view_ms", "origin_max_ms")
-COUNTS = ("origin_errors", "origin_empty", "reused_failures")
+COUNTS = ("bar_hits", "recent_calls", "full_calls", "restored",
+          "origin_errors", "origin_empty", "reused_failures")
 _MAX_BYTES = 1024 * 1024
 
 
@@ -44,17 +45,22 @@ def _stage_rows(rows: list[dict]) -> dict[str, dict]:
     return stages
 
 
-def _timing(sector_job: str | None, queue_ms: float | None) -> dict:
+def _timing(sector_job: str | None, queue_ms: float | None, failed_ms: float | None) -> dict:
     if sector_job is not None and (not isinstance(sector_job, str) or not sector_job):
         raise ValueError("invalid sectors job")
     match = re.fullmatch(r"([0-9]+)ms", sector_job or "")
-    if not match:
-        return {"timing": "job_error" if sector_job else "unobserved", "sector_ms": None,
-                "queue_ms": queue_ms, "worker_elapsed_ms": None, "threshold_attribution": "unobserved"}
-    total = int(match[1])
-    if queue_ms is not None and queue_ms > total:
+    if failed_ms is not None and (match or not sector_job):
+        raise ValueError("failure duration requires a failed sectors job")
+    total = int(match[1]) if match else failed_ms
+    if total is not None and queue_ms is not None and queue_ms > total:
         raise ValueError("sectors queue exceeds job duration")
-    elapsed = None if queue_ms is None else total - queue_ms
+    elapsed = None if total is None or queue_ms is None else total - queue_ms
+    if not match:
+        result = {"timing": "job_error" if sector_job else "unobserved", "sector_ms": None,
+                  "queue_ms": queue_ms, "worker_elapsed_ms": elapsed, "threshold_attribution": "unobserved"}
+        if total is not None:
+            result["failure_elapsed_ms"] = total
+        return result
     if total <= LIMIT_MS:
         timing, attribution = "within_limit", "within_limit"
     elif elapsed is None:
@@ -94,7 +100,9 @@ def review(bundle: dict) -> dict:
         complete_capture = capture_complete and all(
             all(key in values for key in (*STAGES, "complete")) for values in stages.values()
         )
-        timing = _timing(prewarm.get("jobs", {}).get("sectors"), queue_ms)
+        failure = prewarm.get("failed_ms", {}).get("sectors")
+        failed_ms = None if failure is None else _milliseconds(failure)
+        timing = _timing(prewarm.get("jobs", {}).get("sectors"), queue_ms, failed_ms)
         counts[phase][timing["timing"]] += 1
         reports.append({"at": at.astimezone(UTC).isoformat(), "phase": phase, **timing,
                         "stage_coverage": "complete" if complete_capture else "partial", "stages": stages})

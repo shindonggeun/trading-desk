@@ -422,6 +422,47 @@ class LangChainChatter:
         return result
 
 
+_FAKE_TICKER = re.compile(r"\b([0-9]{6}\.K[SQ]|[A-Z]{1,5}(?:[=.^-][A-Z0-9]{1,3})?)\b")
+_FAKE_NAMES = {"삼성전자": "005930.KS", "하이닉스": "000660.KS", "엔비디아": "NVDA", "나스닥": "NQ=F"}
+
+
+def _fake_lookup(question: str, tools: dict[str, Tool]) -> tuple[str, dict]:
+    """#1216 pick the scripted lookup from the kind of question (no model, keywords only)."""
+    found = re.search(r"\(관심 종목: ([^)]+)\)", question)
+    if found and "playbooks" in tools:
+        return "playbooks", {"ticker": found.group(1)}
+    asked = _NOTE_RE.sub("", question)
+    if re.search(r"일정|이번 ?주|캘린더|실적 발표", asked) and "calendar_week" in tools:
+        return "calendar_week", {}
+    if re.search(r"위험|리스크|투매", asked) and "market_risk" in tools:
+        return "market_risk", {}
+    named = next((t for word, t in _FAKE_NAMES.items() if word in asked), None)
+    symbol = named or next(iter(_FAKE_TICKER.findall(asked)), None)
+    if symbol and "quote" in tools:
+        return "quote", {"ticker": symbol}
+    return "macro_brief", {}
+
+
+def _fake_reading(name: str, result: Any) -> str:
+    """#1216 one readable sentence from a lookup result - the scripted answer never quotes raw JSON."""
+    if not isinstance(result, dict):
+        return f"{name} 조회 결과를 읽지 못했습니다."
+    if result.get("error"):
+        return f"{name} 조회 실패({result['error']})."
+    if result.get("status") in {"warming", "error"} and result.get("note"):
+        return str(result["note"])
+    if name == "macro_brief":
+        themes = [t.get("title") or t.get("name") for t in result.get("themes") or [] if isinstance(t, dict)]
+        themes = [t for t in themes if t]
+        return f"오늘 거시 테마 {len(themes)}개: {', '.join(themes[:3])}." if themes else "오늘 잡힌 거시 테마가 없습니다."
+    if name == "quote":
+        price = result.get("price")
+        return (f"{result.get('ticker') or '종목'} 지금 {price} ({result.get('source') or '출처 미상'})."
+                if price is not None else "지금 가격을 받지 못했습니다.")
+    fields = [k for k, v in result.items() if v not in (None, [], {}, "")]
+    return f"{name} 조회 완료(항목 {len(fields)}개)."
+
+
 class FakeChatter:
     """DESK_FAKE_RUNS: one real lookup through the same tools, then a scripted answer in pieces."""
 
@@ -432,15 +473,15 @@ class FakeChatter:
     async def __call__(self, messages: list[dict], tools: dict[str, Tool], emit: Emit,
                        model: str | None = None) -> tuple[str, list[dict]]:
         question = messages[-1]["content"]
-        found = re.search(r"\(관심 종목: ([^)]+)\)", question)
-        name, args = ("playbooks", {"ticker": found.group(1)}) if found and "playbooks" in tools else ("macro_brief", {})
+        name, args = _fake_lookup(question, tools)
         used: list[dict] = []
+        result = None
         if name in tools:
-            await LangChainChatter._run(tools, name, args, emit, used)
+            result = await LangChainChatter._run(tools, name, args, emit, used)
         if name == "macro_brief" and "news_search" in tools:     # #403: then the news behind the themes
             await LangChainChatter._run(tools, "news_search", {"query": "Fed rate decision"}, emit, used)
         news = next((u["links"][0] for u in used if u.get("links")), None)
-        text = (f"데스크 숫자: {used[0]['summary'] if used else '확인 못 함'}\n"
+        text = (f"데스크 숫자: {_fake_reading(name, result) if used else '확인 못 함'}\n"
                 + (f"뉴스: {news['title']} ({news.get('source') or '출처 미상'}, {news.get('published') or '시각 미상'})\n"
                    if news else "")
                 + "내 의견: (대본 응답) 데스크 숫자를 근거로 판단하세요.\n예측이 아니며 투자 권유가 아닙니다.")

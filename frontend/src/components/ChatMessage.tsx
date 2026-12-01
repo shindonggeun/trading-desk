@@ -1,10 +1,14 @@
 import { memo, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { agentInfo } from "../agents";
 import { koreanizeLabels } from "../korean";
 import { annotate } from "./Glossary";
 import type { DeskEvent } from "../types";
+
+// #1216 답의 한 줄 바꿈(데스크 숫자 / 내 의견)을 한 문단으로 합치지 않는다
+const MD_PLUGINS = [remarkGfm, remarkBreaks];
 
 const COLLAPSE_AT = 900; // characters; analyst reports run long
 
@@ -40,7 +44,7 @@ function ChatMessageView({ event }: { event: DeskEvent }) {
           </span>
         </header>
         <div className={`md ${open ? "" : "md-clipped"}`}>
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={WITH_TERMS}>{text}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={MD_PLUGINS} components={WITH_TERMS}>{text}</ReactMarkdown>
         </div>
         {long && (
           <button className="link" onClick={() => setOpen(!open)}>

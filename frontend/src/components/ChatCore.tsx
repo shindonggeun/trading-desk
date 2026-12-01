@@ -1,9 +1,13 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { chatApi, chatError, pickedModel, savePickedModel, sendChat, toolLabel, toolSummary } from "../chat";
 import { ApiError } from "../api";
 import type { ChatMessageRow, ChatModels, ChatThread, ChatTool } from "../types";
+
+// #1216 답의 한 줄 바꿈(데스크 숫자 / 내 의견)을 한 문단으로 합치지 않는다
+const MD_PLUGINS = [remarkGfm, remarkBreaks];
 
 /**
  * #315 AI 채팅 본체 — 메뉴 "채팅" 화면과 옆 패널이 같이 쓴다. 왼쪽(패널은 위 선택 상자) 대화 목록, 오른쪽 말풍선.
@@ -92,7 +96,7 @@ function BubbleView({ m, ctxTicker }: { m: ChatMessageRow; ctxTicker: string | n
       <div className="ch-bubble">
         <Tools tools={m.tools} />
         <span className="ch-tag">AI 의견</span>
-        <div className="md ch-md"><ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{m.content}</ReactMarkdown></div>
+        <div className="md ch-md"><ReactMarkdown remarkPlugins={MD_PLUGINS} components={MD}>{m.content}</ReactMarkdown></div>
         <div className="ch-foot">
           {links.map((t) => <a key={t} className="chip" href={`#/chart/${encodeURIComponent(t)}`}>{t} 차트</a>)}
           <time className="ch-time" title="답을 쓴 시각 — 데스크 숫자는 이때 조회한 값">{time(m.created_at)} 기준</time>
@@ -296,7 +300,7 @@ export default function ChatCore({ ticker = null, run = null, prompt = null, com
                 <Tools tools={live.tools} />
                 <span className="ch-tag">AI 의견</span>
                 <div className="md ch-md">
-                  {live.text ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{live.text}</ReactMarkdown> : <p className="muted">생각하는 중…</p>}
+                  {live.text ? <ReactMarkdown remarkPlugins={MD_PLUGINS} components={MD}>{live.text}</ReactMarkdown> : <p className="muted">생각하는 중…</p>}
                 </div>
               </div>
             </div>

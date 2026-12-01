@@ -169,7 +169,7 @@ def _result_rows(results, series, alerts, alert_sources, bar_sources, reference_
         yield {**row, "series": asdict(alert.series), "observed_at": alert.observed_at, "sources": sources}
 
 
-def build_report(value) -> dict:
+def build_report(value, *, session_ends: dict[datetime, int] | None = None) -> dict:
     """Return the case table and input or evidence gaps without evaluating performance."""
     document = _object(value, "input", "schema_version series as_of horizon bars alerts desk baseline")
     if _integer(document["schema_version"], "schema_version", 1) != SCHEMA_VERSION:
@@ -182,7 +182,9 @@ def build_report(value) -> dict:
     alerts, alert_sources = _alerts(document)
     desk, desk_sources = _references(document, "desk", series, validation)
     baseline, baseline_sources = _references(document, "baseline", series, validation)
-    results = replay.compare(series, bars, alerts, desk, baseline, as_of=as_of, horizon=horizon)
+    results = replay.compare(
+        series, bars, alerts, desk, baseline, as_of=as_of, horizon=horizon, session_ends=session_ends,
+    )
     if not alerts:
         validation.append({"input": "alerts", "code": "no_alerts"})
     if duplicates := len(alerts) - len(results):

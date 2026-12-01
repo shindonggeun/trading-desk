@@ -80,3 +80,32 @@ stdout의 `alerts`는 기존 재생기에 그대로 전달할 수 있는 배열�
 ```bash
 python -m pytest -q tests/test_line_alert_replay_cli.py tests/test_line_alert_replay.py tests/test_drawing_cases_2026_11_24.py
 ```
+
+## 시간봉별 선 감시 신호 품질 (#929)
+
+같은 상품의 여러 시간봉에서 수집한 정규 알림과 봉을 하나의 기준 시각 및 후속 봉 수 N으로 대조한다.
+이 명령은 #675와 같은 확정 봉·목표·무효화 판단을 사용한다.
+
+```bash
+python -m desk.line_watch_quality quality-evidence.json
+```
+
+최상위는 `schema_version: 1`, UTC 오프셋을 포함한 `as_of`, 1 이상의 `horizon`, 비어 있지 않은
+`frames` 배열이다. 각 프레임에 위 형식의 `series`, `bars`, `alerts`와 `session_ends`를 넣는다.
+한 입력에서 심볼·상품 키를 고정하고 시간봉당 한 프레임만 제공한다. 생략된 시간봉은
+`not_provided_timeframes`에 표시한다. 프레임의 빈 알림 배열은 관측 신호 0건으로 표시한다.
+
+- `session_ends` 각 항목은 알림 대상 봉의 시작인 `bar_at`과 해당 평가 세션의 마지막 **예정** 봉
+  순번인 `last_index`를 가진다. 같은 대상 봉에 대한 값을 중복 제공할 수 없다. 거래 일정과 단축장
+  또는 주봉의 평가 구간은 입력자가 고정한다. 결측 때문에 마지막 예정 순번을 줄이지 않는다.
+- 알림 시각 전에 시작한 봉은 반응에서 제외한다. 후속 봉은 확정값 가용 시각이 `as_of` 이하여야
+  하며, 대상 봉의 세션을 넘어가지 않는다. `window_coverage`는 N봉 확보 `complete`, 세션 종료
+  `session_end`, 순번 건너뜀 `bar_gap`, 기준 시각 뒤 가용 `after_cutoff`, 입력 끝 `history_exhausted`를
+  구분한다. 확정된 반응이 먼저 나타나면 N봉 미확보이더라도 그 반응을 보존한다. 같은 봉에서 목표와
+  무효화에 모두 닿았을 때는 기존의 `ambiguous`를 사용한다.
+- `input_signals`는 제출 행 수, `unique_signals`는 기존 사건 중복 제거 이후의 수다.
+  `duplicate_rate`는 제외된 중복 행을 제출 행 수로 나눈 값이고, 제출이 없으면 `null`이다.
+  이 비율의 분모는 정규 입력에 기록된 시도다. 실시간 재무장이나 채널이 억제한 발송을 이 값으로
+  추정하지 않는다. `signal_status`와 `validation`에서 고유 신호의 대상 봉 또는 근거 결측을 찾을 수 있다.
+
+종료 코드 2는 입력 오류다. 이 도구는 주어진 합성·로컬 자료의 건수를 비교하며 채널 발송은 하지 않는다.

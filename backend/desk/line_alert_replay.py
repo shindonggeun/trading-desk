@@ -100,23 +100,26 @@ def _reference_index(references: list[Reference]) -> dict:
     return index
 
 
-def _window(bars: list[Bar], start: Bar, observed_at: datetime, as_of: datetime, horizon: int) -> list[Bar]:
+def _window(bars: list[Bar], start: Bar, observed_at: datetime, as_of: datetime, horizon: int,
+            last_index: int | None) -> tuple[list[Bar], str]:
     window = []
     expected = start.index + 1
     for bar in bars:
         if bar.index <= start.index:
             continue
+        if last_index is not None and expected > last_index:
+            return window, "session_end"
         if bar.index != expected:
-            break
+            return window, "bar_gap"
         expected += 1
         if bar.at < observed_at:
             continue
         if bar.available_at > as_of:
-            break
+            return window, "after_cutoff"
         window.append(bar)
         if len(window) == horizon:
-            break
-    return window
+            return window, "complete"
+    return window, "session_end" if last_index is not None and expected > last_index else "history_exhausted"
 
 
 def _outcome(levels: Levels | None, start: Bar, up: bool, bars: list[Bar], horizon: int) -> dict:
@@ -137,7 +140,7 @@ def _outcome(levels: Levels | None, start: Bar, up: bool, bars: list[Bar], horiz
 
 def compare(
     series: Series, bars: list[Bar], alerts: list[Alert], desk: list[Reference], baseline: list[Reference],
-    *, as_of: datetime, horizon: int,
+    *, as_of: datetime, horizon: int, session_ends: dict[datetime, int] | None = None,
 ) -> list[dict]:
     """Compare exact-series snapshots against the same finalized post-alert bars.
 
@@ -164,7 +167,14 @@ def compare(
         if any(bar.index > start.index and bar.end <= alert.observed_at and bar.available_at <= as_of for bar in bars):
             results.append({**row, "status": "stale_alert"})
             continue
-        future = _window(bars, start, alert.observed_at, as_of, horizon)
+        last_index = None
+        if session_ends is not None:
+            last_index = session_ends.get(start.at)
+            if last_index is None or last_index < start.index:
+                raise ValueError("missing or invalid session end for alert anchor")
+        future, window_status = _window(bars, start, alert.observed_at, as_of, horizon, last_index)
+        if session_ends is not None:
+            row["window"] = {"completed_bars": len(future), "status": window_status}
         up = alert.rule in _UP
         arms = {"external": _outcome(alert.levels, start, up, future, horizon)}
         for name, index in references.items():

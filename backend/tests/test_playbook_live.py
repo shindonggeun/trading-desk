@@ -154,6 +154,74 @@ def test_a_fresh_playbook_is_read_without_the_lock_and_ahead_computes_it_again(m
     assert asyncio.run(playbook_live.current(_source(), "NVDA", "swing", clock=lambda: t[0])) is again
 
 
+def test_a_page_takes_a_stale_playbook_at_once_and_one_background_task_computes_the_next(monkeypatch):
+    """#858: past its TTL, within the stale window, a page's poll gets the last value without waiting; N asks
+    start one computation; an entry or alert (no stale_ok) and a value past the window still compute in line."""
+    import asyncio
+
+    playbook_live._CACHE.clear()
+    playbook_live._LOCKS.clear()
+    playbook_live._REFRESHING.clear()
+    bars = _crash()
+    computed = {"n": 0}
+
+    async def sr(*_a, **_k):
+        computed["n"] += 1
+        await asyncio.sleep(0.05)
+        return _crash_sr(bars[-1]["close"])
+
+    monkeypatch.setattr(playbook_live, "support_resistance", sr)
+    t = [1000.0]
+    monkeypatch.setattr(playbook_live, "_clock", lambda: t[0])
+    ttl = playbook_live.horizons.get("swing").sr_ttl_sec
+
+    async def scenario():
+        source = _source()
+        first = await playbook_live.current(source, "NVDA", "swing")
+        assert playbook_live.usable("NVDA", "swing")
+        t[0] += ttl + 10                                         # past the TTL, inside the window
+        asked = await asyncio.gather(*(playbook_live.current(source, "NVDA", "swing", stale_ok=True)
+                                       for _ in range(5)))
+        assert all(a is first for a in asked) and computed["n"] == 1   # none waited for a computation
+        await asyncio.gather(*list(playbook_live._REFRESHING.values()))
+        assert computed["n"] == 2                                # one background computation for the five
+        newer = await playbook_live.current(source, "NVDA", "swing", stale_ok=True)
+        assert newer is not first and computed["n"] == 2
+        t[0] += ttl * (1 + playbook_live.STALE_TTLS)             # past the window: computed in line
+        assert not playbook_live.usable("NVDA", "swing")
+        assert await playbook_live.current(source, "NVDA", "swing", stale_ok=True) is not newer
+        assert computed["n"] == 3
+        t[0] += ttl + 10
+        before = computed["n"]
+        await playbook_live.current(source, "NVDA", "swing")    # no stale_ok: in line
+        assert computed["n"] == before + 1 and not playbook_live._REFRESHING
+
+    asyncio.run(scenario())
+
+
+def test_a_failed_playbook_is_never_served_stale(monkeypatch):
+    import asyncio
+
+    playbook_live._CACHE.clear()
+    playbook_live._REFRESHING.clear()
+    t = [1000.0]
+    monkeypatch.setattr(playbook_live, "_clock", lambda: t[0])
+    playbook_live._CACHE[("NVDA", "swing", None)] = (t[0], ValueError("no bars"))
+    t[0] += playbook_live.FAIL_TTL_SEC + 1
+
+    async def broken(*_a, **_k):
+        raise ValueError("still no bars")
+
+    monkeypatch.setattr(playbook_live, "support_resistance", broken)
+    try:
+        asyncio.run(playbook_live.current(_source(), "NVDA", "swing", stale_ok=True))
+    except ValueError as exc:
+        assert "still no bars" in str(exc)
+    else:
+        raise AssertionError("a failure must not come back as a playbook")
+    assert not playbook_live.usable("NVDA", "swing") and not playbook_live._REFRESHING
+
+
 
 def test_scoped_calibration_cannot_reuse_legacy_playbook_cache(monkeypatch):
     import asyncio

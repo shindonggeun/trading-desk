@@ -161,6 +161,48 @@ def test_the_cache_follows_the_horizon_ttl_and_short_horizons_get_no_model_note(
     assert calls["n"] == 2 and not quick["note_pending"] and quick["note_source"] == "desk"
 
 
+def test_a_stale_ok_ask_takes_the_last_projection_and_one_background_build_follows():
+    """#858: past the TTL inside the stale window, N page asks answer at once and start one build; a failed
+    build leaves the old value; past the window (or without stale_ok) the build is in line."""
+    now = [0.0]
+    calls = {"n": 0, "fail": False}
+
+    async def levels():
+        calls["n"] += 1
+        await asyncio.sleep(0.01)
+        if calls["fail"]:
+            raise RuntimeError("source down")
+        return SR
+
+    async def bars(_levels):
+        return _bars(), "1d"
+
+    async def run():
+        svc = projection.Projections(None, clock=lambda: now[0])
+        first = await svc.get("T", "swing", 300.0, levels, bars)
+        now[0] = 310.0
+        asked = await asyncio.gather(*(svc.get("T", "swing", 300.0, levels, bars, stale_ok=True) for _ in range(5)))
+        assert all(a == first for a in asked)              # none waited (the build may have started)
+        await asyncio.gather(*list(svc._refreshing.values()))
+        assert calls["n"] == 2 and not svc._refreshing
+        now[0] = 620.0                                    # the background build's value, past its TTL
+        calls["fail"] = True
+        assert await svc.get("T", "swing", 300.0, levels, bars, stale_ok=True) == first
+        await asyncio.gather(*list(svc._refreshing.values()))
+        assert calls["n"] == 3 and await svc.get("T", "swing", 300.0, levels, bars, stale_ok=True) == first
+        await asyncio.gather(*list(svc._refreshing.values()))
+        calls["fail"] = False
+        before = calls["n"]
+        await svc.get("T", "swing", 300.0, levels, bars)  # without stale_ok: in line
+        assert calls["n"] == before + 1
+        now[0] += 300.0 * (1 + projection.STALE_TTLS)     # past the window
+        before = calls["n"]
+        await svc.get("T", "swing", 300.0, levels, bars, stale_ok=True)
+        assert calls["n"] == before + 1 and not svc._refreshing
+
+    asyncio.run(run())
+
+
 def test_the_endpoint_answers_on_fake_bars_and_says_when_the_levels_fell_back(db_url):
     from desk.prices import PriceSource
     from tests.test_api import OWNER, PASSWORD

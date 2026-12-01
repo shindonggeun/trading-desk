@@ -1490,14 +1490,20 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             return await estimator.warm(tickers, ahead)
 
         async def _warm_playbooks(ahead: float) -> int:
-            # the default horizon's live playbooks of the first favorites, one at a time (prices merges asks)
+            # the default horizon's live playbooks of the first favorites, one at a time (prices merges asks) -
+            # #858 as many as the today strip shows (TodayStrip.tsx MAX)
             done, now = 0, datetime.now(UTC)
-            for ticker in await asyncio.to_thread(favorites.tickers, prewarm.FAVORITES_MAX):
-                if not trading_soon(ticker, now):           # closed: its levels and price stand still
-                    continue
+            for ticker in await asyncio.to_thread(favorites.tickers, prewarm.PLAYBOOKS_MAX):
                 try:
                     with calibration.use_table(public_calibration):
-                        await playbook_live.current(prices, ticker, risk=risk, ahead=ahead)
+                        if not trading_soon(ticker, now):
+                            # closed: its levels and price stand still - #858 but one computation is kept, so
+                            # the strip after a restart (or past the stale window) does not compute it cold
+                            if playbook_live.usable(ticker, ahead=prewarm.AHEAD_SEC):   # till the next pass
+                                continue
+                            await playbook_live.current(prices, ticker, risk=risk)
+                        else:
+                            await playbook_live.current(prices, ticker, risk=risk, ahead=ahead)
                     done += 1
                 except Exception as exc:  # noqa: BLE001 - that ticker only (its failure is cached briefly)
                     log.info("prewarm playbooks %s failed: %s", ticker,   # #861 why (a timeout's message is empty)
@@ -3549,7 +3555,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         try:
             return await projections.get(ticker, h.id, h.sr_ttl_sec, lambda: support_resistance(prices, ticker, horizon=horizon),
-                                         bars_for, slot=app.state.manager.spare_slot)
+                                         bars_for, slot=app.state.manager.spare_slot, stale_ok=True)   # #858
         except Exception as exc:  # noqa: BLE001 - no bars or too few
             log.warning("projection for %s failed: %s", ticker, exc)
             raise HTTPException(503, f"no projection for {ticker}") from None
@@ -3582,7 +3588,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         try:
-            result = await playbook_live.current(prices, ticker, horizon, run, run_pb, risk=risk)
+            # #858 a page's poll: the last value a while past its TTL at once, the next computed behind it
+            result = await playbook_live.current(prices, ticker, horizon, run, run_pb, risk=risk, stale_ok=run is None)
         except Exception as exc:  # noqa: BLE001 - no bars, too few, or a source down
             log.warning("live playbooks for %s failed: %s", ticker, exc)
             raise HTTPException(503, f"no playbooks for {ticker}") from None

@@ -46,7 +46,7 @@ from unittest.mock import patch
 
 import httpx
 
-from desk import api, bottom_zone, db, estimate, sessions, shared_cache, sr
+from desk import api, bottom_zone, db, estimate, playbook_live, projection, sessions, shared_cache, sr
 from desk.auth import Auth
 from desk.broker.base import Bar
 from desk.broker.mock import MockBroker
@@ -80,12 +80,23 @@ BUNDLES = {   # name -> path -> (route, params)
     "bottom-zone": {
         "bottom_zone": ("/api/batch/bottom-zone", {"tickers": ",".join(FAVORITES[:12])}),
     },
+    # #858 the today strip's per-ticker cards (TodayStrip.tsx): playbooks and the swing projection, beside the
+    # quote board - the batch kind production last saw over 2 s on a cold first look
+    "today-strip": {
+        "playbooks": ("/api/batch/playbooks", {"tickers": ",".join(FAVORITES[:12])}),
+        "projection": ("/api/batch/projection", {"tickers": ",".join(FAVORITES[:12]), "horizon": "swing"}),
+        "estimates": ("/api/estimates", {"tickers": ",".join(FAVORITES[:12])}),
+    },
     **{f"off-hours-{n}": {"off_hours_estimates": ("/api/estimates", {"tickers": ",".join(FAVORITES[:n])})}
        for n in (12, 24)},
     "off-hours-three-boards": {
         f"off_hours_estimates_{i + 1}": ("/api/estimates", {"tickers": ",".join(FAVORITES[i * 8:(i + 1) * 8])})
         for i in range(3)
     },
+}
+BUNDLES["dashboard"] = {   # #858 the whole first look: the market board, the favorites and the today strip at once
+    **BUNDLES["first-look"],
+    **{name: route for name, route in BUNDLES["today-strip"].items() if name != "estimates"},
 }
 for size in (12, 24):
     BUNDLES[f"off-hours-mixed-{size}"] = {
@@ -248,7 +259,7 @@ def _check(paths: dict, name: str, response: httpx.Response) -> None:
         assert [i["ticker"] for i in body["items"]] == paths[name][1]["tickers"].split(",")
         bad = [i["ticker"] for i in body["items"] if (i.get("state"), i.get("session"), i.get("close_date"),
                i.get("close"), i.get("price")) != ("estimate", "post", OFF_HOURS.date().isoformat(), 109.0, 111.18)]
-    elif name == "board_levels":
+    elif name in ("board_levels", "playbooks", "projection"):
         bad = [t for t, i in body["items"].items() if "error" in i]
     elif name == "bottom_zone":
         bad = [t for t, i in body["items"].items() if not i.get("supported")]
@@ -307,7 +318,8 @@ def _p(values: list[float], q: float) -> float:
 
 async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, late_sec: float = 150.0,
                   bundle: str = "first-look", default_workers: int = 20, source_workers: int | None = None,
-                  bars_parallel: int | None = None, board_parallel: int | None = None, cold_only: bool = False) -> dict:
+                  bars_parallel: int | None = None, board_parallel: int | None = None, cold_only: bool = False,
+                  batch_parallel: int | None = None) -> dict:
     paths = BUNDLES[bundle]
     off_hours = bundle.startswith("off-hours-")
     now = OFF_HOURS if off_hours else NOW
@@ -339,6 +351,19 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
         patches.enter_context(patch.object(sessions, "session", fixed_session if off_hours else _regular))
         patches.enter_context(patch.object(estimate, "_yahoo_rows", origin.yahoo_closes))
         patches.enter_context(patch.object(estimate, "_clock", clock))
+        built: list[projection.Projections] = []         # the app's projections, emptied by reset()
+
+        class _Projections(projection.Projections):
+            def __init__(self, note_fn=None, clock=clock) -> None:
+                super().__init__(note_fn, clock)
+                built.append(self)
+
+        patches.enter_context(patch.object(projection, "Projections", _Projections))
+        if hasattr(playbook_live, "_clock"):        # #858: the playbooks' TTL on the same clock
+            patches.enter_context(patch.object(playbook_live, "_clock", clock))
+        else:                                       # before #858: its default argument
+            defaults = tuple(clock if d is time.monotonic else d for d in playbook_live.current.__defaults__)
+            patches.enter_context(patch.object(playbook_live.current, "__defaults__", defaults))
         pools = getattr(api, "pools", None)          # #874 (absent before it): the limits under measurement
         if source_workers is not None and pools is not None:
             patches.enter_context(patch.object(pools, "SOURCE", ThreadPoolExecutor(
@@ -347,7 +372,10 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
             patches.enter_context(patch.object(api, BARS_GATE, bars_parallel))
         if board_parallel is not None:
             patches.enter_context(patch.object(api, "BOARD_PARALLEL", board_parallel))
+        if batch_parallel is not None:
+            patches.enter_context(patch.object(api, "BATCH_PARALLEL", batch_parallel))
         limits = {"default_workers": default_workers, "bars_parallel": getattr(api, BARS_GATE),
+                  "batch_parallel": api.BATCH_PARALLEL,
                   "source_workers": pools.SOURCE._max_workers if pools is not None else None,
                   "board_parallel": api.BOARD_PARALLEL,
                   "board_off_hours_parallel": getattr(api, "BOARD_OFF_HOURS_PARALLEL", None)}
@@ -377,6 +405,9 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                 estimate._CLOSES.clear()
                 estimate._CLOSES_FAILED.clear()
                 sr._CACHE.clear()
+                playbook_live._CACHE.clear()
+                for built_one in built:
+                    built_one._cache.clear()
                 if bottoms is not None:
                     bottoms._rows.clear()
 
@@ -441,7 +472,8 @@ def _table(report: dict) -> str:
     title = (f"{report['bundle']}: origin {report['origin_ms']:.0f} ms, {report['http']} HTTP at a time, "
              f"{report['samples']} samples a state, expired = +{report['late_sec']:.0f} s, default executor "
              f"{report.get('default_workers')}, source pool {report.get('source_workers')}, "
-             f"bars gate {report.get('bars_parallel')}, board gate {report.get('board_parallel', 6)}")
+             f"bars gate {report.get('bars_parallel')}, board gate {report.get('board_parallel', 6)}, "
+             f"other kinds' gate {report.get('batch_parallel')}")
     states = tuple(report["states"])
     lines = [title, f"{'path':<14}" + "".join(f"{s + ' p50/p95 ms':>24}" for s in states)]
     for name in BUNDLES[report["bundle"]]:
@@ -487,12 +519,14 @@ def main() -> None:
     parser.add_argument("--source-workers", type=int, help="desk.pools.SOURCE's threads (default: the app's)")
     parser.add_argument("--bars-parallel", type=int, help="the batch candles' gate (default: the app's)")
     parser.add_argument("--board-parallel", type=int, help="desk.api.BOARD_PARALLEL (default: the app's)")
+    parser.add_argument("--batch-parallel", type=int,
+                        help="desk.api.BATCH_PARALLEL, the other batch kinds' gate (default: the app's)")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--cold-only", action="store_true")
     args = parser.parse_args()
     report = asyncio.run(profile(args.samples, args.origin_ms, args.http, args.late_sec, args.bundle,
                                  args.default_workers, args.source_workers, args.bars_parallel,
-                                 args.board_parallel, args.cold_only))
+                                 args.board_parallel, args.cold_only, args.batch_parallel))
     print(json.dumps(report, indent=2) if args.json else _table(report))
 
 

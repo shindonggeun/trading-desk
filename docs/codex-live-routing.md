@@ -32,13 +32,24 @@ python -B -X utf8 scripts/codex_team.py send S1 --from-role supervisor --live --
 
 `--live`는 선택한 역할에 저장한 메시지를 공용 서버에 직접 전달한다. 미로드 대상은 자동 resume하지 않는다. idle은 `turn/start`, 실행 중인 대상은 현재 turn ID를 확인한 `turn/steer`를 사용한다. turn 시작 시 model/cwd/sandbox/approval 설정을 덮어쓰지 않는다. 응답을 잃거나 상태가 경합하면 메시지를 자동 재전송하지 않고 inbox에 남긴다. `live_accepted`도 수신 확인이 아니며 수신자가 기존 `ack received → started → completed`를 남겨야 한다.
 
-작업자의 회신도 `send supervisor --from-role S1 --live`로 보낼 수 있다. 감독 세션이 이미 일하고 있다면 현재 turn에 추가된다. 단순 상태 조회는 inbox로 처리하고 상호 회신을 무한히 유발하지 않는다. 모든 메시지는 다른 에이전트의 입력으로 표시하며 승인·운영 권한을 부여하지 않는다.
+### 감독 보고와 내부 보조 실행기 연동
 
-### 내부 보조 실행기 연동
+`send supervisor --from-role S1 --message-file <보고-파일>`은 감독 inbox에 메시지와 ID를 저장한다.
+기존 자동화가 `--live`를 붙여도 동일하게 저장하고 성공으로 반환한다. 감독 수신은 유휴·실행 중 모두
+App Server와 전경 큐를 거치지 않는다. 감독은 사용자 요청을 처리한 뒤 팀 점검에서
+`inbox supervisor`를 읽고 해당 ID에 ack를 기록한다. 보고 수신을 알리기 위한 추가 회신은 생략한다.
 
-CLI 사용자는 전송 방식을 메시지 생성 시 선택한다. 일반 `send`는 `pending`으로 저장해 전경 큐에 맡기고, `send --live`는 `live_pending`으로 저장한 뒤 공용 서버 전달을 시도한다.
+검토한 Codex CLI 0.172.0 스키마의 읽음 상태는 Codex 스레드 자체에 속한다. 별도 팀 inbox 알림이나
+건수 표시를 연동할 방법은 확인되지 않아 기존 inbox를 점검 시마다 조회한다.
 
-저장 API를 직접 호출하는 내부 보조 실행기는 실시간 전달을 선택할 때 `Team.send(..., live_delivery=True)`로 생성하고, 반환된 ID를 `Team.deliver_live(id, client)`에 넘긴다. 기본 `Team.send(...)`로 만든 메시지는 전경 큐가 가져갈 수 있으므로 `deliver_live`가 거절한다. 이 경우 기존 ID를 수신 역할의 `inbox`에서 확인해 처리한다. 상태를 변경하거나 같은 메시지를 새 ID로 다시 저장하면 두 전달 경로에서 중복 처리될 수 있다.
+작업자에게 보내는 일반 `send`는 `pending`으로 저장해 전경 큐에 맡기고, `send --live`는
+`live_pending`으로 저장한 뒤 공용 서버 전달을 시도한다. 저장 API를 직접 사용하는 보조 실행기는 작업자
+실시간 전달을 선택할 때 `Team.send(..., live_delivery=True)`가 돌려준 ID를 `Team.deliver_live(id, client)`에
+넘긴다. 감독 수신이면 어느 플래그든 `Team.send`까지만 실행한다. 감독의 기존 ID나 일반 큐 ID를 직접
+`deliver_live`에 넘기면 거절된다. 기존 메시지는 수신 역할의 inbox에서 처리한다.
+
+이전 버전이 저장한 감독 보고의 ID·본문·ack는 그대로 남는다. 발신과 전경 실행에 이 규칙이 포함된 스크립트를
+사용한다. 이전 실행기가 이미 큐나 App Server에 전달한 입력은 이 변경으로 거둬들일 수 없다.
 
 ## 연결 모드와 실패 경계
 
@@ -84,10 +95,30 @@ CLI 사용자는 전송 방식을 메시지 생성 시 선택한다. 일반 `sen
 5. 수신자는 같은 테스트 상태 경로의 `inbox S1`에서 출력된 메시지 ID를 대조하고, `ack S1 <ID> received`, `ack S1 <ID> started`를 순서대로 기록한다. 사전 합의한 파일 작업에서 수신 창에 표시된 승인·차단과 파일 결과를 기록하고, 결과를 확인한 뒤 `ack S1 <ID> completed`를 남긴다. `live_accepted`는 공용 서버 수락 상태이며 수신 창 표시와 수신자 ack는 각각 확인한다.
 6. 실행 중 시험은 해당 창에서 무해한 짧은 읽기 작업이나 대기를 시작해 `peers`의 `active`와 실제 창의 실행 상태를 대조한 뒤 한 번 전송한다. IDE/CLI 및 유휴/실행 중 조합마다 다른 작업 키와 파일명을 사용한다. 같은 조합에서는 저장된 메시지 ID를 기준으로 따라가며 다시 보내지 않는다. 성공 출력의 `수신 thread` 상태와 `공용 서버 수락`의 turn ID를 기록하고, 실제 창에서 기존 turn에 입력이 보였는지 확인한다. 전송 전에 turn이 끝나 유휴 경로로 전송됐다면 실행 중 전달 결과는 미검증으로 기록한다.
 
-`send --live`는 처음부터 `live_pending`으로 저장한다. 공용 서버 연결이나 대상 확인에 실패하면 이 상태로 inbox에 남으며 전경 큐는 해당 메시지를 가져가지 않는다. 실행 중 조회 API가 미지원이거나 공용 서버 수락 응답을 확인할 수 없으면 `unknown`이 남을 수 있다. 결과와 실패 원인을 기록하고 기존 메시지 ID로 수신 창의 inbox를 확인한다. 다른 창을 선택하거나 메시지를 다시 보내거나 기존 세션을 재시작해 확인을 대체하지 않는다.
+작업자 대상 `send --live`는 처음부터 `live_pending`으로 저장한다. 공용 서버 연결이나 대상 확인에 실패하면 이 상태로 inbox에 남으며 전경 큐는 해당 메시지를 가져가지 않는다. 실행 중 조회 API가 미지원이거나 공용 서버 수락 응답을 확인할 수 없으면 `unknown`이 남을 수 있다. 결과와 실패 원인을 기록하고 기존 메시지 ID로 수신 창의 inbox를 확인한다. 다른 창을 선택하거나 메시지를 다시 보내거나 기존 세션을 재시작해 확인을 대체하지 않는다.
 
 실행 기록에는 각 조합의 CLI/IDE 버전과 시작 설정의 출처, 후보 UUID 대조 여부, 전송 전 상태, 메시지 ID, 선택한 창 표시, 승인·파일 결과, 최종 ack를 남긴다. 정책 출처나 화면 증거가 없는 조합은 **미검증**으로 기록한다.
 
+### 감독의 사용자 대화와 inbox 분리 확인
+
+위에서 준비한 Windows IDE·CLI 시험 창과 격리 상태 경로를 그대로 사용한다. 먼저 감독에서 S1 또는
+S2에 실시간 배정을 보내 해당 창의 표시와 ack를 확인한다. 이어 감독 창에서 무해한 사용자 요청을 실행하고,
+완료 전에 S1과 S2가 각각 아래처럼 식별 가능한 시험 보고를 한 번씩 보낸다.
+
+```powershell
+# 각 명령은 해당 작업자의 Codex 세션에서 실행한다.
+python -B -X utf8 scripts/codex_team.py send supervisor --from-role S1 --message 'windows-1179-S1'
+python -B -X utf8 scripts/codex_team.py send supervisor --from-role S2 --live --message 'windows-1179-S2'
+```
+
+두 발신 출력에서 보고 ID와 `감독 inbox 저장 완료`를 확인한다. 감독 창의 사용자 요청과 답변 사이에 시험
+문구나 별도 팀 메시지가 나타나지 않는지, 요청 완료 뒤에도 보고로 새 turn이 열리지 않는지 확인한다.
+이어서 감독이 다음 팀 점검에서 `inbox supervisor`로 두 ID·발신자·본문과 `transport: inbox_only`를
+대조한다. 각 ID의 `received → started → completed`를 기록하고 `inbox supervisor --all`을 다시 실행해
+동일 ID와 완료 상태를 확인한다. 감독 환경을 바꿔 재검증하려면 별도로 선택한 Windows IDE/CLI 감독 창에서
+새 격리 상태 경로와 고유 시험 문구로 반복한다. 감독 요청 실행 시간과 발신 시각의 겹침을 확인할 수 없으면
+활성 사용자 turn 검증은 미확인으로 남긴다.
+
 ### 자동 회귀의 범위
 
-`scripts`에서 `python -B -X utf8 -m unittest test_codex_live test_codex_team -q`를 실행한다. 가짜 App Server와 격리 DB를 사용해 같은 이름·경로의 CLI와 IDE 중 바인딩한 UUID로 전달하는지, 유휴 `turn/start`·실행 중 `turn/steer` 요청, 미지원 API의 원인과 inbox 상태, 수신 ack 및 중복 차단을 확인한다. Windows에서 실행해도 실제 IDE·CLI 창의 표시, 유효 정책, 승인 요청, 수신 작업의 파일 쓰기는 수동 시험에서 확인한다.
+`scripts`에서 `python -B -X utf8 -m unittest test_codex_live test_codex_team -q`를 실행한다. 가짜 App Server와 격리 DB를 사용해 같은 이름·경로의 CLI와 IDE 중 바인딩한 UUID로 전달하는지, 유휴 `turn/start`·실행 중 `turn/steer` 요청, 미지원 API의 원인과 inbox 상태, 수신 ack 및 중복 차단을 확인한다. 감독 수신은 기존 `--live` 호출에도 서버 연결이 없고 전경 큐가 보고를 가져가지 않으며, 다시 읽어도 ID와 ack가 유지되는지 검증한다. Windows에서 실행해도 실제 IDE·CLI 창의 표시, 유효 정책, 승인 요청, 수신 작업의 파일 쓰기는 수동 시험에서 확인한다.

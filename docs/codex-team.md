@@ -52,13 +52,18 @@ python -B -X utf8 scripts/codex_team.py ack S1 <메시지-ID> completed
 
 `completed`는 작업자의 보고 상태이며 검증·머지·이슈 종료를 대신하지 않는다. 감독은 실제 근거를 대조하고 `$issue`·`$dev-orchestrator`·`$pr`에 따른 이슈·분류·PR 작업을 직접 처리한다. 미완 작업은 상태를 완료로 바꾸지 않고 역할 인수와 inbox로 이어간다. 작업자끼리도 같은 `send S2 --from-role S1` 형식으로 협의할 수 있다.
 
+감독에게 보내는 모든 보고는 inbox에만 저장된다. 작업자는 일반 `send supervisor`를 사용하고,
+감독은 사용자 요청을 마친 뒤 기존 팀 점검에서 `inbox supervisor`를 조회한다. 기존 `--live` 발신도
+같은 저장 계약을 사용한다. [Windows에서 양방향 확인](codex-live-routing.md#감독의-사용자-대화와-inbox-분리-확인)
+
 상태를 구분한다.
 
 | 항목 | 의미 |
 |---|---|
 | `foreground: false` | 실행기 연결 없음. 메시지는 저장하지만 세션을 자동 재개하지 않음 |
-| `transport: pending` | 외부 inbox에 저장됨. 전경 실행기가 전달할 때까지 대기 |
-| `transport: live_pending` | `send --live`로 저장됨. 대상 확인이나 연결 실패 후에도 전경 큐로 넘기지 않으므로 기존 inbox에서 확인 |
+| `transport: inbox_only` | 감독 inbox에 저장됨. 감독 점검에서 조회한다 |
+| `transport: pending` | 일반 메시지가 저장됨. 작업자 전경 실행기가 전달할 때까지 대기 |
+| `transport: live_pending` | 작업자 대상 `send --live`로 저장됨. 대상 확인이나 연결 실패 후에도 전경 큐로 넘기지 않으므로 기존 inbox에서 확인 |
 | `transport: queued` | Codex 큐 등록 성공. 화면 표시·수신·작업 시작은 아직 증명하지 않음 |
 | `transport: dispatching/unknown` | 전달 도중 중단 또는 실패. 중복 방지를 위해 자동 재전송하지 않음 |
 | `state: received/started/completed` | 해당 역할 소유 세션이 각각 수신·착수·완료를 명시적으로 기록 |
@@ -78,7 +83,7 @@ python -B -X utf8 scripts/codex_team.py ack S1 <메시지-ID> completed
 3. 이 명령은 SQLite 백업 API로 WAL의 커밋된 내용까지 복사하고 무결성을 확인한다. 같은 디렉터리의 임시 파일을 하드링크로 게시하므로, 하드링크를 지원하는 파일시스템과 쓰기 권한이 필요하다. 대상이 이미 있거나 게시가 실패하면 원본과 기존 대상을 보존한다.
 4. 모두 동일한 새 경로를 가리키도록 설정한 뒤 `status`와 `inbox <역할> --all`에서 기존 메시지 ID와 수신 상태를 대조한다. 재개 전 실패했다면 모든 실행기에 기존 경로를 다시 지정할 수 있다. 양쪽에 새 기록이 생겼다면 둘 다 보존하고 메시지 ID와 수신 상태를 먼저 대조한다.
 
-`codex_session_mail.py` 는 로컬 Codex 세션 목록에 팀 역할(`supervisor` · `S1` …)을 붙여 보여 준다. 그 `send` 의 `--resume` 기반 경로는 백그라운드 재개일 수 있으므로 전경 모드 대체로 쓰지 않는다.
+`codex_session_mail.py` 는 로컬 Codex 세션 목록에 팀 역할(`supervisor` · `S1` …)을 붙여 보여 준다. 그 `send` 의 `--resume` 기반 경로는 백그라운드 재개일 수 있으므로 전경 모드나 감독 보고의 대체 경로로 쓰지 않는다.
 
 ## Claude Code 세션과의 관계
 
@@ -97,7 +102,7 @@ python -B -X utf8 scripts/codex_team.py ack S1 <메시지-ID> completed
 2. Codex 새 세션 B 에서: "`$codex-team` 으로 이 세션을 S1 에 등록하고 inbox 를 확인해. 코드는 바꾸지 마" → `join S1` · `inbox S1`.
 3. A 에서: `send S1 --from-role supervisor --task-key smoke/1 --message "수신 확인만 회신해"`.
 4. B 에서: `inbox S1` → `ack S1 <ID> received` → `send supervisor --from-role S1 --message "받았어요"` → `ack S1 <ID> completed`.
-5. A 에서: `inbox supervisor`, `status` 로 B 의 회신과 `state: completed` 를 확인한다.
+5. A 에서: `inbox supervisor`로 B의 회신 ID와 `transport: inbox_only`를 확인하고, A가 그 ID에 ack를 기록한다. `status`에서 원래 배정의 `state: completed`도 확인한다.
 6. (열린 세션 전달) A 에서 `peers` → `bind S1 --thread <B 의 UUID>` → `send S1 --from-role supervisor --live --message "live 확인"` 이 B 화면에 나타나는지 본다.
 
 | 날짜 | Codex CLI 버전 | 1~5 (큐 메시지 왕복) | 6 (--live) | 확인한 사람 · 메모 |

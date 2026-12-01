@@ -368,6 +368,53 @@ class RoutingTests(unittest.TestCase):
             self.assertEqual("turn/steer", method)
             self.assertEqual({"threadId": ide, "expectedTurnId": "ide-turn", "input": params["input"]}, params)
             self.assertIn("격리 시험", params["input"][0]["text"])
+        self.assertIn("send supervisor로 inbox에 보고", params["input"][0]["text"])
+
+    def test_supervisor_reports_do_not_open_the_active_or_idle_server(self):
+        with TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "team.sqlite"
+            owner, first, second = (str(uuid.uuid4()) for _ in range(3))
+            with closing(team.Team(db_path)) as store:
+                for role, thread in (("supervisor", owner), ("S1", first), ("S2", second)):
+                    store.join(role, thread, tmp)
+
+            report_file = Path(tmp) / "report.txt"
+            report_file.write_text("S2 report", encoding="utf-8")
+            ids = []
+            with patch.object(team, "state_path", return_value=db_path), \
+                 patch.object(live, "Client") as server, patch.object(team, "codex") as executable:
+                for sender, thread, flags in (("S1", first, ["--message", "S1 report"]),
+                                              ("S2", second, ["--live", "--message-file", str(report_file)])):
+                    argv = ["codex_team.py", "send", "supervisor", "--from-role", sender, *flags]
+                    out = io.StringIO()
+                    with patch.dict(os.environ, {"CODEX_THREAD_ID": thread}), \
+                         patch.object(team.sys, "argv", argv), redirect_stdout(out):
+                        self.assertEqual(0, team.main())
+                    message_id, receipt = out.getvalue().splitlines()
+                    uuid.UUID(message_id)
+                    self.assertIn("감독 inbox 저장 완료", receipt)
+                    ids.append(message_id)
+            server.assert_not_called()
+            executable.assert_not_called()
+
+            with closing(team.Team(db_path)) as store:
+                self.assertEqual(
+                    [(mid, sender, f"{sender} report", "pending", "inbox_only")
+                     for mid, sender in zip(ids, ("S1", "S2"))],
+                    [(r["id"], r["sender"], r["body"], r["state"], r["transport"])
+                     for r in store.inbox("supervisor", owner)],
+                )
+                store.ack("supervisor", owner, ids[0], "received")
+            with closing(team.Team(db_path)) as store:
+                self.assertEqual([(ids[0], "received"), (ids[1], "pending")],
+                                 [(r["id"], r["state"]) for r in store.inbox("supervisor", owner)])
+                for status in ("started", "completed"):
+                    store.ack("supervisor", owner, ids[0], status)
+                remaining, = store.inbox("supervisor", owner)
+                self.assertEqual(ids[1], remaining["id"])
+                history = store.inbox("supervisor", owner, include_completed=True)
+                self.assertEqual([(ids[0], "completed"), (ids[1], "pending")],
+                                 [(r["id"], r["state"]) for r in history])
 
     def test_live_cli_message_cannot_be_queued_during_target_lookup(self):
         with TemporaryDirectory() as tmp:

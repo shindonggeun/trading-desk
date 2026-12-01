@@ -224,6 +224,30 @@ class TeamTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.join("S2", self.other, self.temp.name, token=token)
 
+    def test_supervisor_transport_guards_apply_to_legacy_messages(self):
+        with self.assertRaisesRegex(ValueError, "소유자"):
+            self.store.send("S1", self.other, "supervisor", "unowned report", live_delivery=True)
+        inbox_id = self.store.send("S1", self.worker, "supervisor", "new", live_delivery=True)
+        legacy_queue_id = self.store.send("S1", self.worker, "supervisor", "old queue")
+        legacy_live_id = self.store.send("S1", self.worker, "supervisor", "old live", live_delivery=True)
+        self.store.db.executemany("UPDATE messages SET transport=? WHERE id=?",
+                                  [("pending", legacy_queue_id), ("live_pending", legacy_live_id)])
+
+        token, _ = self.store.reserve("supervisor", self.temp.name)
+        client = Mock()
+        with patch.object(team.subprocess, "run") as queue:
+            self.store.deliver("supervisor", token)
+        queue.assert_not_called()
+        for mid in (legacy_queue_id, legacy_live_id, inbox_id):
+            with self.assertRaisesRegex(ValueError, "감독 보고.*기존 inbox"):
+                self.store.deliver_live(mid, client)
+        self.assertEqual([], client.mock_calls)
+
+        messages = self.store.inbox("supervisor", self.supervisor)
+        self.assertEqual({inbox_id: ("inbox_only", "pending"), legacy_queue_id: ("pending", "pending"),
+                          legacy_live_id: ("live_pending", "pending")},
+                         {r["id"]: (r["transport"], r["state"]) for r in messages})
+
     def test_delivery_never_resumes_background_and_is_not_receipt(self):
         mid = self.send()
         token, _ = self.store.reserve("S1", self.temp.name)

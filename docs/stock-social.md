@@ -80,7 +80,44 @@ SOXX·SOXL에서는 두 회사 공시를 반도체 산업의 간접 근거로 �
 관련도를 강제로 바꾸지 않는다. 동일 링크의 추적 쿼리·프래그먼트 변형과 제목이 중복된 재게시
 자료도 실제 근거 목록과 대조한다.
 
-다음 예시는 합성 파일을 임시 캐시 형식으로 투영해 현재 `stock_social.read`의 제목, 시각,
+백엔드 디렉터리에서 승인 기록과 승인된 로컬 표본을 배치로 대조한다. 두 파일은 저장소 밖에 보관한다.
+
+```sh
+python -m desk.stock_news_intake --approvals issuer-approvals.json --sample issuer-sample.json
+```
+
+승인 파일에는 `schema_version: 1`과 `sources`를 넣는다. 아래는 허용하는 레코드의 합성 예다.
+`allow_offline_review`는 담당자가 제목·원문 URL·최초 공표 시각의 로컬 검토 범위와 보존 조건을
+확인한 뒤 기록한다. `approval_ref`는 실제 승인 기록을 찾기 위한 식별자다.
+
+```json
+{"schema_version":1,"sources":{"fund":{"issuer":"SOXX","hosts":["ir.soxx.example.com"],
+ "approval_ref":"synthetic-approval","allow_offline_review":true}}}
+```
+
+표본에는 `schema_version: 1`, 시간대가 있는 `as_of`, 대문자 `tickers`, 원천별 `feeds`를 넣는다.
+원천 ID는 배치 안에서 한 번만 쓴다. 성공 표본의 `items` 행은 아래 네 필드만 받는다.
+
+```json
+{"schema_version":1,"as_of":"2026-11-24T14:00:00Z","tickers":["SOXX","SOXL"],"feeds":[
+ {"source":"fund","http_status":200,"fetched_at":"2026-11-24T13:00:00Z","items":[
+  {"issuer":"SOXX","title":"SOXX synthetic portfolio notice","url":"https://ir.soxx.example.com/notice",
+   "published_at":"2026-11-24T12:00:00Z"}]}]}
+```
+
+- 원천 조회 시각은 `as_of` 이전 또는 같아야 하며, 최초 공표 시각은 조회 시각 이전 또는 같아야 한다.
+  기존 뉴스와 같은 신선도 기준을 적용하고 제목은 `as_of` 기준 최근 7일에 대해 비교한다.
+- 실패 원천은 받은 HTTP 상태와 빈 `items`를 넣는다. 응답이 없었으면 `http_status: null`과
+  `failure: "source_timeout"` 또는 `"source_error"`를 넣는다. 승인 없음, 접근 거절, 404,
+  호출 제한, 지연, 정상 빈 표본, 일부 메타데이터 오류는 각각 상태와 사유로 확인한다.
+- `rows`의 `index`는 원천 안에서 0부터 시작한다. 통과한 제목은 각 대상 종목별
+  `direct`·`indirect`·`ticker_unmatched`로 대조하며, 중복은 기존 뉴스 규칙으로 표시한다.
+  채택된 항목의 원문 링크·제목·공표 시각만 결과에 담는다. 검토 대상의 실패 상태는 JSON에 기록하고,
+  파일 형식 오류나 중복 JSON 키는 종료 코드 2를 반환한다.
+
+이 명령은 로컬 파일을 읽고 표준 출력에 검토 결과를 쓴다. 네트워크 조회와 앱 반영에는 별도 승인이 필요하다.
+
+아래의 기존 합성 예시는 파일을 임시 캐시 형식으로 투영해 현재 `stock_social.read`의 제목, 시각,
 관련도와 중복 제거를 재현한다. 예시에서만 공표 시각을 `seen`에 넣으며, 응답의
 `gdelt_seen`은 기존 캐시 계약의 표시다. 실제 IR 공표 시각을 뜻하는 앱 필드는 아직 없다.
 발행사 식별자와 허용 호스트 대조는 파일 인수 조건이며 앱의 URL 검사와 별도로 수행한다.

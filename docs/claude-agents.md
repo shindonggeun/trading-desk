@@ -2,6 +2,7 @@
 
 `.claude/skills/*` 는 `/스킬명` 으로 부르고, `.claude/agents/*` 는 스킬과 메인 세션이 하위 에이전트로 띄운다.
 commerce-foundry 의 구성을 이 저장소 규모(1인, Python 백엔드 하나 + React 프론트 하나)에 맞게 줄였다.
+외부 기여자용 영문 개요는 [docs/claude-code.md](claude-code.md) 다.
 
 ## 스킬
 

@@ -336,3 +336,22 @@ def test_us_breadth_uses_252_open_sessions_across_a_holiday(tmp_path):
     assert latest.value == 100 and latest.sample_size == 1 and latest.eligible_members == 2
     assert latest.as_of == FRIDAY and not latest.partial
     assert latest.coverage.model_dump() == {"observed_days": 1, "expected_days": 4}
+
+
+@pytest.mark.parametrize("index", ["nasdaq100", "sp500"])
+def test_us_breadth_uses_adjusted_pre_entry_prices_across_a_split_and_holiday(index):
+    sessions = _us_sessions(date(2025, 9, 1), FRIDAY)[-(market_diagnosis.LOOKBACK + 1):]
+    assert sessions[-2:] == [WEDNESDAY, FRIDAY]  # Thanksgiving is closed.
+    # IN's pre-split raw range of [40, 20] is already on the post-split scale after a 2-for-1 split.
+    rows = [{"date": day, "bars": {"IN": (20, 10), "OUT": (20, 10)}} for day in sessions]
+    rows[-2].update(members=["OUT"], bars={"IN": (20, 10), "OUT": (20, 9)})
+    rows[-1].update(members=["IN"], bars={"IN": (21, 10), "OUT": (100, 1)})
+
+    snapshot = market_diagnosis.build(_export(sessions, rows, index=index, as_of=FRIDAY,
+                                             breadth="Synthetic split-adjusted prices"))
+
+    week = snapshot.breadth[-1]
+    assert (week.week, week.as_of, week.partial) == (MONDAY, FRIDAY, False)
+    assert week.coverage.model_dump() == {"observed_days": 2, "expected_days": 4}
+    assert (week.sample_size, week.eligible_members) == (2, 2)
+    assert (week.high_pct, week.low_pct, week.value) == (50, 50, 0)

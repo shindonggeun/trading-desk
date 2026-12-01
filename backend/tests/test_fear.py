@@ -95,7 +95,7 @@ KIS_BODY = {"rt_cd": "0", "msg_cd": "MCA00000", "output1": {"bstp_nmix_prpr": "2
 
 def test_vkospi_reads_kis_index_daily_price():
     v = fear.parse_vkospi(KIS_BODY)
-    assert (v["value"], v["prev_day"], v["prev_week"], v["as_of"], v["band"]) == (24.51, 22.1, 18.2, "2026-11-17", "fear")
+    assert (v["value"], v["prev_day"], v["prev_week"], v["as_of"], v["band"]) == (24.51, 22.1, 18.2, "2026-11-17", None)
     # after the bell or on a holiday output1 may be empty: the last close stands in
     holiday = {"output1": {}, "output2": list(reversed(KIS_BODY["output2"]))}
     assert fear.parse_vkospi(holiday)["value"] == 24.51
@@ -254,16 +254,20 @@ KRX_FIX = Path(__file__).parent / "fixtures" / "krx" / "drvprod_dd_trd.json"
 
 
 def _hist(n, last=None, base=20.0):
-    """n KRX closes on consecutive days ending ``last`` (yesterday): 20.0, 20.1, ..."""
-    last = last or datetime.now(fear.KST).date() - timedelta(days=1)
-    return [((last - timedelta(days=n - 1 - i)).isoformat(), round(base + i / 10, 2)) for i in range(n)]
+    """Synthetic closes on actual exchange sessions."""
+    from desk.krx import open_days
+
+    last = last or date(2026, 11, 17)
+    sessions = open_days(last - timedelta(days=2 * n + 30), last)[-n:]
+    return [(day.isoformat(), round(base + i / 10, 2)) for i, day in enumerate(sessions)]
 
 
-def _fear(kis=None, history=None, candles=None, clock=None):
+def _fear(kis=None, history=None, candles=None, clock=None, now=None):
     def no_estimate(*a):
         raise AssertionError("the estimate is not asked while KRX has the value")
     return fear.Fear(candles=candles or no_estimate, get=_get({fear.CNN_URL: CNN, fear.CRYPTO_URL: CRYPTO}),
-                     kis=kis, history=history, **({"clock": clock} if clock else {}))
+                     kis=kis, history=history, now=now or (lambda: datetime(2026, 11, 18, 9, tzinfo=fear.KST)),
+                     **({"clock": clock} if clock else {}))
 
 
 def _vkospi(f, ahead=0.0):
@@ -303,7 +307,7 @@ def test_the_percentile_needs_most_of_a_year_of_closes():
     assert fear.percentile(0.5, past) == round(100 * 1 / 252)       # itself only
 
 
-def test_kis_gives_today_and_krx_the_days_it_lacks_and_the_percentile():
+def test_kis_gives_today_and_krx_the_days_it_lacks_without_confirming_a_different_value():
     short = {**KIS_BODY, "output2": KIS_BODY["output2"][:3]}       # 11-17 · 11-16 · 11-13: no week before
     history = [*_hist(260, last=date(2026, 11, 16)), ("2026-11-17", 99.0)]   # KIS' own day is not history
     vk = _vkospi(_fear(kis=lambda: FakeKis(short), history=lambda: history))
@@ -311,7 +315,9 @@ def test_kis_gives_today_and_krx_the_days_it_lacks_and_the_percentile():
     assert (vk["value"], vk["prev_day"], vk["prev_week"], vk["as_of"]) == (24.51, 22.1, past[-5], "2026-11-17")
     assert vk["origin"] == {"value": "kis", "prev_day": "kis", "prev_week": "krx"} and "estimated" not in vk
     assert vk["source"].startswith("한국투자증권") and f"지난주 값은 {fear.KRX_SOURCE}" in vk["source"]
-    assert vk["percentile_1y"] == fear.percentile(24.51, past) == round(100 * 38 / 252)   # 20.9 .. 24.5 and itself
+    assert vk["percentile_1y"] is None
+    assert vk["relative"]["points"]["value"]["status"] == "unconfirmed_source"
+    assert vk["relative"]["points"]["prev_week"]["status"] == "available"
 
     # no KRX rows yet: the week before comes from the estimate as before (#486), and no percentile
     vk = _vkospi(_fear(kis=lambda: FakeKis(short), history=list, candles=lambda s, i, n: _kodex()))
@@ -338,7 +344,7 @@ def test_without_kis_krx_last_close_stands_in_before_the_estimate():
     assert _vkospi(down)["origin"]["value"] == "krx"
 
     # KRX stale (the collector stopped) or empty: the estimate, as before
-    stale = _hist(30, last=datetime.now(fear.KST).date() - timedelta(days=fear.KRX_STALE_DAYS + 1))
+    stale = _hist(30, last=date(2026, 11, 18) - timedelta(days=fear.KRX_STALE_DAYS + 1))
     for h in (stale, []):
         vk = _vkospi(_fear(history=lambda h=h: h, candles=lambda s, i, n: _kodex()))
         assert vk["name"] == fear.ESTIMATE_NAME and vk["origin"]["value"] == "estimate"
@@ -404,3 +410,61 @@ def test_a_refetch_ahead_that_fails_keeps_the_estimate_in_date():
     now[0] = fear.TTL_SEC["vkospi"] - 30
     vk = _vkospi(f, ahead=60)
     assert vk["origin"]["value"] == "estimate" and "error" not in vk
+
+
+def test_three_vkospi_points_use_dated_krx_windows_excluding_later_closes():
+    history = dict(_hist(270))
+    confirmed = {"2026-11-17": 24.51, "2026-11-16": 22.10, "2026-11-10": 18.20}
+    history.update({**confirmed, "2026-11-18": 9999.0, "2026-11-14": 9999.0})  # unpublished and closed
+    item = _vkospi(_fear(kis=lambda: FakeKis(KIS_BODY), history=lambda: list(history.items())))
+    assert item["band"] is item["band_ko"] is None
+    basis = item["relative"]
+    assert (basis["window_sessions"], basis["min_history"]) == (252, 200)
+    ranked = []
+    for key, session in zip(fear.FIELDS, confirmed, strict=True):
+        point = basis["points"][key]
+        samples = [(day, val) for day, val in sorted(history.items()) if day < session and day != "2026-11-14"][-251:]
+        expected = round(100 * (1 + sum(val <= confirmed[session] for _, val in samples)) / 252)
+        assert point == {"as_of": session, "status": "available", "percentile": expected, "samples": 251,
+                         "baseline_from": samples[0][0], "baseline_to": samples[-1][0]}
+        ranked.append(expected)
+    assert item["percentile_1y"] == ranked[0]
+    assert len(set(ranked)) == 3
+
+
+def test_vkospi_rejects_missing_delayed_and_unpublished_sessions():
+    history = dict(_hist(270))
+    prior_day = "2026-11-16"
+    del history[prior_day]
+    item = _vkospi(_fear(history=lambda: list(history.items())))
+    assert item["prev_day"] is None  # do not slide back to the next available close
+    assert item["relative"]["points"]["prev_day"]["status"] == "missing_value"
+    assert item["relative"]["points"]["value"]["status"] == "history_delayed"
+
+    history.pop("2026-11-17")
+    item = _vkospi(_fear(history=lambda: list(history.items())))
+    assert item["relative"]["points"]["value"]["status"] == "stale"
+
+    at = datetime(2026, 11, 18, 8, 29, tzinfo=fear.KST)
+    item = _vkospi(_fear(kis=lambda: FakeKis(KIS_BODY), history=lambda: _hist(270), now=lambda: at))
+    assert item["relative"]["points"]["value"]["status"] == "unconfirmed_source"
+
+
+def test_vkospi_requires_two_hundred_prior_closes_and_never_ranks_estimates():
+    short = _vkospi(_fear(history=lambda: _hist(200)))
+    enough = _vkospi(_fear(history=lambda: _hist(201)))
+    assert short["relative"]["points"]["value"]["status"] == "insufficient_history"
+    assert enough["relative"]["points"]["value"]["status"] == "available"
+    estimate = _vkospi(_fear(candles=lambda *_: _kodex()))
+    assert estimate["percentile_1y"] is None and estimate["band"] is None
+    assert all(point["status"] == "estimate" and point["percentile"] is None
+               for point in estimate["relative"]["points"].values())
+
+
+def test_kis_undated_quote_does_not_inherit_the_daily_row_date():
+    body = {**KIS_BODY, "output1": {"bstp_nmix_prpr": "25.00"}}
+    history = [*_hist(260, last=date(2026, 11, 16)), ("2026-11-17", 25.0)]
+    item = _vkospi(_fear(kis=lambda: FakeKis(body), history=lambda: history))
+    assert item["value"] == 25.0
+    current = item["relative"]["points"]["value"]
+    assert (current["as_of"], current["status"], current["percentile"]) == (None, "unconfirmed_source", None)

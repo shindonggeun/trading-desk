@@ -69,9 +69,12 @@ export default function DashSummary() {
       {/* #626 지수를 다시 받지 못하는 동안: 마지막으로 받은 시각과 다시 시도 중 */}
       {staleText(indexPoll) && <span className="dash-sum-item muted small" role="status">{staleText(indexPoll)}</span>}
       {fear.map((f) => (
-        <span key={f.key} className={`dash-sum-item${f.band ? ` fear-${f.band}` : ""}`}>
+        <span key={f.key} className={`dash-sum-item${f.key !== "vkospi" && f.band ? ` fear-${f.band}` : ""}`}>
           <span className="muted">{f.key === "cnn" ? "공포탐욕" : f.name}</span> {Math.round((f.value ?? 0) * 10) / 10}
-          {f.band_ko && <span className="fear-band"> {f.band_ko}</span>}
+          {f.key === "vkospi" ? (
+            <span className="muted"> {f.relative?.points.value.status === "available"
+              ? `백분위 ${f.relative.points.value.percentile}` : "판정 불가"}</span>
+          ) : f.band_ko && <span className="fear-band"> {f.band_ko}</span>}
         </span>
       ))}
       {hvNow && (

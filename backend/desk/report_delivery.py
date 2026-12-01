@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.engine import Connection, Engine
 
 from .db import report_deliveries as table
@@ -84,3 +84,20 @@ class ReportDelivery:
         with self.engine.connect() as conn:
             due = conn.scalar(select(func.min(table.c.due_at)).where(table.c.status.in_(ACTIVE)))
         return max(_utc(due), now) if due is not None else None
+
+    def status_snapshot(self) -> dict | None:
+        """Expose the earliest retry, or the latest delivery state, without report or owner IDs."""
+        retrying = table.c.status == "retry"
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(table.c.status, table.c.attempts, table.c.updated_at, table.c.due_at)
+                .order_by(retrying.desc(), case((retrying, table.c.due_at)),
+                          case((~retrying, table.c.updated_at)).desc(), table.c.report_id)
+                .limit(1)
+            ).one_or_none()
+        if row is None:
+            return None
+        return {
+            "status": row.status, "attempts": row.attempts, "updated_at": _utc(row.updated_at).isoformat(),
+            "retry_at": _utc(row.due_at).isoformat() if row.status == "retry" and row.due_at is not None else None,
+        }

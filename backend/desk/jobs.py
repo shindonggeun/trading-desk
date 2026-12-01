@@ -60,6 +60,7 @@ class Job:
     note: dict | None = None      # #674 what the last pass judged on (a job's own words, e.g. its source)
     _failed_in_pass: bool = field(default=False, init=False, repr=False)
     _last_outcome_failed: bool = field(default=False, init=False, repr=False)
+    _own_schedule: bool = field(default=False, init=False, repr=False)
 
     def ok(self, at: datetime) -> None:
         self.last_ok = at
@@ -93,6 +94,13 @@ class Jobs:
     def mark_error(self, name: str, what: BaseException | str) -> None:
         """A pass (or a part) that did not raise but did not do its work: its line shows ``error``."""
         self.get(name).fail(self.clock(), what)
+
+    def set_part_schedule(self, name: str, due: datetime | None) -> None:
+        """Give a part its own deadline, including no deadline, instead of its parent's next pass."""
+        job = self.get(name)
+        job._own_schedule = True
+        job.next_due = due
+        job.interval = max(0.0, (due - self.clock()).total_seconds()) if due is not None else None
 
     @contextmanager
     def part(self, name: str, failed: str) -> Iterator[None]:
@@ -141,8 +149,8 @@ class Jobs:
             delay = self._wait(name, delay, retry)
             job.interval = delay
             job.next_due = self.clock() + timedelta(seconds=delay)
-            for child in self._jobs.values():          # its parts are due with it
-                if child.parent == name:
+            for child in self._jobs.values():          # parts inherit the loop's schedule unless it sets theirs
+                if child.parent == name and not child._own_schedule:
                     child.interval, child.next_due = delay, job.next_due
             await asyncio.sleep(delay)
 

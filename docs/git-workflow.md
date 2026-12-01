@@ -1,7 +1,7 @@
 # Git 워크플로
 
 > 저장소 전체 기준이다. 엔트리는 루트 `CLAUDE.md`. 이슈 · 브랜치 · 커밋 · PR · 머지 규칙의 정본이다.
-> commerce-foundry 의 규칙을 1인 · 비공개 저장소에 맞게 줄인 것이다.
+> commerce-foundry 의 규칙을 1인이 운영하는 공개 저장소에 맞게 줄인 것이다.
 
 ## 1. 전체 흐름
 
@@ -81,10 +81,10 @@ git push -u origin HEAD     # 첫 푸시가 같은 이름의 원격 브랜치를
 | `git add -A` · `git add .` · `git commit -a` | 경로를 하나씩 `git add <경로>`, 커밋 전 `git diff --cached --name-only` |
 | `git stash` · `git reset --hard` · `git clean` | 중간 상태 검증은 워크트리로 한다 |
 
-### 4-2. 비공개 저장소지만 비밀은 넣지 않는다
+### 4-2. 공개 저장소다 — 비밀은 넣지 않는다
 
-`shindonggeun/trading-desk` 는 private 이다. 그래도 아래는 **커밋 · 이슈 · PR 어디에도** 쓰지 않는다.
-저장소가 공개로 바뀌거나 이미지 · 로그로 새어 나가도 안전해야 한다.
+`shindonggeun/trading-desk` 는 공개(public) 저장소다. 아래는 **커밋 · 이슈 · PR 어디에도** 쓰지 않는다.
+이미지 · 로그 · 포크로 새어 나가도 안전해야 한다.
 
 - 토스증권 Open API client id/secret, 계좌 번호, 보유 수량 · 평가 금액 실값
 - DB 비밀번호, 로그인 비밀번호 · 해시, 세션 토큰, ChatGPT 로그인 파일(`chatgpt-auth.json`)

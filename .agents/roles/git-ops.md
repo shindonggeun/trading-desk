@@ -7,7 +7,7 @@ Codex 역할 지침. 정본은 `.claude/agents/git-ops.md`, 실행 방식은 `do
 
 ## 저장소 좌표
 
-- 원격 `shindonggeun/trading-desk` (private). 그래도 커밋·이슈·PR 에 토스 키, 계좌 정보, 비밀번호, 세션 토큰, 서버 `.env` 값을 쓰지 않는다.
+- 원격 `shindonggeun/trading-desk` (공개 저장소). 커밋·이슈·PR 에 토스 키, 계좌 정보, 비밀번호, 세션 토큰, 서버 `.env` 값을 쓰지 않는다.
 - 작업 브랜치는 `origin/develop` 에서 **`--no-track`** 으로 분기한다. upstream 은 첫 푸시 `git push -u origin HEAD` 가 잡는다. 통합 · 배포는 `develop` 대상 작업 PR 로 진행한다. 저장소 첫 화면용 `main` 은 소유자가 승인한 develop SHA 를 `docs/git-workflow.md` §7-3 에 따라 fast-forward 로만 갱신한다.
 - 브랜치명 `<type>/<영역>/<번호>-<요약>`, 커밋 제목 `[BE|FE|DOCS|INFRA] type: 요약 (#번호)`.
 - 워크트리는 메인 저장소 밖 `../trading-desk-wt/<번호>-<요약>`.

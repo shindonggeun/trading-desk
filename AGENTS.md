@@ -13,7 +13,7 @@ TradingAgents(LangGraph 멀티 에이전트)의 분석 토론을 **채팅처럼 
 - TradingAgents 는 **라이브러리**로 쓴다. `backend/pyproject.toml` 에 포크 `shindonggeun/TradingAgents` 의 **커밋 SHA 로 고정**.
   포크(`D:\ProjectWorkSpace\TradingAgents`)는 업스트림 추적용이라 고치지 않는다. 패치가 필요하면 포크 브랜치 → 여기 SHA 만 올린다.
   지금 SHA 는 포크 브랜치 `feat/parallel-openings`(#171: 토론 첫 라운드 병렬 · 등급별 추론 강도, 기본 끔) 끝이다 — 업스트림을 올릴 때 이 브랜치를 그 위로 리베이스한다.
-- 주문 기능은 **일부러 없다**(`broker/base.py` 에 주문 메서드 없음). 붙이기 전 조건은 README "실행(주문)" 절.
+- 주문 기능은 **일부러 없다**(`broker/base.py` 에 주문 메서드 없음). 붙이기 전 조건은 README "Execution (orders)" 절(한국어 `README.ko.md` "실행(주문)").
 
 ## 명령
 
@@ -84,7 +84,7 @@ compose `environment` 에는 앱이 읽는 키만 나열한다 — 새 env 키�
   자동화와 위임 작업도 게시 전에 `.github/ISSUE_TEMPLATE/` 또는 `.github/PULL_REQUEST_TEMPLATE.md`의 실제 본문을 읽고, 해당 스킬의 템플릿 검사를 통과한 파일을 `--body-file`로 제출한다.
   커밋 `[BE|FE|INFRA|DOCS] type: 요약 (#번호)`, 본문은 한국어 변경 목록. 경로를 하나씩 스테이징한다(`git add -A` · `git stash` 금지).
 - 스킬 · 에이전트: [docs/claude-agents.md](docs/claude-agents.md). 비단순 작업은 `$dev-orchestrator` 로 분류한다 — 인증 · 세션 · 브로커 키 · 스키마 · 배포가 T3 신호다.
-- 저장소는 private 이지만 토스 키 · 계좌 정보 · 비밀번호 · 세션 토큰 · 서버 `.env` 값은 어디에도 쓰지 않는다. 키 이름만 `.env.example` 에.
+- 저장소는 **공개(public, Apache-2.0)**다. 토스 키 · 계좌 정보 · 비밀번호 · 세션 토큰 · 서버 `.env` 값은 어디에도 쓰지 않는다. 키 이름만 `.env.example` 에.
 - 모든 파일은 UTF-8(no BOM), LF (`.editorconfig`, `.gitattributes`).
 - 홈랩 인프라(nginx 인그레스 · 인증서 · PostgreSQL · fail2ban)는 이 저장소가 아니라 `D:\ProjectWorkSpace\Infra`(**공개** 저장소, 작업 트리를 다른 세션과 공유 — 워크트리로 작업).
 

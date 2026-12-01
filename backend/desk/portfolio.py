@@ -70,12 +70,21 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def _valid_rate(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and value > 0 and math.isfinite(value)
+
+
+def _confirmed_fx(value: float, source: str) -> FxRate:
+    if not _valid_rate(value) or (rate := round(value, 4)) <= 0:
+        raise ValueError("invalid USD/KRW rate")
+    return FxRate(rate, source, _now())
+
+
 def _shared_fx(raw) -> FxRate | None:
     """#689 a shared rate only when it is one - a real number, a source and when it was read - a miss otherwise."""
     try:
         fx = FxRate(**raw)
-        ok = (isinstance(fx.usd_krw, int | float) and not isinstance(fx.usd_krw, bool) and math.isfinite(fx.usd_krw)
-              and fx.usd_krw > 0 and isinstance(fx.source, str) and _fx_rank(raw) is not None)
+        ok = _valid_rate(fx.usd_krw) and isinstance(fx.source, str) and _fx_rank(raw) is not None
     except (TypeError, ValueError, OverflowError):   # not a dict, another shape, or an int past any float
         return None
     return fx if ok else None
@@ -200,11 +209,11 @@ class Portfolio:
 
     async def _read_fx(self) -> FxRate:
         try:
-            return FxRate(round(await self.broker.usd_krw(), 4), self.broker.name, _now())
+            return _confirmed_fx(await self.broker.usd_krw(), self.broker.name)
         except Exception as exc:  # noqa: BLE001 - any broker miss falls back to Yahoo
             if not isinstance(exc, NotImplementedError):   # the type only: a provider's message can carry its reply
                 log.info("broker USD/KRW failed, using Yahoo: %s", type(exc).__name__)
-            return FxRate(round(await asyncio.to_thread(self._yahoo_fx), 4), "yahoo", _now())
+            return _confirmed_fx(await asyncio.to_thread(self._yahoo_fx), "yahoo")
 
     async def snapshot(self) -> dict:
         async with self._lock:

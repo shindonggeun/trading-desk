@@ -124,7 +124,9 @@ python -m tests.sector_prewarm_profile --runs 1 --rebuild-origin empty
 | 한 종목 빈 응답 | 1,562.09 (1,541.52~1,570.26) | 1,008.76 / 552.86 | 201.43 | 29 / 1 | 3/3 |
 
 재빌드 12개 모두 최근 봉 30회, 전체 이력 0회였다. 타임아웃과 빈 응답은 각각 패스당 한 번만 주입됐다.
-2,000ms 이하인 빈 응답 패스에도 원천 결측이 있으므로 시간과 완전 여부를 함께 본다. 격리 상태 경로 회귀는
+2,000ms 이하인 빈 응답 패스에도 원천 결측이 있으므로 시간과 완전 여부를 함께 본다. 격리 상태 경로 회귀는 두 시장을 한 워커에서 순차 처리하는 현재 prewarm 호출을 재현한다.
+이 절의 앞쪽 프로파일은 두 시장을 별도 작업으로 제출하는 과거 실험 방식이다.
+격리 상태 경로 회귀는
 초기 전체 읽기, 뷰 적중, 타임아웃과 실패 재사용, 다음 패스 복구를 같은 패스의 상태 응답과 로그로 대조한다.
 `pytest -q tests/test_sector_prewarm_observability.py`로 재현할 수 있다.
 
@@ -144,8 +146,8 @@ python -m tests.sector_prewarm_profile --runs 1 --rebuild-origin empty
 | 필드 | 작성 기준 |
 | --- | --- |
 | `phase` | 기동 시각과 대조해 첫 패스가 확인되면 `restart_first`, 같은 인스턴스의 평상시 패스는 `steady`, 구분할 근거가 없으면 `unknown`. |
-| `prewarm` | 동일 패스의 `at`(시간대 포함), `jobs.sectors`와 `queued.sectors`. 서로 다른 `at`만 넣는다. 큐 값이 기록되지 않았으면 생략한다. 로그의 `(q…)`는 50ms 이상일 때만 나오므로 표시가 없는 값을 0으로 채우지 않는다. |
-| `rebuilds` | 같은 패스에 속한다고 확인한 시장별 재빌드 수치. `market`(`kr`·`us`), `complete`, `lock_ms`, `bars_ms`, `view_ms`, `origin_max_ms`와 확보한 실패 카운터만 넣는다. |
+| `prewarm` | 동일 패스의 `at`(시간대 포함), `jobs.sectors`, `queued.sectors`와 실패 시 `failed_ms.sectors`. 서로 다른 `at`만 넣는다. 큐 값이 기록되지 않았으면 생략한다. 로그의 `(q…)`는 50ms 이상일 때만 나오므로 표시가 없는 값을 0으로 채우지 않는다. |
+| `rebuilds` | 같은 패스에 속한다고 확인한 시장별 재빌드 수치. `market`(`kr`·`us`), `complete`, `lock_ms`, `bars_ms`, `view_ms`, `origin_max_ms`와 확보한 `bar_hits`, `recent_calls`, `full_calls`, `restored` 및 실패 카운터를 넣는다. |
 | `rebuild_capture_complete` | 같은 패스의 모든 재빌드 기록을 확보했음이 확인될 때만 `true`. 뷰가 적중하면 재빌드 행이 없을 수 있다. |
 
 `backend`에서 합성 예제를 재현한다.
@@ -160,7 +162,10 @@ python -m pytest -q tests/test_sector_prewarm_evidence.py tests/test_sector_prew
 전체만 기준을 넘으면 큐가 기준 초과에 기여한 경우, 뺀 값도 넘으면 작업 자체도 기준 초과다. 큐 값이
 없으면 전체 판정은 유지하되 원인 구분은 보류한다. 누락과 작업 오류는 통과 건수에 넣지 않는다.
 작업이 예외로 끝나면 `jobs.sectors`에 예외 종류를 유지하고 `failed_ms.sectors`에 큐 포함 경과 시간을 남긴다.
-실패 로그의 `(elapsed…ms)`도 같은 값이다. 취소된 패스는 직전 완료 관측을 덮어쓰지 않는다.
+실패 로그의 `(elapsed…ms)`도 같은 값이다. 오프라인 판독은 이를 `failure_elapsed_ms`에 보존하고
+큐가 기록됐으면 `worker_elapsed_ms`를 계산한다. 실패 분류는 `job_error`이며 두 수치는 기준 통과
+집계에 들어가지 않는다. 성공이나 누락 행에 실패 시간이 있거나 큐가 전체 시간보다 길면 입력을 거절한다.
+취소된 패스는 직전 완료 관측을 덮어쓰지 않는다.
 
 큐 이후 경과에는 작업 호출의 부대 시간과 내부 잠금 대기, 봉 처리 및 뷰 계산이 들어간다.
 `bars_ms`는 캐시 및 원천 처리를 함께 포함하고, `origin_max_ms`는 가장 긴 단일 원천 호출이다.

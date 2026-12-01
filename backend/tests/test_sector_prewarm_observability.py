@@ -39,9 +39,12 @@ def test_status_and_sector_logs_distinguish_rebuild_hit_failure_and_recovery(db_
 
     monkeypatch.setattr(prewarm, "datetime", Clock)
 
+    def read_markets():
+        for market in sectors.MARKETS:
+            cache.read(market, origins[phase], times[phase], prewarm.AHEAD_SEC)
+
     async def sector_job():
-        await asyncio.gather(*(prewarm.off(cache.read, market, origins[phase], times[phase], prewarm.AHEAD_SEC)
-                               for market in sectors.MARKETS))
+        await prewarm.off(read_markets)
 
     with _login(_app(db_url)) as client:
         assert client.get("/api/status").json()["prewarm"] is None

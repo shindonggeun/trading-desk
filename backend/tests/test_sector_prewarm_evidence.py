@@ -53,3 +53,32 @@ def test_only_confirmed_complete_capture_counts_all_observed_stage_rows():
     report = review(sample)
     assert report["passes"][1]["stage_coverage"] == "partial"
     assert report["passes"][2]["stage_coverage"] == "complete"
+
+
+def test_failure_keeps_worker_elapsed_and_cache_evidence_without_passing():
+    sample = json.loads(SAMPLE.read_text(encoding="utf-8"))
+    failure = sample["passes"][4]
+    failure["prewarm"]["failed_ms"] = {"sectors": 450}
+    failure["rebuilds"] = [{"market": "kr", "bar_hits": 9, "recent_calls": 3, "full_calls": 0, "restored": 2}]
+    report = review(sample)
+    failed = report["passes"][4]
+    assert failed["timing"] == "job_error"
+    assert failed["threshold_attribution"] == "unobserved"
+    assert failed["sector_ms"] is None
+    assert failed["failure_elapsed_ms"] == 450
+    assert failed["worker_elapsed_ms"] == 350
+    assert failed["stages"]["kr"] == {"bar_hits": 9, "recent_calls": 3, "full_calls": 0, "restored": 2}
+    assert report["by_phase"]["unknown"] == {"job_error": 1, "unobserved": 1}
+
+    failure["prewarm"].pop("queued")
+    unknown_queue = review(sample)["passes"][4]
+    assert unknown_queue["failure_elapsed_ms"] == 450
+    assert unknown_queue["worker_elapsed_ms"] is None
+
+
+@pytest.mark.parametrize(("index", "duration"), [(4, 99), (4, -1), (4, True), (1, 2200), (5, 100)])
+def test_inconsistent_failure_duration_is_rejected(index, duration):
+    sample = json.loads(SAMPLE.read_text(encoding="utf-8"))
+    sample["passes"][index]["prewarm"]["failed_ms"] = {"sectors": duration}
+    with pytest.raises(ValueError, match="duration"):
+        review(sample)

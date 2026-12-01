@@ -12,6 +12,7 @@ from desk import fear, halving, pools, prewarm, risk_regime, tips
 from desk import weekly_map as wm
 from desk.broker.mock import MockBroker
 from desk.prices import Bar, PriceSource
+from tests.sector_prewarm_evidence import review
 from tests.test_favorites import OTHER, _app, _login
 from tests.test_halving import _history
 from tests.test_risk_regime import _dump
@@ -420,6 +421,13 @@ def test_sector_pass_keeps_queue_and_elapsed_on_failure_then_recovers(db_url, mo
     assert "internal details" not in caplog.text
     assert recovery["jobs"]["sectors"] == "200ms" and recovery["queued"]["sectors"] == 75
     assert "failed_ms" not in recovery
+
+    # The offline report consumes exactly the public snapshot shape.
+    evidence = review({"build": "abcdef0", "passes": [{"phase": "restart_first", "prewarm": failure}]})
+    row = evidence["passes"][0]
+    assert row["timing"] == "job_error"
+    assert row["failure_elapsed_ms"] == 200
+    assert row["worker_elapsed_ms"] == 125
 
 
 def test_cancelling_a_sector_pass_keeps_the_previous_completed_pass(monkeypatch):

@@ -181,6 +181,48 @@ def test_redis_down_leaves_the_rate_on_its_own_path():
         sc.use(None, None)
 
 
+@pytest.mark.parametrize("bad_rate", [-1305.0, 0.0, float("nan"), 0.000001, True])
+def test_redis_outage_and_invalid_broker_rate_use_the_yahoo_fallback(monkeypatch, bad_rate):
+    at = "2026-11-13T01:00:00+00:00"
+    monkeypatch.setattr(portfolio_mod, "_now", lambda: at)
+    sc.use(_Down(), _Down())
+    try:
+        demand.configure("api")
+        broker = Book(fx=bad_rate)
+        book, _ = _book(broker, yahoo_fx=lambda: 1390.25)
+        snap = asyncio.run(book.snapshot())
+        assert snap["error"] is None
+        assert snap["fx"] == {"usd_krw": 1390.25, "source": "yahoo", "at": at}
+        assert broker.calls["fx"] == 1
+    finally:
+        sc.use(None, None)
+
+
+def test_invalid_broker_rate_shares_yahoo_at_and_invalid_yahoo_keeps_last_good(redis, monkeypatch):
+    previous_at = "2026-11-13T01:00:00+00:00"
+    now = [previous_at]
+    yahoo_rate = [1390.25]
+    monkeypatch.setattr(portfolio_mod, "_now", lambda: now[0])
+    collector_broker, api_broker = Book(fx=-1305.0), Book(fx=1300.0)
+
+    async def go():
+        demand.configure("collector")
+        collector, _ = _book(collector_broker, yahoo_fx=lambda: yahoo_rate[0])
+        await collector.refresh_fx("usd_krw")
+        now[0] = "2026-11-13T01:00:10+00:00"
+        yahoo_rate[0] = 0.0
+        with pytest.raises(ValueError, match="invalid USD/KRW rate"):
+            await collector.refresh_fx("usd_krw")
+
+        demand.configure("api")
+        api, _ = _book(api_broker)
+        return await api.snapshot()
+
+    snap = asyncio.run(go())
+    assert snap["fx"] == {"usd_krw": 1390.25, "source": "yahoo", "at": previous_at}
+    assert api_broker.calls["fx"] == 0
+
+
 def test_a_shared_value_that_is_not_a_rate_is_a_miss(redis):
     api_broker = Book(fx=1300.0)
 

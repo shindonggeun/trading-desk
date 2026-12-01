@@ -218,6 +218,7 @@ class _Cached:
     balances: dict[date, BalanceRow]
     trade_error: bool = False
     balance_error: bool = False
+    balance_missing: bool = False
     unsupported: bool = False
 
 
@@ -272,9 +273,14 @@ class KrxShortSales:
             available = [_trade_point(row) for _, row in sorted(data.trades.items())]
             trade = _series(trade_status, available)
         balance_points = [_balance_point(row) for _, row in sorted(data.balances.items())]
-        balance_status = "source_unavailable" if not self._balances else "source_error" if data.balance_error else (
-            balance_points[-1]["status"] if balance_points else "no_data"
-        )
+        if not self._balances:
+            balance_status = "source_unavailable"
+        elif data.balance_error:
+            balance_status = "source_error"
+        elif data.balance_missing or not balance_points:
+            balance_status = "no_data"
+        else:
+            balance_status = balance_points[-1]["status"]
         return {
             "ticker": ticker, "market": market, "status": trade_status, "source": self.name,
             "trade": {**trade, "history": history}, "balance": _series(balance_status, balance_points),
@@ -306,17 +312,28 @@ class KrxShortSales:
         self, session: date, days: set[date], result: Publication, old: _Cached | None,
     ) -> _Cached:
         trade_error, balance_error = result.trades is None, result.balances is None
-        trades = (old.trades if old else {}) if result.trades is None else {
-            row.as_of: row for row in result.trades if row.as_of in days
-        }
-        balances = (old.balances if old else {}) if result.balances is None else {
-            row.as_of: row for row in result.balances if row.as_of in days
-        }
+        prior_trades = {day: row for day, row in old.trades.items() if day in days} if old else {}
+        prior_balances = {day: row for day, row in old.balances.items() if day in days} if old else {}
+        if trade_error:
+            trades = prior_trades
+        else:
+            # A successful partial response need not repeat earlier sessions. The current
+            # session still requires fresh evidence, including after a conflicting correction.
+            trades = {day: row for day, row in prior_trades.items() if day < session}
+            trades.update((row.as_of, row) for row in result.trades if row.as_of in days)
+        balances = {row.as_of: row for row in result.balances or () if row.as_of in days}
+        balance_missing = self._balances and not balance_error and (
+            not balances or max(balances) < max(prior_balances, default=date.min)
+        )
+        balances = {**prior_balances, **balances}
         latest_trade = trades.get(session)
         latest_status = _trade_point(latest_trade)["status"] if latest_trade is not None else "no_data"
-        retry = trade_error or balance_error or latest_status not in {"available", "zero_denominator"}
+        retry_balance = self._balances and (
+            balance_error or balance_missing or _balance_point(balances[max(balances)])["status"] != "available"
+        )
+        retry = trade_error or retry_balance or latest_status not in {"available", "zero_denominator"}
         ttl = _RETRY_TTL if retry else _SUCCESS_TTL
-        return _Cached(session, self._clock() + ttl, trades, balances, trade_error, balance_error)
+        return _Cached(session, self._clock() + ttl, trades, balances, trade_error, balance_error, balance_missing)
 
     def _empty(self, ticker: str, market: str | None, status: str) -> dict:
         return {

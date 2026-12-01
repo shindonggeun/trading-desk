@@ -23,3 +23,7 @@ node tests/push-acceptance-playwright.mjs 'C:/path/to/playwright/index.mjs'
 | 기기 검증 | Windows 알림 센터의 표시와 실제 클릭, Android Chrome과 iOS 홈 화면 앱의 수신·클릭, 실제 구독·발송 경로는 기기에서 별도로 관측한다. |
 
 이 검사는 수급 해시를 직접 여는 #457의 화면 전환 검사에 앞단의 푸시 처리와 알림 생성 검증을 더한다.
+
+아침 시황은 세션이 만료된 탭에서도 합성 클릭 후 로그인하면 알림에 적힌 날짜를 다시 읽는다. 닫힌 앱 경로에서는 제품 워커가 `openWindow`에 전달한 주소를 기록하고, 테스트가 그 주소를 새 탭에 열어 로그인과 날짜 보존을 확인한다. 두 경우 모두 아침 시황 제목으로 초점이 이동하고 본문이 펼쳐진다.
+
+`node tests/morning-brief-missing-playwright.mjs <Playwright index.mjs>`는 잘못된 날짜, 날짜별 404, 일시 장애와 재시도를 확인한다. 잘못된 날짜는 오류 및 최근 브리핑 링크를 표시한다. 404와 일시 장애는 요청 날짜를 유지하므로 같은 날짜를 다시 확인하거나 목록에서 다른 날짜를 고를 수 있다.

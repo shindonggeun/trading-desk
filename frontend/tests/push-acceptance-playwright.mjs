@@ -25,9 +25,11 @@ const flowPayload = {
 };
 const briefPath = "/api/briefs/morning";
 const notifiedDate = "2026-11-27";
+const expiredDate = "2026-11-26";
 const briefs = [
   { date, title: "합성 최신 브리핑" },
   { date: notifiedDate, title: "합성 금요일 브리핑" },
+  { date: expiredDate, title: "합성 목요일 브리핑" },
 ].map(({ date, title }) => ({
   id: `fixture-${date}`, date, title, created_at: new Date(`${date}T07:00:00+09:00`).toISOString(), source: "rules", trigger: "auto",
   model: null, numbers: ["합성 지수 100"], kr_flow: null, done: [], pending: [], schedule: ["합성 다음 거래일 일정"],
@@ -42,12 +44,23 @@ const briefPayload = {
 const { chromium } = await import(pathToFileURL(resolve(playwrightPath)));
 
 const requests = [];
+const briefReads = [];
+let signedIn = true;
 const server = await startFixturePreview(port, (req, res, { pathname, searchParams }) => {
   requests.push([req.method, pathname]);
+  if (pathname === "/api/auth/login" && req.method === "POST") {
+    signedIn = true;
+    return fixtureJson(res, {});
+  }
   if (req.method !== "GET") return;
+  if (pathname === "/api/auth/me") return signedIn
+    ? fixtureJson(res, { username: "fixture", otp_enabled: false })
+    : fixtureJson(res, { detail: "synthetic expired session" }, 401);
   if (pathname === "/api/market/flow/intraday") return fixtureJson(res, intraday);
   if (pathname === briefPath) {
     const wanted = searchParams.get("date");
+    briefReads.push({ wanted, signedIn });
+    if (!signedIn) return fixtureJson(res, { detail: "synthetic expired session" }, 401);
     const brief = wanted === null ? latestBrief : briefs.find(({ date }) => date === wanted);
     return brief ? fixtureJson(res, brief) : fixtureJson(res, { detail: "No fixture brief for this date" }, 404);
   }
@@ -88,7 +101,7 @@ try {
   }), true, "The isolated context should have no push subscription");
   assert.ok(!requests.some(([, path]) => path === "/api/market/flow/intraday"));
 
-  async function observeAndClick(tag) {
+  async function observeAndClick({ tag, simulateOpen = false }) {
     // Capture the browser's Notification and reuse that object; the host may dismiss it between separate reads.
     const limit = performance.now() + 10_000;
     let item;
@@ -103,6 +116,8 @@ try {
     // Real matchAll(), WindowClient.navigate() and Notification.close() remain in use.
     const prototype = WindowClient.prototype;
     const focus = prototype.focus;
+    const openWindow = self.clients.openWindow;
+    const targets = [];
     const pending = [];
     const event = new NotificationEvent("notificationclick", { notification: item });
     let closeCalls = 0;
@@ -112,17 +127,19 @@ try {
     try {
       let focusCalls = 0;
       prototype.focus = async function () { focusCalls++; return this; };
+      if (simulateOpen) self.clients.openWindow = async (target) => { targets.push(target); return null; };
       self.dispatchEvent(event);
       await Promise.all(pending);
-      return { notification, click: { trusted: event.isTrusted, focusCalls, closeCalls, handlers: pending.length } };
+      return { notification, click: { trusted: event.isTrusted, focusCalls, closeCalls, handlers: pending.length }, targets };
     } finally {
       prototype.focus = focus;
+      if (simulateOpen) self.clients.openWindow = openWindow;
     }
   }
   async function deliverAndClick(payload, matchesResponse) {
     const [, { notification, click }] = await Promise.all([
       matchesResponse && page.waitForResponse((response) => response.ok() && matchesResponse(new URL(response.url()))),
-      worker.evaluate(observeAndClick, payload.tag),
+      worker.evaluate(observeAndClick, { tag: payload.tag }),
       cdp.send("ServiceWorker.deliverPushMessage", { origin, registrationId, data: JSON.stringify(payload) }),
     ]);
     assert.deepEqual(notification, {
@@ -158,8 +175,48 @@ try {
   const flow = page.locator("#market-flow");
   await flow.getByRole("button", { name: "오늘 장중", pressed: true }).waitFor();
   await flow.getByLabel("오늘 장중 현물 수급 차트(억원)").locator("canvas").first().waitFor();
+
+  async function loginAndResume(targetPage, targetDate, targetUrl) {
+    await targetPage.getByRole("heading", { name: "로그인", exact: true }).waitFor();
+    assert.equal(targetPage.url(), targetUrl);
+    const readsBeforeLogin = briefReads.length;
+    await targetPage.getByLabel("이메일").fill("fixture@example.test");
+    await targetPage.getByLabel("비밀번호").fill("synthetic-password");
+    await targetPage.getByRole("button", { name: "로그인", exact: true }).click();
+    const article = targetPage.getByRole("article", { name: targetDate + " 아침 시황", exact: true });
+    await article.getByRole("button", { name: "접기", expanded: true }).waitFor();
+    await targetPage.waitForFunction(() => document.activeElement?.textContent === "아침 시황");
+    assert.equal(targetPage.url(), targetUrl);
+    assert.deepEqual(briefReads.slice(readsBeforeLogin), [{ wanted: targetDate, signedIn: true }]);
+  }
+
+  const expired = { ...briefPayload, tag: "fixture-expired", url: "/#/briefs/morning?date=" + expiredDate };
+  signedIn = false;
+  await deliverAndClick(expired);
+  await loginAndResume(page, expiredDate, origin + expired.url);
+  assert.ok(briefReads.some(row => row.wanted === expiredDate && !row.signedIn));
+  console.log("A notification on an expired tab resumed the exact date after login");
+
+  signedIn = false;
+  await cdp.send("ServiceWorker.deliverPushMessage", { origin, registrationId, data: JSON.stringify(briefPayload) });
+  await page.waitForFunction(async (tag) => (await (await navigator.serviceWorker.ready).getNotifications({ tag })).length === 1,
+    briefPayload.tag);
+  await page.close();
+  assert.equal(context.pages().length, 0);
+  // The synthetic event has no OS activation. Capture the worker's openWindow target
+  // and open that exact loopback URL in Chrome.
+  const cold = await worker.evaluate(observeAndClick, { tag: briefPayload.tag, simulateOpen: true });
+  assert.deepEqual(cold.targets, [origin + briefPayload.url]);
+  assert.deepEqual(cold.click, { trusted: false, focusCalls: 0, closeCalls: 1, handlers: 1 });
+  const opened = await context.newPage();
+  const beforeOpen = briefReads.length;
+  await opened.goto(cold.targets[0]);
+  await opened.getByRole("heading", { name: "로그인", exact: true }).waitFor();
+  assert.equal(briefReads.length, beforeOpen);
+  await loginAndResume(opened, notifiedDate, cold.targets[0]);
+  console.log("The worker's no-window target resumes the exact date after login");
+
   assert.ok(!requests.some(([, path]) => path.startsWith("/api/push/")), "The test must never subscribe or send via the API");
-  console.log("Flow notification opened the intraday chart in the existing tab");
 } finally {
   try {
     await browser?.close();

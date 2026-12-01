@@ -289,6 +289,27 @@ def session_of(ticker: str) -> Session:
     return FUTURES if t.endswith("=F") else US
 
 
+def current_estimate(ticker: str, fetched_at: object, now: datetime, max_age: float = SHARED_KEEP_SEC) -> bool:
+    """An estimate cannot cross a regular equity session boundary, even inside its cache TTL."""
+    if not isinstance(fetched_at, str):
+        return False
+    try:
+        calculated = datetime.fromisoformat(fetched_at)
+    except ValueError:
+        return False
+    if calculated.tzinfo is None or not now - timedelta(seconds=max_age) <= calculated <= now:
+        return False
+    market = session_of(ticker).market
+    if market is None or ticker.upper().endswith(("-USD", "=X")):
+        return True
+    days = {market_calendar.local_today(market, at) for at in (calculated, now)}
+    return not any(
+        calculated < boundary <= now
+        for day in days if market_calendar.is_open(market, day)
+        for boundary in market_calendar.session_bounds(market, day)
+    )
+
+
 def futures_open(now: datetime) -> bool:
     ny = now.astimezone(FUTURES.zone)
     day, hour = ny.weekday(), ny.hour
@@ -644,6 +665,13 @@ class BinanceEstimator:
             raise hit[1]
         return True, hit[1]
 
+    def _estimate_entry(self, ticker: str) -> tuple[float, object] | None:
+        hit = self._cache.entry(ticker)
+        if hit is not None and isinstance(hit[1], Estimate) and not current_estimate(
+                ticker, hit[1].fetched_at, self._now()):
+            return None
+        return hit
+
     async def estimate(self, ticker: str, *, stages: EstimateStages | None = None) -> Estimate | None:
         """None when Binance has no contract for the ticker. A failure is remembered for the
         cache window too, so a page polling a broken ticker does not hammer Binance/Yahoo.
@@ -654,10 +682,11 @@ class BinanceEstimator:
         ticker = ticker.upper()
         if demand.enabled():
             hit = await shared_cache.aget(SHARED_NS, ticker)
-            if hit is not None and (shared := shared_estimate(ticker, hit[0])) is not None:
+            if (hit is not None and (shared := shared_estimate(ticker, hit[0])) is not None
+                    and current_estimate(ticker, shared.fetched_at, self._now())):
                 demand.want(SHARED_NS, ticker)
                 return shared
-        found, value = self._cached(self._cache.entry(ticker))      # its value may be None: no contract
+        found, value = self._cached(self._estimate_entry(ticker))   # its value may be None: no contract
         if not found:
             value = await self._flights.run(ticker, lambda: self._estimate(ticker, stages))
         if value is not None and value.market_state == "closed":     # only a closed market's estimate is collected
@@ -668,7 +697,7 @@ class BinanceEstimator:
         """#858 the last regular close without the contract's marks (no Binance call): a cached estimate
         answers it, else the daily closes (cached, desk.estimate.yahoo_daily_closes). None without a contract."""
         ticker = ticker.upper()
-        hit = self._cache.entry(ticker)
+        hit = self._estimate_entry(ticker)
         if hit is not None and not isinstance(hit[1], Exception):   # an estimate's failure may be Binance's
             return hit[1]  # type: ignore[return-value]
         found = await self.resolve(ticker)

@@ -590,6 +590,8 @@ class _FlakyYahoo:
 
             def history(self, period, interval, auto_adjust):
                 yahoo.calls += 1
+                if isinstance(yahoo.empty, Exception):
+                    raise yahoo.empty
                 if yahoo.empty == "raise":
                     raise RuntimeError("Yahoo down")
                 if not yahoo.empty and interval == "60m" and yahoo.hourly is not None:

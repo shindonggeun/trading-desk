@@ -256,10 +256,14 @@ def _metrics(outcomes: list[dict], overlap_skipped: int) -> dict:
 
 
 def _strategy(signals: list[_Signal], path: list[Bar | None], sessions: list[Session], as_of: datetime,
-              cost: float, prelisting: int, unverified: int, suppressed: int) -> tuple[dict, dict[_Signal, dict]]:
+              cost: float, prelisting: int, unverified: int, suppressed: int,
+              *, signal_dates: set[date] | None = None) -> tuple[dict, dict[_Signal, dict]]:
     horizons = {}
     peaks = []
-    history: dict[_Signal, dict] = {signal: {} for signal in signals[-_HISTORY_LIMIT:]}
+    selected = signals[-_HISTORY_LIMIT:] if signal_dates is None else [
+        signal for signal in signals if signal.day in signal_dates
+    ]
+    history: dict[_Signal, dict] = {signal: {} for signal in selected}
     for horizon in HORIZONS:
         outcomes = []
         occupied_until = 0
@@ -324,8 +328,8 @@ def _signals(target: str, mode: str, exchange: list[Session], holds: range, macr
 
 
 def evaluate(symbol: str, sessions: list[Session], bars: dict[str, list[Bar]], cnn: list[Fixing], vix: list[Fixing],
-             *, as_of: datetime, cost_bps: float = 10.0) -> dict:
-    """Use the first confirmed values and explicit sessions. Return published evidence only through as_of."""
+             *, as_of: datetime, cost_bps: float = 10.0, signal_dates: set[date] | None = None) -> dict:
+    """Use evidence through as_of. Signal dates select detail rows without narrowing the strategy sample."""
     if symbol not in SYMBOLS or not _aware(as_of) or not _finite(cost_bps) or not 0 <= cost_bps <= 1000:
         raise ValueError("invalid research symbol, cutoff or execution cost")
     prior = None
@@ -359,8 +363,10 @@ def evaluate(symbol: str, sessions: list[Session], bars: dict[str, list[Bar]], c
     for mode, mode_rsi in modes.items():
         signals, prelisting, unverified, suppressed, verified = _signals(
             symbol, mode, sessions, scope, macro_covered, mode_rsi, cnn_conditions, vix_conditions)
-        strategies[mode], selected = _strategy(signals, path, sessions, as_of, cost, prelisting,
-                                               unverified, suppressed)
+        strategies[mode], selected = _strategy(
+            signals, path, sessions, as_of, cost, prelisting, unverified, suppressed,
+            signal_dates=signal_dates if mode == "triple" else None,
+        )
         if mode != "triple":
             continue
         joint_verified = verified

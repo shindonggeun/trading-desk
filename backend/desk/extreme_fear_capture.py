@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -23,7 +24,7 @@ class Capture:
 
 
 def load_captures(raw: bytes) -> list[Capture]:
-    document = json.loads(raw)
+    document = json.loads(raw, object_pairs_hook=reports._unique_object)
     if (not isinstance(document, dict) or document.keys() != {"schema_version", "records"}
             or type(document["schema_version"]) is not int or document["schema_version"] != 1
             or not isinstance(document["records"], list)):
@@ -113,15 +114,45 @@ def compare(captures: list[Capture], data: reports.ResearchInput | None = None) 
             "rules_sha256": reports._rules_hash(), "comparisons": rows}
 
 
+def replay(capture_raw: bytes, dataset_raw: bytes, expected_sha256: str) -> dict:
+    """Join capture evidence and strategy outcomes from one pinned offline input."""
+    if hashlib.sha256(dataset_raw).hexdigest() != expected_sha256:
+        raise ValueError("dataset SHA-256 does not match the pinned digest")
+    captures = load_captures(capture_raw)
+    data = reports.load_input(dataset_raw)
+    result = compare(captures, data)
+    symbols: dict[str, set[date]] = {capture.symbol: set() for capture in captures if capture.symbol is not None}
+    for capture, row in zip(captures, result["comparisons"], strict=True):
+        if row["episode"] and row["episode"]["status"] == "first":
+            symbols[capture.symbol].add(capture.day)
+
+    by_symbol = {}
+    for symbol, signal_dates in sorted(symbols.items()):
+        report = research.evaluate(symbol, data.sessions, data.bars, data.cnn, data.vix, as_of=data.as_of,
+                                   cost_bps=data.cost_bps, signal_dates=signal_dates)
+        by_symbol[symbol] = {
+            key: report[key] for key in ("status", "cost_bps", "coverage", "signal_history", "strategies")
+        }
+    return {**result, "replay": {"capture_sha256": hashlib.sha256(capture_raw).hexdigest(), "symbols": by_symbol}}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("captures", type=Path)
     parser.add_argument("--dataset", type=Path, help="existing offline research dataset (approved or synthetic)")
+    parser.add_argument("--replay", metavar="DATASET_SHA256",
+                        help="include fixed holding outcomes and strategy results for a pinned dataset")
     args = parser.parse_args()
+    if args.replay is not None and args.dataset is None:
+        parser.error("--replay requires --dataset")
     try:
-        captures = load_captures(args.captures.read_bytes())
-        data = reports.load_input(args.dataset.read_bytes()) if args.dataset else None
-        print(json.dumps(compare(captures, data), indent=2, allow_nan=False))
+        capture_raw = args.captures.read_bytes()
+        if args.replay is not None:
+            result = replay(capture_raw, args.dataset.read_bytes(), args.replay)
+        else:
+            data = reports.load_input(args.dataset.read_bytes()) if args.dataset else None
+            result = compare(load_captures(capture_raw), data)
+        print(json.dumps(result, indent=2, allow_nan=False))
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError) as exc:
         parser.error(str(exc))
 

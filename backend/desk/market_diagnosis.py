@@ -229,6 +229,11 @@ def build(lines: Iterable[str], as_of: date | None = None) -> Snapshot:
     """Process the supplied exchange calendar and skip future observations, including in the baseline."""
     rows = iter(lines)
     header = InputHeader.model_validate(_decode_export_line(next(rows, "")))
+    return _build(header, _days(rows, set(header.sessions), header.as_of), as_of)
+
+
+def _build(header: InputHeader, daily: Iterator[DailyInput], as_of: date | None = None) -> Snapshot:
+    """Aggregate ordered, validated daily rows on the declared exchange calendar."""
     if not header.sessions or header.sessions != sorted(set(header.sessions)):
         raise ValueError("Exchange sessions must be nonempty, unique, and in ascending order")
     as_of = header.as_of if as_of is None else as_of
@@ -242,7 +247,6 @@ def build(lines: Iterable[str], as_of: date | None = None) -> Snapshot:
     if first > as_of or header.sessions != _sessions(market, first, last):
         raise ValueError(f"{market.upper()} calendar must include all open sessions through the export's week")
 
-    daily = _days(rows, set(header.sessions), header.as_of)
     row = next(daily, None)
     weeks: dict[date, WeekCounts] = defaultdict(WeekCounts)
     # The export may start midweek. Count preceding sessions as missing so that week cannot enter the baseline.

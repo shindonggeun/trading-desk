@@ -1290,26 +1290,56 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         async def write_reports() -> float:
             nonlocal next_report_generation
+            jobs.get("reports").enabled = True
             now = datetime.now(UTC)
             if next_report_generation is None or next_report_generation <= now:
                 generation_wait = await generate_report_slot()
                 next_report_generation = datetime.now(UTC) + timedelta(seconds=generation_wait)
+                jobs.set_part_schedule("reports", next_report_generation)
             now = datetime.now(UTC)
+            delivery_due = await process_report_delivery(now)
+            return (min(next_report_generation, delivery_due or next_report_generation) - datetime.now(UTC)).total_seconds()
+
+        async def process_report_delivery(now: datetime) -> datetime | None:
+            job = jobs.get("report_delivery")
             try:
                 await asyncio.to_thread(deliver_report, now)
+                snapshot = await asyncio.to_thread(report_delivery_queue.status_snapshot)
+                due = await asyncio.to_thread(report_delivery_queue.next_due, datetime.now(UTC))
             except SQLAlchemyError as exc:
-                jobs.mark_error("reports", type(exc).__name__)
-                log.warning("report delivery state update failed: %s", type(exc).__name__)
-            now = datetime.now(UTC)
-            delivery_due = await asyncio.to_thread(report_delivery_queue.next_due, now)
-            return (min(next_report_generation, delivery_due or next_report_generation) - now).total_seconds()
+                with jobs.part("report_delivery", "report delivery status failed"):
+                    job.note = {"status": "state_unavailable"}
+                    jobs.mark_error("report_delivery", exc)
+                due = datetime.now(UTC) + timedelta(seconds=reports.RETRY_SEC)
+            else:
+                if report_push_enabled or snapshot is not None:
+                    job.enabled = True
+                    snapshot = snapshot or {"status": "idle"}
+                    if job.note != snapshot:
+                        job.note = snapshot
+                        status = snapshot["status"]
+                        failed = status in {"retry", "failed", "unknown", "expired"}
+                        if status == "accepted" or failed:
+                            with jobs.part("report_delivery", "report delivery observation failed"):
+                                if failed:
+                                    jobs.mark_error("report_delivery", f"report delivery {status}")
+                            recorded_at = datetime.fromisoformat(snapshot["updated_at"])
+                            if failed:
+                                job.last_error_at = recorded_at
+                            else:
+                                job.last_ok = recorded_at
+            jobs.set_part_schedule("report_delivery", due)
+            return due
 
         async def generate_report_slot() -> float:
             # #681 the slots of desk.report_plan (each US trading day after the close, Saturday, Sunday); while a
             # run holds the ChatGPT slot it waits and tries again; a failure (no prices, the model, the DB) tries
             # again later and later (30 min doubling to 8 h) so a lasting fault never burns the quota or Yahoo
             now = datetime.now(UTC)
-            slot, later = await asyncio.to_thread(report_desk.due, now)
+            try:
+                slot, later = await asyncio.to_thread(report_desk.due, now)
+            except SQLAlchemyError as exc:
+                return report_generation_failed(None, "failed", exc)
             if slot is None:
                 return max(60.0, min((later - now).total_seconds() if later else 3600.0, 3600.0))
             failed: BaseException | None = None
@@ -1321,12 +1351,20 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 log.exception("report failed")
                 failed, got = exc, "failed"
             log.info("report slot=%s outcome=%s", slot.key, got)
+            if got == "busy":
+                jobs.get("reports").note = {"slot": slot.key, "outcome": got}
+                return reports.RETRY_SEC
             if got in ("made", "already_written"):
+                with jobs.part("reports", "report generation status failed"):
+                    jobs.get("reports").note = {"slot": slot.key, "outcome": got}
                 report_failures["n"] = 0
                 return 0
-            if got == "busy":
-                return reports.RETRY_SEC
-            jobs.mark_error("reports", failed or f"report {got}")
+            return report_generation_failed(slot.key, got, failed)
+
+        def report_generation_failed(slot_key: str | None, outcome: str, error: BaseException | None) -> float:
+            with jobs.part("reports", "report generation status failed"):
+                jobs.get("reports").note = {"slot": slot_key, "outcome": outcome}
+                jobs.mark_error("reports", error or f"report {outcome}")
             report_failures["n"] += 1
             return reports.RETRY_SEC * 2 ** min(report_failures["n"] - 1, 4)
 
@@ -1578,7 +1616,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         day_calls.bind(day_desk)          # desk.day_call.today_call (#571) reads this app's calls
         start("day_call", day_desk.candles is not None, make_day_calls, day_calls.TICK_SEC)
         start("krx", krx_desk is not None, collect_krx, krx.TICK_SEC, "krx collect failed")
-        start("reports", settings.report_every_days > 0 and not settings.fake_runs, write_reports, reports.RETRY_SEC)
+        start("report_scheduler", settings.report_every_days > 0 and not settings.fake_runs,
+              write_reports, reports.RETRY_SEC)
         start("funds", feeds_on, refresh_funds, lambda: funds.next_delay(), "13F refresh failed")
         # Scripted runs have made-up levels; scoring them against real bars means nothing.
         scoring_on = settings.score_interval_sec > 0 and not settings.fake_runs

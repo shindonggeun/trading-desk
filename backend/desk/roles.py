@@ -78,7 +78,9 @@ JOBS: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("day_calls", "오늘 방향 판정", "야후", "day_call", ANALYST),
     ("day_call_scoring", "오늘 방향 채점", "야후", "day_call", ANALYST),
     ("krx", "KRX 일별 이력", "KRX OPEN API", None, COLLECTOR),
-    ("reports", "정기 리포트", "ChatGPT · 야후", None, ANALYST),
+    ("report_scheduler", "리포트 일정 확인", "데스크", None, ANALYST),
+    ("reports", "정기 리포트 생성", "ChatGPT · 야후", "report_scheduler", ANALYST),
+    ("report_delivery", "리포트 알림 발송", "Web Push", "report_scheduler", ANALYST),
     ("funds", "13F 기관 보유", "SEC EDGAR", None, COLLECTOR),
     ("scoring", "분석 채점", "야후", None, ANALYST),
     # #1005 the playbooks' live record read back from the scored runs where the scoring runs elsewhere - off in all

@@ -107,6 +107,37 @@ def test_one_failing_source_marks_only_its_line():
     assert by["sector_news"]["next_due"] == by["news"]["next_due"] and by["news"]["interval_sec"] == 60
 
 
+def test_part_can_keep_or_clear_its_deadline_independently_of_the_parent(monkeypatch):
+    now = datetime(2026, 11, 18, tzinfo=UTC)
+    jobs = Jobs(clock=lambda: now)
+    jobs.add("parent", "Parent", "test")
+    jobs.add("explicit", "Explicit", "test", parent="parent")
+    jobs.add("inherited", "Inherited", "test", parent="parent")
+    observations = []
+
+    async def step():
+        due = now + timedelta(minutes=30) if not observations else None
+        jobs.set_part_schedule("explicit", due)
+        return 60
+
+    async def observe_sleep(delay):
+        assert delay == 60
+        observations.append({row["name"]: (row["next_due"], row["interval_sec"]) for row in jobs.status()})
+        if len(observations) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(jobs_mod.asyncio, "sleep", observe_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(jobs.run_forever("parent", step, retry=60))
+
+    parent_schedule = ((now + timedelta(minutes=1)).isoformat(), 60)
+    assert observations == [
+        {"parent": parent_schedule, "explicit": ((now + timedelta(minutes=30)).isoformat(), 1800),
+         "inherited": parent_schedule},
+        {"parent": parent_schedule, "explicit": (None, None), "inherited": parent_schedule},
+    ]
+
+
 def test_a_pass_overdue_past_its_grace_is_stale_and_unstarted_jobs_are_off():
     now = [datetime(2026, 11, 18, 0, 0, tzinfo=UTC)]
     jobs = Jobs(clock=lambda: now[0])

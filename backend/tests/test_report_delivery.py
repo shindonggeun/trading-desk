@@ -71,6 +71,35 @@ def test_retry_survives_restart_and_preserves_attempt_count(engine):
     assert restarted.next_due(second_at) is None and restarted.claim(second_at) is None
 
 
+def test_status_snapshot_prioritizes_the_earliest_retry_and_omits_report_identity(engine):
+    queue = delivery.ReportDelivery(engine)
+    assert queue.status_snapshot() is None
+
+    def finish(report_id, outcome, at):
+        with engine.begin() as conn:
+            _report(conn, report_id, at)
+            delivery.enqueue(conn, report_id, 7, at)
+        queue.release(report_id, at)
+        assert queue.finish(queue.claim(at), outcome, at) == outcome
+
+    finish("earliest-retry", "retry", NOW)
+    finish("later-retry", "retry", NOW + timedelta(minutes=5))
+    finish("latest-accepted", "accepted", NOW + timedelta(minutes=10))
+    restarted = delivery.ReportDelivery(engine)
+    assert restarted.status_snapshot() == {
+        "status": "retry", "attempts": 1, "updated_at": NOW.isoformat(),
+        "retry_at": (NOW + timedelta(minutes=30)).isoformat(),
+    }
+
+    settled = NOW + timedelta(minutes=35)
+    for outcome in ("accepted", "failed"):
+        attempt = restarted.claim(settled)
+        assert restarted.finish(attempt, outcome, settled) == outcome
+    assert restarted.status_snapshot() == {
+        "status": "accepted", "attempts": 2, "updated_at": settled.isoformat(), "retry_at": None,
+    }
+
+
 def test_claim_is_exclusive_and_uncertain_send_is_not_replayed(engine):
     with engine.begin() as conn:
         _report(conn, "weekly")

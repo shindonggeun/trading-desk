@@ -38,8 +38,10 @@ def test_report_push_distinguishes_acceptance_retry_and_a_revoked_policy(respons
     assert seen == devices[:len(responses)]
 
 
-def test_late_weekend_slots_and_failed_push_recover_without_writing_again(db_url, monkeypatch):
-    clock = datetime(2026, 11, 21, 10, 5, tzinfo=report_plan.market_calendar.KST)
+@pytest.mark.parametrize("overlap", [False, True], ids=["late-weekend", "delivery-during-generation-backoff"])
+def test_late_weekend_slots_and_failed_push_recover_without_writing_again(db_url, monkeypatch, overlap):
+    kst = report_plan.market_calendar.KST
+    clock = datetime(2026, 11, 21, 6, 41, tzinfo=kst) if overlap else datetime(2026, 11, 21, 10, 5, tzinfo=kst)
 
     class Clock(datetime):
         @classmethod
@@ -47,11 +49,42 @@ def test_late_weekend_slots_and_failed_push_recover_without_writing_again(db_url
             return clock.astimezone(tz) if tz else clock.replace(tzinfo=None)
 
     scheduled = {}
+    registry = None
+    scheduler_name = None
+    run_forever = jobs.Jobs.run_forever
 
     def capture_job(_jobs, name, step, retry, failed=None):
-        if name == "reports":
-            scheduled[name] = step
+        nonlocal registry, scheduler_name
+        if name in ("reports", "report_scheduler"):
+            scheduled["reports"] = step
+            registry = _jobs
+            scheduler_name = name
+            registry.clock = lambda: clock.astimezone(UTC)
         return asyncio.Event().wait()
+
+    async def one_pass():
+        delay = None
+
+        async def step():
+            nonlocal delay
+            if delay is not None:
+                raise asyncio.CancelledError
+            delay = await scheduled["reports"]()
+            return delay
+
+        with pytest.raises(asyncio.CancelledError):
+            await run_forever(registry, scheduler_name, step, 0)
+        return delay
+
+    def read_status(client):
+        response = client.get("/api/status")
+        assert response.status_code == 200
+        return {job["name"]: job for job in response.json()["jobs"]}
+
+    def login(client):
+        assert client.post("/api/auth/login", json={
+            "username": "fixture-owner", "password": "fixture-password",
+        }).status_code == 204
 
     def no_model(_prompt):
         raise AssertionError("the fixture never calls a model")
@@ -111,12 +144,75 @@ def test_late_weekend_slots_and_failed_push_recover_without_writing_again(db_url
                         {"p256dh": "fixture", "auth": "fixture"}, user, {})
 
     with TestClient(first) as client:
-        for _ in range(4):
-            client.portal.call(scheduled["reports"])
-        assert saved_slots == ["weekly:2026-11-21", "daily:2026-11-20"]
-        assert [row[:2] for row in attempts] == [(slot, "fixture-owner") for slot in saved_slots]
-        with store.engine.connect() as conn:
-            assert conn.execute(select(report_deliveries.c.status, report_deliveries.c.attempts)).all() == [("retry", 1)] * 2
+        if overlap:
+            monkeypatch.setattr(registry, "_wait", lambda *_args: 0)
+            data_ready = False
+            assert client.portal.call(one_pass) == reports.RETRY_SEC
+            assert registry.get("reports").note == {"slot": "daily:2026-11-20", "outcome": "none"}
+            assert saved_slots == [] and attempts == []
+            clock += timedelta(minutes=30)
+            data_ready = True
+            client.portal.call(one_pass)
+            assert saved_slots == ["daily:2026-11-20"]
+            assert [row[0] for row in attempts] == saved_slots
+        else:
+            for _ in range(4):
+                client.portal.call(scheduled["reports"])
+            assert saved_slots == ["weekly:2026-11-21", "daily:2026-11-20"]
+            assert [row[:2] for row in attempts] == [(slot, "fixture-owner") for slot in saved_slots]
+            with store.engine.connect() as conn:
+                assert conn.execute(select(report_deliveries.c.status, report_deliveries.c.attempts)).all() == [("retry", 1)] * 2
+
+    if overlap:
+        clock = datetime(2026, 11, 21, 10, 5, tzinfo=kst)
+        data_ready = False
+        restarted = app()
+        store = restarted.state.pusher.store
+        with TestClient(restarted, base_url="https://testserver") as client:
+            login(client)
+            monkeypatch.setattr(registry, "_wait", lambda *_args: 0)
+            client.portal.call(one_pass)
+            first_status = read_status(client)
+            assert first_status["reports"]["state"] == "error"
+            assert first_status["report_delivery"]["note"]["status"] == "retry"
+            assert first_status["report_delivery"]["note"]["attempts"] == 2
+            assert first_status["report_delivery"]["note"]["retry_at"] == "2026-11-21T02:05:00+00:00"
+            clock += timedelta(minutes=30)
+            client.portal.call(one_pass)
+            failed = read_status(client)["reports"]
+            assert failed["note"] == {"slot": "weekly:2026-11-21", "outcome": "none"}
+            assert failed["next_due"] == "2026-11-21T02:35:00+00:00"
+            transport_result = 201
+            clock += timedelta(minutes=30)
+            client.portal.call(one_pass)
+            delivered = read_status(client)
+            assert delivered["reports"] == failed
+            assert delivered["report_delivery"]["state"] == "fresh"
+            assert delivered["report_delivery"]["note"]["status"] == "accepted"
+            assert delivered["report_delivery"]["note"]["attempts"] == 3
+            assert delivered["report_delivery"]["last_ok"] == "2026-11-21T02:05:00+00:00"
+            assert delivered["report_delivery"]["next_due"] is None
+            assert generation_attempts == ["daily", "daily", "weekly", "weekly"]
+            assert [row[0] for row in attempts] == ["daily:2026-11-20"] * 3
+        clock += timedelta(minutes=1)
+        final_app = app()
+        store = final_app.state.pusher.store
+        with TestClient(final_app, base_url="https://testserver") as client:
+            login(client)
+            monkeypatch.setattr(registry, "_wait", lambda *_args: 0)
+            client.portal.call(one_pass)
+            restored = read_status(client)
+            assert restored["reports"]["state"] == "error"
+            assert restored["report_delivery"]["note"] == delivered["report_delivery"]["note"]
+            assert restored["report_delivery"]["last_ok"] == delivered["report_delivery"]["last_ok"]
+            clock += timedelta(minutes=30)
+            data_ready = True
+            client.portal.call(one_pass)
+            final = read_status(client)
+            assert final["reports"]["state"] == "fresh"
+            assert final["reports"]["note"] == {"slot": "weekly:2026-11-21", "outcome": "made"}
+            assert [row[0] for row in attempts] == ["daily:2026-11-20"] * 3 + ["weekly:2026-11-21"]
+        return
 
     transport_result = 201
     clock += timedelta(minutes=30)
@@ -135,10 +231,13 @@ def test_late_weekend_slots_and_failed_push_recover_without_writing_again(db_url
         # must not restart generation while that slot is backing off.
         clock = datetime(2026, 11, 23, 9, 7, tzinfo=clock.tzinfo)
         data_ready = False
-        assert client.portal.call(scheduled["reports"]) == reports.RETRY_SEC
+        monkeypatch.setattr(registry, "_wait", lambda *_args: 0)
+        assert client.portal.call(one_pass) == reports.RETRY_SEC
+        assert registry.get("reports").last_error == "report none"
         data_ready = True
         clock += timedelta(minutes=5)
-        assert client.portal.call(scheduled["reports"]) == reports.RETRY_SEC - 300
+        assert client.portal.call(one_pass) == reports.RETRY_SEC - 300
+        assert registry.state(registry.get("reports"), registry.clock()) == "error"
         assert generation_attempts == ["weekly", "daily", "next_week"]
         clock += timedelta(minutes=25)
         for _ in range(3):

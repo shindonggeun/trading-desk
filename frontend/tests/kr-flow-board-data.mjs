@@ -99,10 +99,19 @@ export const kospiWithoutRanking = {
         : observation(last, 60_000_000_000, 12_000_000_000, 9_000_000_000);
       finalTrade.turnover.source = "kis";
       finalTrade.foreign_flow.source = "kis";
+      const mismatched = {
+        ...observation(holdingDate, 8_000_000_000, null, null),
+        participation_status: "scope_mismatch", imbalance_status: "scope_mismatch",
+        foreign_flow: {
+          ...metadata(holdingDate, "외국인 수급", "KRW", "scope_mismatch"),
+          source: "toss", venue: "nxt", buy_krw: null, sell_krw: null, net_krw: null,
+        },
+      };
       return {
         ...item, latest_ownership: previousOwnership,
         history: [
-          ...item.history.slice(0, -2),
+          ...item.history.slice(0, -3),
+          zeroTrade ? mismatched : item.history.at(-3),
           { ...item.history.at(-2), ownership: previousOwnership },
           finalTrade,
         ],

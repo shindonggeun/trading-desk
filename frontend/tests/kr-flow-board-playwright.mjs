@@ -79,6 +79,24 @@ try {
     assert.equal(await details.locator(".kr-flow-ownership-inline b").innerText(), "47.5%");
     assert.deepEqual(await details.locator(".kr-flow-basis").evaluateAll((lines) =>
       lines.map((line) => line.querySelector("time")?.dateTime)), [rankDate, holdingDate]);
+    const search = board.getByRole("searchbox", { name: "관심종목 검색" });
+    const jump = details.getByRole("button", { name: "삼성전자 관심종목 이력으로 이동" });
+    if (mobile) await jump.tap();
+    else await jump.press("Enter");
+    assert.equal(await search.inputValue(), "005930.KS");
+    const favoritesHeading = board.getByRole("heading", { name: "관심종목 22거래일" });
+    assert.equal(await favoritesHeading.evaluate((heading) => document.activeElement === heading), true);
+    assert.equal(await board.locator(".kr-flow-favorite").count(), 1);
+    await search.fill(" sk 하이닉스 ");
+    const skFavorite = board.locator(".kr-flow-favorite");
+    assert.match(await skFavorite.innerText(), /SK하이닉스/);
+    await skFavorite.getByText("SK하이닉스 거래일별 수치", { exact: true }).click();
+    const skOwnership = skFavorite.getByRole("region", { name: "외국인 지분율 원천" });
+    assert.match(await skOwnership.innerText(), /이전 지분율 0%/);
+    assert.equal(await skOwnership.locator("time").first().getAttribute("datetime"), holdingDate);
+    await search.fill("없는 종목");
+    await board.getByText("검색과 일치하는 관심종목이 없습니다.").waitFor();
+    await search.clear();
     const favorite = board.locator(".kr-flow-favorite").filter({ hasText: "삼성전자" });
     assert.match(await favorite.innerText(), /0(?:\.0+)?%/);
     await favorite.getByText("삼성전자 거래일별 수치", { exact: true }).click();
@@ -90,8 +108,10 @@ try {
     assert.equal(await chart.count(), 1);
     assert.equal(await analysis.count(), 1);
     assert.equal(await short.count(), 1);
+    await search.fill("005930");
     await board.getByRole("button", { name: "코스닥", exact: true }).click();
     await board.getByRole("heading", { name: /에코프로비엠.*247540\.KQ/ }).waitFor();
+    assert.equal(await search.inputValue(), "");
     assert.match(await indexCard.innerText(), /932\.51 포인트/);
     assert.match(await indexCard.innerText(), /전 거래일 대비\s+자료 없음/);
     assert.equal(await plot.count(), 0);
@@ -145,6 +165,32 @@ try {
         const day = (date) => stock.getByRole("row").filter({ has: page.getByRole("rowheader", { name: date, exact: true }) });
         assert.deepEqual(await day(confirmed).getByRole("cell").allTextContents(), [participation, imbalance, "자료 없음"]);
         assert.equal(await day(holding).getByRole("cell").last().innerText(), share);
+        const session = stock.getByLabel(`${name} 거래일`, { exact: true });
+        const ownership = stock.getByRole("region", { name: "외국인 지분율 원천" });
+        assert.equal(await session.inputValue(), confirmed);
+        assert.match(await ownership.innerText(), /선택 거래일 자료 없음/);
+        assert.match(await ownership.innerText(), new RegExp(`이전 지분율 ${share}`));
+        assert.equal(await ownership.locator("time").first().getAttribute("datetime"), holding);
+        assert.match(await ownership.innerText(), /한국투자증권.*공표/);
+        if (name === "삼성전자") {
+          const turnover = stock.getByRole("region", { name: "거래대금 원천" });
+          const foreignFlow = stock.getByRole("region", { name: "외국인 매매 원천" });
+          assert.match(await foreignFlow.innerText(), /매수 0원 · 매도 0원 · KRX/);
+          const gapDate = kospiFixture.sessions.at(-3);
+          const expectedSessions = [...kospiFixture.sessions].reverse();
+          assert.deepEqual(await session.getByRole("option").evaluateAll((options) => options.map(({ value }) => value)), expectedSessions);
+          assert.ok(Date.parse(holding) - Date.parse(gapDate) > 86_400_000);
+          await session.selectOption(gapDate);
+          assert.match(await turnover.innerText(), /원 · KRX/);
+          assert.match(await foreignFlow.innerText(), /NXT · 시장 범위 불일치/);
+          assert.match(await foreignFlow.innerText(), /토스증권/);
+          assert.match(await foreignFlow.innerText(), /집계 범위가 달라 참여율을 계산할 수 없습니다/);
+          assert.deepEqual(await day(gapDate).getByRole("cell").allTextContents(), ["시장 범위 불일치", "시장 범위 불일치", "자료 없음"]);
+          assert.doesNotMatch(await ownership.innerText(), /이전 지분율/);
+        }
+        await session.selectOption(holding);
+        assert.match(await ownership.innerText(), new RegExp(`선택 거래일 ${share}`));
+        assert.doesNotMatch(await ownership.innerText(), /이전 지분율/);
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     } else {

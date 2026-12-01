@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { flowAlertMarket, flowAlertRoute, krFlowLinks, opensMarketFlow, shortSaleFlowTicker } from "../src/krFlowLinks.ts";
-import { krFlowHistorySegments, krFlowPercent, krFlowScatter } from "../src/krFlowBoard.ts";
+import { krFlowHistorySegments, krFlowMatchesStock, krFlowPercent, krFlowPriorOwnership, krFlowScatter } from "../src/krFlowBoard.ts";
 import { flowFixtures } from "./kr-flow-board-data.mjs";
 
 test("종목별 공매도 주소는 국내 상장 종목만 열고 기존 장중 알림과 구분한다", () => {
@@ -68,4 +68,26 @@ test("표시 정밀도보다 작은 값과 실제 0을 같은 값으로 표시�
   assert.notEqual(krFlowPercent(0.004, true), "0%");
   assert.notEqual(krFlowPercent(-0.004, true), "0%");
   assert.notEqual(krFlowPercent(null), "0%");
+});
+
+test("관심종목 이름과 코드의 공백·대소문자를 정리해 찾는다", () => {
+  const [samsung, sk] = flowFixtures.kospi.favorites.items;
+  assert.equal(krFlowMatchesStock(samsung, " 삼성 전자 "), true);
+  assert.equal(krFlowMatchesStock(samsung, "005930.ks"), true);
+  assert.equal(krFlowMatchesStock(sk, "０００６６０"), true);
+  assert.equal(krFlowMatchesStock(sk, "005930"), false);
+  assert.equal(krFlowMatchesStock({ ...sk, name: null }, "000660"), true);
+});
+
+test("선택 거래일보다 앞선 지분율만 참고값으로 쓰고 정상 0을 보존한다", () => {
+  const { sessions, favorites } = flowFixtures.kospi;
+  const sk = favorites.items[1];
+  assert.equal(krFlowPriorOwnership(sk, sessions.at(-1))?.ratio_pct, 0);
+  assert.equal(krFlowPriorOwnership(sk, sk.latest_ownership.as_of), null);
+  assert.equal(krFlowPriorOwnership(sk, sessions[0]), null);
+  const earlier = { ...sk.latest_ownership, as_of: sessions[1], ratio_pct: 12 };
+  const withHistory = { ...sk, history: sk.history.map((row) =>
+    row.date === earlier.as_of ? { ...row, ownership: earlier } : row) };
+  assert.equal(krFlowPriorOwnership(withHistory, sessions[4]), earlier);
+  assert.equal(krFlowPriorOwnership(withHistory, sessions.at(-1))?.ratio_pct, 0);
 });

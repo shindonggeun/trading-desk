@@ -9,6 +9,7 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from desk import line_signals, market_calendar, notify, notify_channels
 from desk.api import create_app
@@ -90,28 +91,28 @@ def _run(watch, prices):
 
 
 @contextmanager
-def _mock_delivery(db_url, feed):
+def _mock_delivery(db_url, feed, *, status=200):
     requests = []
 
     def receive(request):
         requests.append(request)
-        return httpx.Response(200, json={"ok": True})
+        return httpx.Response(status, json={"ok": status == 200})
 
     settings = Settings(database_url=db_url, fake_runs=True, fake_delay=0,
                         public_url="", telegram_bot_token="", telegram_chat_id="")
     with httpx.Client(transport=httpx.MockTransport(receive)) as client:
         telegram = notify_channels.Telegram("fixture-token", CHAT, CHART_BASE, client)
 
-        def open_watch():
+        def open_app():
             # Use the real owner-aware dispatcher without starting the app lifespan.
             app = create_app(settings, runner=make_fake_runner(0), protect_run_reads=False)
             watch = app.state.line_watch
             watch.clock = lambda: feed.clock
             notify.install([telegram], app.state.notify_store)
-            return watch, app.state.notify_store
+            return app
 
         try:
-            yield open_watch, requests
+            yield open_app, requests
         finally:
             notify.install([], None)
 
@@ -130,8 +131,9 @@ def test_rule_change_during_fetch_cannot_send_a_stale_support_signal(db_url, mon
                  "line_id": "fixture", "at": bars[-1]["at"], "price": 101.0, "line_price": 100.0}]
 
     monkeypatch.setattr(line_signals, "detect", detect)
-    with _mock_delivery(db_url, feed) as (open_watch, requests):
-        watch, channels = open_watch()
+    with _mock_delivery(db_url, feed) as (open_app, requests):
+        app = open_app()
+        watch, channels = app.state.line_watch, app.state.notify_store
         try:
             Auth(watch.engine, timedelta(hours=1), timedelta(hours=1)).create_user("fixture-owner", "fixture-password")
             channels.set_prefs("telegram", True, {"line_signal": True, "tone_neutral": True})
@@ -170,8 +172,9 @@ def test_symbol_resistance_reaches_telegram_once_per_event(
     db_url, caplog, ticker, frame, source_tf, source_minutes, count, lag, label,
 ):
     feed = _FixedFeed(ticker, source_tf, source_minutes)
-    with _mock_delivery(db_url, feed) as (open_watch, requests):
-        watch, channels = open_watch()
+    with _mock_delivery(db_url, feed) as (open_app, requests):
+        app = open_app()
+        watch, channels = app.state.line_watch, app.state.notify_store
         try:
             Auth(watch.engine, timedelta(hours=1), timedelta(hours=1)).create_user("fixture-owner", "fixture-password")
             channels.set_prefs("telegram", True, {"line_signal": True, "tone_neutral": True})
@@ -206,7 +209,7 @@ def test_symbol_resistance_reaches_telegram_once_per_event(
             assert len(requests) == 1
             watch.engine.dispose()
 
-            watch, _ = open_watch()
+            watch = open_app().state.line_watch
             assert watch.owner_snapshot() == owner
             assert _run(watch, feed) == 0  # fresh scheduler, same DB and same event
             assert len(requests) == 1 and watch.recent(owner=owner) == [first]
@@ -250,6 +253,49 @@ def test_symbol_resistance_reaches_telegram_once_per_event(
             watch.engine.dispose()
 
 
+def test_complete_bar_is_recorded_when_the_channel_rejects_delivery(db_url, caplog):
+    feed = _FixedFeed("NQ=F", "5m", 5)
+    url = "/api/notify/line-watch"
+    with _mock_delivery(db_url, feed, status=403) as (open_app, requests):
+        app = open_app()
+        watch = app.state.line_watch
+        client = TestClient(app, base_url="https://testserver")
+        try:
+            Auth(watch.engine, timedelta(hours=1), timedelta(hours=1)).create_user("fixture-owner", "fixture-password")
+            login = client.post("/api/auth/login", json={"username": "fixture-owner", "password": "fixture-password"})
+            assert login.status_code == 204
+            app.state.notify_store.set_prefs("telegram", True, {"line_signal": True, "tone_neutral": True})
+            saved = client.put(url, json={"enabled": True, "rules": [
+                {"ticker": "NQ=F", "timeframes": ["10m"], "side": "resistance", "enabled": True},
+            ]})
+            assert saved.status_code == 200
+            assert saved.json()["recent"] == []
+
+            feed.move(FIRST_TOUCH, 10)
+            feed.missing_member = True
+            assert _run(watch, feed) == 0
+            assert client.get(url).json()["recent"] == [] and not requests
+
+            feed.missing_member = False
+            feed.clock += timedelta(seconds=line_signals.TICK_SEC)
+            assert _run(watch, feed) == 1  # persisted signal count, regardless of the channel outcome
+            assert len(requests) == 1
+            assert any(record.name == "desk.notify" and record.getMessage().endswith("failed: telegram 403")
+                       for record in caplog.records)
+
+            recorded, = client.get(url).json()["recent"]
+            start, end = feed.windows[FIRST_TOUCH]
+            assert recorded["rule"] == "touch_resistance" and recorded["at"] == start.isoformat()
+            assert f"확정 봉 마감 {end.isoformat()} · 원천 yahoo" in recorded["text"]
+            exact = client.get(url, params={"signal_id": recorded["signal_id"]})
+            assert exact.json()["signal"] == {
+                key: recorded[key] for key in ("ticker", "timeframe", "line_price", "at")
+            }
+        finally:
+            client.close()
+            watch.engine.dispose()
+
+
 def test_nq_hourly_touch_before_break_and_confirmed_breakout_after_reopen(db_url):
     class Feed:
         clock = datetime(2026, 11, 17, 22, 10, 19, tzinfo=UTC)
@@ -273,8 +319,9 @@ def test_nq_hourly_touch_before_break_and_confirmed_breakout_after_reopen(db_url
             return {"bars": self.rows, "source": "yahoo", "fetched_at": (self.clock - self.fetch_age).isoformat()}
 
     feed = Feed()
-    with _mock_delivery(db_url, feed) as (open_watch, requests):
-        watch, channels = open_watch()
+    with _mock_delivery(db_url, feed) as (open_app, requests):
+        app = open_app()
+        watch, channels = app.state.line_watch, app.state.notify_store
         try:
             Auth(watch.engine, timedelta(hours=1), timedelta(hours=1)).create_user("fixture-owner", "fixture-password")
             channels.set_prefs("telegram", True, {"line_signal": True, "tone_neutral": True})

@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 from concurrent.futures import Future
 from datetime import date, datetime, timedelta
+from itertools import groupby
 from threading import Lock
 
 from . import flow_intraday, market_calendar, program_trade
@@ -158,38 +159,44 @@ def in_alert_window(at: datetime) -> bool:
 
 def turns(points: list[dict], band: dict | None = None) -> list[dict]:
     """The program turns that can appear on the chart, oldest first."""
-    points = [point for point in points if program_trade.hours(datetime.fromisoformat(point["at"]))]
+    points = [point for point in points if program_trade.hours(flow_intraday._at(point))]
     band = band or DEFAULT
     out = []
-    for market in MARKETS:
-        for who in WHO:
-            for t in flow_intraday.turns(points, market, who, band=band.get((market, who), DEFAULT[(market, who)]),
-                                         hold=HOLD):
-                if in_alert_window(datetime.fromisoformat(t["t"])):
-                    out.append(t)
+    for _, group in groupby(points, key=lambda point: flow_intraday._at(point).date()):
+        session = list(group)
+        for market in MARKETS:
+            for who in WHO:
+                candidates = flow_intraday.turns(
+                    session, market, who, band=band.get((market, who), DEFAULT[(market, who)]),
+                    hold=HOLD, distinct_minutes=True,
+                )
+                out.extend(t for t in candidates if in_alert_window(datetime.fromisoformat(t["t"])))
     return sorted(out, key=lambda t: t["t"])
 
 
 def judge(points: list[dict], band: dict | None = None) -> list[dict]:
-    """The program turns found lately at the latest snapshot of each market, as alerts."""
-    found = turns(points, band)
+    """Recent turns for market and class values present in the latest stored snapshot."""
+    if not points:
+        return []
+    latest = points[-1]
+    last = flow_intraday._at(latest)
+    session = [point for point in points if flow_intraday._at(point).date() == last.date()]
+    found = turns(session, band)
     out = []
     for market in MARKETS:
+        current = (latest.get("program") or {}).get(market) or {}
         mine = [t for t in found if t["market"] == market]
-        s = flow_intraday.series(points, market, need=flow_intraday.CLASSES + flow_intraday.PROGRAM)
-        if not mine or not s:
-            continue
-        last = s[-1][0]
         totals = [t for t in mine if t["who"] == "program_total"]
         for turn in mine:
             t = datetime.fromisoformat(turn["t"])
-            if last - t > timedelta(minutes=RECENT_MIN):
+            program_class = turn["who"].removeprefix("program_")
+            if current.get(program_class) is None or last - t > timedelta(minutes=RECENT_MIN):
                 continue
             paired = [x for x in totals if x["kind"] == turn["kind"]
                       and abs(datetime.fromisoformat(x["t"]) - t) <= timedelta(minutes=PAIR_MIN)]
             if turn["who"] == "program_non_arbitrage" and paired:
                 continue                 # said with the total
-            foreign = _foreign_at(points, market, t)
+            foreign = _foreign_at(session, market, t)
             alert = {"kind": "program_alert", "rule": turn["kind"], "market": market, "who": ALERT_WHO[turn["who"]],
                      "severity": "caution", "t": t.isoformat(timespec="seconds"), "value": round(turn["value"], 2),
                      "prev": None if foreign is None else round(foreign, 2)}

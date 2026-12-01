@@ -1195,13 +1195,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 view = await futures.get(fresh=True)
                 # after the futures read: a KIS token refreshed on a 401 is that (unbounded) call's to do
                 program = await program_now(moment)
-                await program_latest.record(view, spot, program)
+                stored = await program_latest.record(view, spot, program)
                 try:                     # #361: a push problem never stops the snapshots
                     await asyncio.to_thread(app.state.flow_alerts.after_snapshot, futures_history.intraday)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("flow turn alerts failed: %s", exc)
                 try:                     # #579 the flow shifts, the same way
-                    await asyncio.to_thread(app.state.market_alerts.after_snapshot, futures_history)
+                    await asyncio.to_thread(app.state.market_alerts.after_snapshot, futures_history,
+                                            program_recorded=stored)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("flow shift alerts failed: %s", exc)
                 if closing_window(moment):

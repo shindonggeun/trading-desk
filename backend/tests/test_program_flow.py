@@ -299,3 +299,74 @@ def test_program_alert_is_a_push_kind():
     from desk import push
 
     assert "program_alert" in push.KINDS
+
+
+def test_previous_session_cannot_seed_first_market_side():
+    previous = [{**p, "at": (datetime.fromisoformat(p["at"]) - timedelta(days=1)).isoformat()}
+                for p in _day([-700, -710, -720], start=(15, 10))]
+    current = _day([700, 710, 720], start=(9, 5))
+    assert program_flow.turns(previous + current) == []
+    assert program_flow.judge(previous + current) == []
+
+
+def test_repeated_rows_in_one_minute_do_not_complete_the_hold():
+    points = _day([-700, -710, -720], start=(9, 0))
+    first = _p(9, 5, 600)
+    copies = [{**first, "at": (datetime.fromisoformat(first["at"]) + timedelta(seconds=delta)).isoformat()}
+              for delta in (10, 20)]
+    assert program_flow.judge([*points, first, *copies]) == []
+    following = [_p(9, 6, 650), _p(9, 7, 700)]
+    alert, = program_flow.judge([*points, first, *copies, *following])
+    assert alert["t"] == datetime.fromisoformat(_at(9, 7)).astimezone(program_flow.KST).isoformat()
+
+    corrected = {**_p(9, 5, -650), "at": copies[-1]["at"]}
+    assert program_flow.judge([*points, first, copies[0], corrected, *following]) == []
+
+
+def test_missing_latest_program_sample_does_not_replay_that_markets_turn():
+    kospi = _day(SELL_THEN_BUY)
+    kosdaq = _day([None], start=(9, 10), market="kospi")
+    kosdaq[0]["program"]["kosdaq"] = {"total": 300, "non_arbitrage": 200, "arbitrage": 100}
+    assert program_flow.judge(kospi)
+    assert program_flow.judge(kospi + kosdaq) == []
+    assert program_flow.judge(kospi + kosdaq + [_p(9, 11, 710)])
+
+
+def test_corrected_timestamp_in_same_minute_does_not_send_again_after_restart(db_url):
+    from desk.db import make_engine, migrate
+
+    migrate(db_url)
+    engine = make_engine(db_url)
+    sent = []
+
+    def capture(*_args, **kwargs):
+        sent.append(kwargs["payload"])
+    try:
+        alert, = program_flow.judge(_day(SELL_THEN_BUY))
+        assert market_alerts.MarketAlerts(engine, send_notice=capture).dispatch([alert])
+        shifted = datetime.fromisoformat(alert["t"]) + timedelta(seconds=20)
+        restored = market_alerts.MarketAlerts(engine, send_notice=capture)
+        assert restored.dispatch([{**alert, "t": shifted.isoformat()}]) == []
+        assert len(sent) == 1
+    finally:
+        engine.dispose()
+
+
+def test_unsaved_sample_does_not_rejudge_program_but_keeps_other_alerts(monkeypatch):
+    from types import SimpleNamespace
+
+    ledger = market_alerts.MarketAlerts(None)
+    points = _day(SELL_THEN_BUY)
+    history = SimpleNamespace(intraday=lambda _day: points)
+    shift = {"kind": "flow_shift"}
+    monkeypatch.setattr(ledger, "limits", lambda *_: {})
+    monkeypatch.setattr(ledger, "warn_history", lambda *_: {})
+    monkeypatch.setattr(market_alerts.flow_shift, "judge", lambda *_: [shift])
+    monkeypatch.setattr(market_alerts.flow_warn, "judge", lambda *_: [])
+    monkeypatch.setattr(ledger, "dispatch", lambda alerts: alerts)
+
+    def unexpected(*_):
+        pytest.fail("unsaved snapshot must not read program thresholds")
+
+    monkeypatch.setattr(ledger, "program_bands", unexpected)
+    assert ledger.after_snapshot(history, date(2026, 11, 10), program_recorded=False) == [shift]

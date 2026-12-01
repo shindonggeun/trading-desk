@@ -94,6 +94,11 @@ def admit(alert: dict, day: list[dict], before: list[dict] = ()) -> bool:
             return False
         paired_codes = program_flow.ALERT_WHO.values()
         at = datetime.fromisoformat(alert["t"])
+        minute = at.astimezone(KST).replace(second=0, microsecond=0)
+        if any(a["rule"] == alert["rule"]
+               and datetime.fromisoformat(a["t"]).astimezone(KST).replace(second=0, microsecond=0) == minute
+               for a in same):
+            return False
         if alert["who"] in paired_codes and any(
             a["who"] in paired_codes and a["who"] != alert["who"] and a["rule"] == alert["rule"]
             and abs(datetime.fromisoformat(a["t"]) - at) <= timedelta(minutes=program_flow.PAIR_MIN)
@@ -288,7 +293,7 @@ class MarketAlerts:
             self._load(history, day)
         return program_flow.bands_for(history, day)
 
-    def after_snapshot(self, history, day: date | None = None) -> list[dict]:
+    def after_snapshot(self, history, day: date | None = None, *, program_recorded: bool = True) -> list[dict]:
         """The snapshot loop calls this after each record (desk.futures_history ``history``)."""
         day = day or datetime.now(KST).date()
         points = history.intraday(day)
@@ -299,10 +304,11 @@ class MarketAlerts:
             alerts += flow_warn.judge(points, self.warn_history(history, day))
         except Exception:
             log.exception("flow warn judge failed")
-        try:                     # #743 nor in the program turns
-            alerts += program_flow.judge(points, self.program_bands(history, day)["band"])
-        except Exception:
-            log.exception("program turn judge failed")
+        if program_recorded:
+            try:                 # #743 nor in the program turns
+                alerts += program_flow.judge(points, self.program_bands(history, day)["band"])
+            except Exception:
+                log.exception("program turn judge failed")
         return self.dispatch(alerts)
 
     def nq_pass(self, bars: list[dict], now: datetime | None = None, *,

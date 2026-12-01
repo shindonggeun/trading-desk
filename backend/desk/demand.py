@@ -65,6 +65,7 @@ Batch = Callable[[list[str]], Awaitable[set[str]]]
 # True inside an HTTP request (ScreenReads): only a screen's reads are wanted
 SCREEN: ContextVar[bool] = ContextVar("desk_demand_screen", default=False)
 _PASS_READS: ContextVar[dict[Hashable, asyncio.Future] | None] = ContextVar("desk_demand_pass_reads", default=None)
+_READ_DEADLINE: ContextVar[float | None] = ContextVar("desk_demand_read_deadline", default=None)
 _T = TypeVar("_T")
 
 _lock = threading.Lock()
@@ -160,8 +161,13 @@ def _valid(value: object) -> dict[str, list[str]]:
 
 async def read() -> dict[str, list[str]]:
     """collector: the wanted keys in supported namespaces. Malformed supported entries invalidate the set."""
+    wanted, _ = await _read_lease()
+    return wanted
+
+
+async def _read_lease() -> tuple[dict[str, list[str]], float]:
     hit = await shared_cache.aget(WANT_NS, WANT_KEY)
-    return _valid(hit[0]) if hit else {}
+    return (_valid(hit[0]), hit[2]) if hit else ({}, 0.0)
 
 
 def in_pass() -> bool:
@@ -173,8 +179,14 @@ async def once_per_pass(key: Hashable, fetch: Callable[[], Awaitable[_T]]) -> _T
     reads = _PASS_READS.get()
     if reads is None:
         return await fetch()
+
+    async def bounded() -> _T:
+        # Shield individual waiters, but stop their common request at the same lease deadline.
+        async with asyncio.timeout_at(_READ_DEADLINE.get()):
+            return await fetch()
+
     if key not in reads:
-        reads[key] = asyncio.ensure_future(fetch())
+        reads[key] = asyncio.create_task(bounded())
     return await asyncio.shield(reads[key])
 
 
@@ -202,7 +214,11 @@ async def serve(handlers: dict[str, Handler], *, batch: dict[str, Batch] | None 
     if not serving():
         return 0
     batch = batch or {}
-    wanted = await read()
+    loop = asyncio.get_running_loop()
+    lease_read_at = loop.time()
+    wanted, lease_left = await _read_lease()
+    # Use the TTL observed by this pass. Starting at the Redis read is conservative across round trips.
+    estimate_deadline = lease_read_at + lease_left
     now = time.monotonic()
     with _lock:
         live = {(ns, k) for ns, ks in wanted.items() for k in ks}
@@ -222,15 +238,24 @@ async def serve(handlers: dict[str, Handler], *, batch: dict[str, Batch] | None 
         async with gate:
             if time.monotonic() - started > PASS_SEC:
                 return                                     # the next pass takes it (still due)
+            deadline = estimate_deadline if ns == "estimate" else None
+            if deadline is not None and loop.time() >= deadline:
+                return
+            token = _READ_DEADLINE.set(deadline)
             try:
-                await asyncio.wait_for(handlers[ns](key), HANDLER_SEC)
+                async with asyncio.timeout_at(deadline):
+                    await asyncio.wait_for(handlers[ns](key), HANDLER_SEC)
             except Exception as exc:  # noqa: BLE001 - one key failing leaves the others; the api falls back
+                if deadline is not None and loop.time() >= deadline:
+                    return                                 # expired demand is not a failure of the source
                 with _lock:
                     n = _fails[(ns, key)] = _fails.get((ns, key), 0) + 1
                     _due[(ns, key)] = time.monotonic() + min(BACKOFF_MAX_SEC, EVERY[ns] * 2 ** n)
                     _stats["failed"] += 1
                 log.info("demand: %s fetch failed: %s", ns, type(exc).__name__)
                 return
+            finally:
+                _READ_DEADLINE.reset(token)
             with _lock:
                 _fails.pop((ns, key), None)
                 # #999 the period runs from the pass's start, not this fetch's end: a key served late in a long

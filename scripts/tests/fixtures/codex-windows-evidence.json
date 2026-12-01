@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "kind": "synthetic",
+  "platform": "windows",
+  "disposable_windows_confirmed": true,
+  "isolated_state_confirmed": true,
+  "supervisor": {
+    "thread_id": "supervisor",
+    "source": "vscode",
+    "turn_id": "owner-turn",
+    "started_at": "2026-12-01T06:00:00Z",
+    "finished_at": "2026-12-01T06:01:00Z",
+    "observed_until": "2026-12-01T06:01:30Z",
+    "report_items_in_turn": 0,
+    "new_report_turns": 0
+  },
+  "workers": [
+    {
+      "thread_id": "s1",
+      "source": "cli",
+      "before_status": "idle",
+      "target_thread_id": "s1",
+      "receipt_turn_id": "worker-turn-1",
+      "displayed_turn_id": "worker-turn-1",
+      "message_id": "assignment-1",
+      "displayed_id": "assignment-1",
+      "inbox_id": "assignment-1",
+      "ack_id": "assignment-1",
+      "transport": "live_accepted",
+      "ack_state": "received"
+    },
+    {
+      "thread_id": "s2",
+      "source": "vscode",
+      "before_status": "active",
+      "target_thread_id": "s2",
+      "receipt_turn_id": "worker-turn-2",
+      "displayed_turn_id": "worker-turn-2",
+      "prior_turn_id": "worker-turn-2",
+      "message_id": "assignment-2",
+      "displayed_id": "assignment-2",
+      "inbox_id": "assignment-2",
+      "ack_id": "assignment-2",
+      "transport": "live_accepted",
+      "ack_state": "received"
+    }
+  ],
+  "reports": [
+    {
+      "sender_thread_id": "s1",
+      "inbox_sender_thread_id": "s1",
+      "legacy_live": false,
+      "sent_at": "2026-12-01T06:00:10Z",
+      "active_turn_id_at_send": "owner-turn",
+      "message_id": "report-1",
+      "inbox_id": "report-1",
+      "transport": "inbox_only",
+      "ack_sequence": [
+        "received",
+        "started",
+        "completed"
+      ],
+      "reopened_id": "report-1",
+      "reopened_state": "completed",
+      "ack_id": "report-1",
+      "inbox_state": "pending"
+    },
+    {
+      "sender_thread_id": "s2",
+      "inbox_sender_thread_id": "s2",
+      "legacy_live": true,
+      "sent_at": "2026-12-01T06:00:20Z",
+      "active_turn_id_at_send": "owner-turn",
+      "message_id": "report-2",
+      "inbox_id": "report-2",
+      "transport": "inbox_only",
+      "ack_sequence": [
+        "received",
+        "started",
+        "completed"
+      ],
+      "reopened_id": "report-2",
+      "reopened_state": "completed",
+      "ack_id": "report-2",
+      "inbox_state": "pending"
+    }
+  ]
+}

@@ -119,6 +119,38 @@ python -B -X utf8 scripts/codex_team.py send supervisor --from-role S2 --live --
 새 격리 상태 경로와 고유 시험 문구로 반복한다. 감독 요청 실행 시간과 발신 시각의 겹침을 확인할 수 없으면
 활성 사용자 turn 검증은 미확인으로 남긴다.
 
+### 승인된 Windows 관측의 오프라인 대조
+
+별도로 지정된 폐기용 감독 창 하나와 작업자 창 두 개를 사용한다. 세 창에 Windows IDE와 CLI가
+모두 포함되고 작업자 배정은 하나가 유휴, 다른 하나가 실행 중이어야 한다. 감독에게 일반 보고와
+기존 `--live` 보고를 하나씩 보내는 절차는 위와 같다. 각 발신, 선택한 창, 수신 inbox 및 ack를
+하나의 폐기용 시험에서 대조하고 아래 구조로 승인된 요약을 만든다.
+
+```powershell
+python -B -X utf8 scripts/check_codex_windows_evidence.py scripts/tests/fixtures/codex-windows-evidence.json
+python -B -X utf8 scripts/check_codex_windows_evidence.py '<승인된-관측-요약.json>'
+```
+
+| 항목 | 기록할 증거 |
+| --- | --- |
+| 요약 | `schema_version: 1`, `platform: "windows"`. 승인된 실측은 `kind: "observed"`, 연습 자료는 `"synthetic"`. 기존 창과 분리된 세 시험 창을 각 창의 UUID로 대조했을 때만 `disposable_windows_confirmed: true`, 별도 팀 DB 확인 뒤에만 `isolated_state_confirmed: true`로 표시한다. |
+| `supervisor` | 관찰한 `thread_id`, `source` (`vscode` 또는 `cli`), 사용자 요청의 `turn_id`, 요청 `started_at`·`finished_at`, 종료 뒤 화면 확인의 마지막 시각 `observed_until`. 기존 turn에 보인 보고 항목 수 `report_items_in_turn`와 새로 열린 보고 turn 수 `new_report_turns`를 각각 적는다. 값 0은 실제로 그 구간을 관찰했을 때만 사용한다. |
+| `workers` | 두 창의 `thread_id`·`source`, 전송 직전의 `before_status` (`idle` 또는 `active`), 발신 수락증의 `target_thread_id`·`receipt_turn_id`, 수신 창의 `displayed_turn_id`. 실행 중 사례는 전송 전에 본 `prior_turn_id`도 포함한다. 발신 메시지 ID, 창에 표시된 ID, 수신 inbox ID, ack 대상 ID를 각각 `message_id`·`displayed_id`·`inbox_id`·`ack_id`에 기록하고, inbox의 `transport` 및 수신 직후 `ack_state`를 붙인다. |
+| `reports` | 두 작업자의 `sender_thread_id`와 inbox의 발신 역할에 바인딩된 `inbox_sender_thread_id`, 기존 `--live` 사용 여부 `legacy_live`, 발신 시각 `sent_at` 및 해당 순간 감독의 `active_turn_id_at_send`. 발신 ID `message_id`·감독 최초 조회의 `inbox_id`·`transport`·`inbox_state`, 실제 `ack_id`와 `ack_sequence`, 다시 조회한 `reopened_id`와 `reopened_state`를 기록한다. |
+
+시각은 오프셋이 붙은 ISO 8601 형식으로 적는다. 같은 ID는 일관된 별칭으로 치환할 수 있다.
+원시 채팅, 프롬프트, 자격 정보, 실제 작업자 경로는 요약에 포함하지 않는다. 정보를 관찰하지 못했다면
+해당 필드를 생략한다. 검사기는 UTF-8 JSON 한 파일을 읽고 결과 JSON을 표준 출력에 쓴다. 앱 서버나
+팀 DB를 열지 않으며 창이나 역할을 만들지 않는다.
+
+- 종료 코드 0, `match`: 기록된 연결·시각·무주입·수신 및 ack가 서로 일치한다.
+- 종료 코드 1, `mismatch`: 보고가 보였거나 ID·턴·저장 또는 ack가 모순된다.
+- 종료 코드 2, `unverified`: 자료, 필수 관측 또는 확인이 빠졌거나 입력 형식이 잘못됐다.
+
+`issues`는 확인할 필드만 출력한다. `synthetic` 일치는 실행 예제이고, `observed` 일치는 입력 기록의
+대조 결과다. 승인된 원본과 사람이 확인한 실제 창은 별도로 필요하다. 자동 회귀의 모의 프레임과 이 검사기의
+합성 예제는 서로 다른 증거이며 실제 Windows 사용자 turn을 관찰한 결과를 대신할 수 없다.
+
 ### 자동 회귀의 범위
 
 `scripts`에서 `python -B -X utf8 -m unittest test_codex_live test_codex_team -q`를 실행한다. 가짜 App Server와 격리 DB를 사용해 같은 이름·경로의 CLI와 IDE 중 바인딩한 UUID로 전달하는지, 유휴 `turn/start`·실행 중 `turn/steer` 요청, 미지원 API의 원인과 inbox 상태, 수신 ack 및 중복 차단을 확인한다. 감독 수신은 기존 `--live` 호출에도 서버 연결이 없고 전경 큐가 보고를 가져가지 않으며, 다시 읽어도 ID와 ack가 유지되는지 검증한다. Windows에서 실행해도 실제 IDE·CLI 창의 표시, 유효 정책, 승인 요청, 수신 작업의 파일 쓰기는 수동 시험에서 확인한다.

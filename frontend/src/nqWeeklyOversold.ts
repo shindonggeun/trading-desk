@@ -126,6 +126,18 @@ export type NqOversoldDelivery = {
   retry_at: string | null;
 };
 
+export const NQ_DELIVERY_LABEL: Record<NqOversoldDelivery["status"], string> = {
+  pending: "대기", sending: "발송 중", sent: "발송 요청 수락", unknown: "결과 미확인 · 자동 재발송 중지",
+  failed: "실패", expired: "발송 기한 종료", superseded: "규칙 변경으로 종료", rate_limited: "요청 제한 · 재시도 대기",
+  rate_limit_exhausted: "요청 제한 · 재시도 종료", unavailable: "채널 미확인", disabled: "채널 설정 꺼짐", needs_reconnect: "재연결 필요",
+};
+
+export function nqMarkerCopy(view: Pick<NqWeeklyOversoldView, "can_edit" | "deliveries">): string {
+  const observation = "과거 표식은 현재 규칙으로 확정 주봉을 재계산한 관찰이에요.";
+  return view.can_edit && view.deliveries.length > 0
+    ? `${observation} 당시 발송은 최근 발송 기록에서 확인해요.` : observation;
+}
+
 export interface NqWeeklyOversoldView extends NqWeeklyOversoldSaved {
   method_version: string;
   can_edit: boolean;

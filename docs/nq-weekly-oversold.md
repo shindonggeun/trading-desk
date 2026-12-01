@@ -12,7 +12,7 @@ Yahoo의 NQ=F 주봉 최대 120개를 사용한다. 조회한 원천을 사용�
 | `current` | `matched`(확정 충족), `not_matched`(확정 미충족), `pending`(확정 대기), `unavailable`(판정 불가). `reason`으로 자료 부족·지연·원천 등의 사유를 표시한다. `forming_week`은 진행 주를 따로 표시한다. |
 | `current.week`, `evidence` | 뉴욕 월요일 거래주, UTC 마감·확정 기준·조회 시각, 원천. RSI 실제값과 기준을 포함한다. 가격 근거는 `bollinger`, `channel`, `fib`의 지지 수준·판정 상태·실제 저가·종가·허용 범위다. |
 | `markers[]`, `study` | 현재 규칙으로 조회 시 재계산한 과거 충족 주와 4주·12주 결과. `edge`는 직전 주가 유효 미충족이었음을 나타낸다. 표시 범위 및 표본 수를 함께 표시한다. |
-| `channels[]`, `deliveries[]` | 소유자에게만 텔레그램의 연결 가능 상태와 최근 발송 결과·시도 횟수·다음 재시도 시각을 제공한다. `needs_reconnect`는 응답 형태를 지키려고 남긴 필드로 늘 `false`다(#986). 다른 세션에는 빈 배열을 반환한다. |
+| `channels[]`, `deliveries[]` | 소유자에게만 텔레그램의 연결 상태와 최근 발송 결과·시도 횟수·다음 재시도 시각을 제공한다. `sent`는 화면에서 ‘발송 요청 수락’으로 표시하며 실제 기기 수신은 텔레그램에서 확인한다. `needs_reconnect`는 호환 필드이며 늘 `false`다(#986). 다른 세션은 빈 배열을 받고 화면에서 발송 기록 안내도 보이지 않는다. |
 
 `PUT /api/nq/weekly-oversold/settings`는 소유자만 사용할 수 있다. 전체 설정을 저장하고
 `settings`와 `revision`을 반환한다. 다음 예시는 초기값이다.

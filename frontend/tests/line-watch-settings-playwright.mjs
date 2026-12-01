@@ -101,11 +101,45 @@ async function allowsDisablingWhileDraftIsUnsaved(browser) {
   console.log("390px · an active common watch can be disabled with a pending draft");
 }
 
+async function describesRecordedSignalWithoutPromisingDelivery(browser, width) {
+  const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390, serviceWorkers: "block" });
+  try {
+    await context.route(url => url.origin !== server.origin, route => route.abort("blockedbyclient"));
+    const page = await context.newPage();
+    const signal = {
+      signal_id: 42, ticker: "NQ=F", timeframe: "10m", event: "touch", rule: "touch_resistance",
+      line_id: "fixture-resistance", trade_date: "2026-11-17", at: "2026-11-17T13:00:00Z",
+      recorded_at: "2026-11-17T13:20:25Z", price: 101, line_price: 102,
+      text: "저항 · 참고 | NQ=F 10분봉\n선 102 · 관측가 101",
+    };
+    let recent = [signal];
+    await page.route(server.origin + watchPath, route => route.fulfill({ json: { ...common, recent } }));
+    await page.route(server.origin + "/api/notify/channels", route => route.fulfill({ status: 503, json: {} }));
+    await page.goto(server.origin + "/#/settings");
+    const panel = page.locator(".line-watch");
+    const link = panel.getByRole("link", { name: /저항 · 참고 \| NQ=F 10분봉/ });
+    await link.waitFor();
+    assert.match(await link.getAttribute("href"), /[?&]signal_id=42(?:&|$)/);
+    await panel.locator(".line-watch-delivery dd").first().filter({ hasText: /^상태 확인 불가$/ }).waitFor();
+    const headings = await panel.getByRole("heading").allTextContents();
+    assert.ok(headings.includes("최근 기록된 선 신호"), JSON.stringify(headings));
+    await panel.getByText("알림 수신 여부는 연결된 채널에서 확인해 주세요.", { exact: true }).waitFor();
+
+    recent = [];
+    await page.reload();
+    await panel.getByText("아직 기록된 차트 선 신호가 없어요.", { exact: true }).waitFor();
+  } finally {
+    await context.close();
+  }
+  console.log(width + "px · a recorded signal does not imply delivery");
+}
+
 try {
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     for (const width of [390, 1440]) await rejectsEnablingCommonWhileDraftIsUnsaved(browser, width);
     await allowsDisablingWhileDraftIsUnsaved(browser);
+    for (const width of [390, 1440]) await describesRecordedSignalWithoutPromisingDelivery(browser, width);
   } finally {
     await browser.close();
   }

@@ -243,31 +243,33 @@ function DeliveryStatus({ signal }: { signal?: AbortSignal }) {
 }
 
 function RecentSignals({ recent }: { recent: LineWatch["recent"] }) {
-  if (!recent.length) return <p className="muted small">아직 보낸 차트 선 알림이 없어요.</p>;
   return (
     <section>
-      <h3>최근 보낸 선 알림</h3>
-      <ol className="line-watch-recent">
-        {recent.slice(0, 8).map(signal => {
-          const { title, body } = splitText(signal.text);
-          const fallback = chartFallbackLabel(signal.timeframe);
-          const stamp = signalDateTime(signal);
-          const shownDate = stamp && Number.isFinite(Date.parse(stamp))
-            ? RECENT_DATE.format(new Date(stamp))
-            : signal.trade_date.slice(5);
-          return (
-            <li key={signalKey(signal)}>
-              <LineSignalLink signal={signal}>
-                <time className="muted small" dateTime={stamp}>
-                  {shownDate} {kstHhmm(signalTime(signal))} {signal.recorded_at ? "기록" : "봉 기준"}
-                </time>{" "}<strong>{title}</strong>
-              </LineSignalLink>
-              {fallback && <span className="muted small line-watch-fallback">{fallback}</span>}
-              {body && <span className="muted small"> {body.split("\n")[0]}</span>}
-            </li>
-          );
-        })}
-      </ol>
+      <h3>최근 기록된 선 신호</h3>
+      <p className="muted small">알림 수신 여부는 연결된 채널에서 확인해 주세요.</p>
+      {!recent.length ? <p className="muted small">아직 기록된 차트 선 신호가 없어요.</p> : (
+        <ol className="line-watch-recent">
+          {recent.slice(0, 8).map(signal => {
+            const { title, body } = splitText(signal.text);
+            const fallback = chartFallbackLabel(signal.timeframe);
+            const stamp = signalDateTime(signal);
+            const shownDate = stamp && Number.isFinite(Date.parse(stamp))
+              ? RECENT_DATE.format(new Date(stamp))
+              : signal.trade_date.slice(5);
+            return (
+              <li key={signalKey(signal)}>
+                <LineSignalLink signal={signal}>
+                  <time className="muted small" dateTime={stamp}>
+                    {shownDate} {kstHhmm(signalTime(signal))} {signal.recorded_at ? "기록" : "봉 기준"}
+                  </time>{" "}<strong>{title}</strong>
+                </LineSignalLink>
+                {fallback && <span className="muted small line-watch-fallback">{fallback}</span>}
+                {body && <span className="muted small"> {body.split("\n")[0]}</span>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
     </section>
   );
 }

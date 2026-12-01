@@ -188,3 +188,36 @@ def test_capture_rejects_duplicate_session_date_keys():
     raw = b'{"schema_version":1,"records":[{"symbol":"SOXL","date":"2009-11-05","date":"2024-11-05"}]}'
     with pytest.raises(ValueError, match="duplicate JSON key"):
         capture.load_captures(raw)
+
+
+def test_pinned_replay_skips_an_unfillable_open_without_occupying_the_horizon():
+    raw = _synthetic()
+    raw["cost_bps"] = 25
+    sessions = raw["sessions"]
+    for i, bar in enumerate(raw["prices"]["SOXL"]):
+        price = 100 - i
+        bar.update(open=price, high=price + 1, low=price - 1, close=price)
+    raw["cnn"] = [{**raw["cnn"][i], "value": value} for i, value in ((16, 10), (18, 11), (19, 10))]
+    raw["vix"] = [raw["vix"][i] for i in (16, 18, 19)]
+    raw["prices"]["SOXL"][17]["open_fillable"] = False
+
+    claims = _raw({"schema_version": 1, "records": [{"symbol": "SOXL", "date": sessions[i]["date"]} for i in (16, 19)]})
+    body = _raw(raw)
+    joined = capture.replay(claims, body, hashlib.sha256(body).hexdigest())["replay"]["symbols"]["SOXL"]
+    later, first = joined["signal_history"]
+    assert first["entry_date"] == sessions[17]["date"]
+    assert first["scheduled_entry_at"] == reports._timestamp(sessions[17]["opens_at"]).isoformat()
+    assert first["outcomes"]["5"]["status"] == "not_entered"
+    assert first["outcomes"]["5"]["entry_reason"] == "opening_unfilled"
+    assert first["outcomes"]["5"]["return_pct"] is None
+    assert later["entry_date"] == sessions[20]["date"]
+    outcome = later["outcomes"]["5"]
+    assert outcome["status"] == "complete" and outcome["exit_date"] == sessions[24]["date"]
+    assert outcome["return_pct"] == pytest.approx(100 * (76 * .9975 / (80 * 1.0025) - 1))
+
+    strategies = joined["strategies"]
+    triple = strategies["triple"]["horizons"]["5"]
+    assert (triple["n"], triple["not_entered"], triple["unfilled"], triple["overlap_skipped"]) == (1, 1, 1, 0)
+    assert strategies["rsi_only"]["horizons"]["5"]["unfilled"] == 1
+    baseline = strategies["buy_hold"]["horizons"]["5"]
+    assert (baseline["n"], baseline["unfilled"], baseline["overlap_skipped"]) == (1, 1, 1)

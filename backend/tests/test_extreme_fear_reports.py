@@ -160,3 +160,11 @@ def test_research_route_requires_existing_session_and_fixed_symbols(db_url, tmp_
             assert response.status_code == 200
             assert response.json()["symbol"] == symbol and response.json()["status"] == "unverified"
             assert response.json()["observations"] == {}
+
+
+@pytest.mark.parametrize("value", [0, "false", None])
+def test_invalid_open_fillability_is_rejected(value):
+    data = _synthetic()
+    data["prices"]["SOXL"][17]["open_fillable"] = value
+    with pytest.raises(ValueError, match="invalid or duplicate adjusted bar"):
+        extreme_fear_reports.build(json.dumps(data).encode(), "SOXL")

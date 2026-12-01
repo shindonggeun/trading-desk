@@ -1,4 +1,4 @@
-import type { FearBand, FearItem } from "../types";
+import type { FearBand, FearItem, FearRelativePoint } from "../types";
 
 // #475 공포지수 반원 게이지: 왼쪽 = 공포(빨강) → 오른쪽 = 탐욕(초록), 5구간 띠 · 바늘 · 가운데 값.
 // VIX 는 값이 클수록 공포라, 서버와 같은 경계(30 · 22 · 17 · 12)로 0~100 지수의 구간 위치에 맞춰 놓는다.
@@ -13,12 +13,12 @@ const STOPS = [0, 25, 45, 56, 76, 100];
 const VIX_STOPS = [50, 30, 22, 17, 12, 8];
 
 function isVol(key: string): boolean {
-  return key === "vix" || key === "vkospi";
+  return key === "vix";
 }
 
 /** 서버 band 와 같은 규칙 — 어제 · 지난주 값의 그때 구간 */
 export function bandOf(key: string, v: number | null): FearBand | null {
-  if (v == null) return null;
+  if (v == null || key === "vkospi") return null;
   if (isVol(key)) {
     if (v > 30) return "extreme_fear";
     if (v > 22) return "fear";
@@ -72,12 +72,57 @@ function Past({ label, keyName, v }: { label: string; keyName: string; v: number
   );
 }
 
+const RELATIVE_REASON: Record<Exclude<FearRelativePoint["status"], "available">, string> = {
+  missing_value: "값 없음",
+  estimate: "추정값",
+  unconfirmed_source: "KRX 종가 미확인",
+  stale: "최신 거래일 지연",
+  history_delayed: "KRX 종가 누락·지연",
+  insufficient_history: "종가 표본 부족",
+};
+
+function VkospiGauge({ item }: { item: FearItem }) {
+  const basis = item.relative;
+  const periods = [["최근", "value"], ["전일", "prev_day"], ["전주", "prev_week"]] as const;
+  return (
+    <div className="fear-cell fear-gauge" title={item.error ?? item.source}>
+      <span className="fear-name">{item.name}</span>
+      <span className="muted small">
+        {basis ? `KRX 종가 ${basis.window_sessions}거래일 기준 · 최소 ${basis.min_history}표본` : "KRX 종가 백분위"}
+      </span>
+      <dl className="fg-relative small">
+        {periods.map(([label, key]) => {
+          const point = basis?.points[key];
+          const percentile = point?.status === "available" ? point.percentile : null;
+          const value = item[key];
+          const reason = point && point.status !== "available" ? RELATIVE_REASON[point.status] : null;
+          return (
+            <div className="fg-relative-row" key={key}>
+              <dt className="muted">{label}</dt>
+              <dd>
+                <strong>{value == null ? "—" : fmt(value)}</strong>
+                {point?.as_of && <span className="muted"> · {point.as_of}</span>}
+                <span className="fg-relative-status" title={point?.baseline_from && point.baseline_to
+                  ? `${point.baseline_from} ~ ${point.baseline_to} · ${point.samples}표본` : undefined}>
+                  {point && percentile != null ? `백분위 ${percentile} · ${point.samples}표본`
+                    : `판정 불가${reason ? ` · ${reason}` : ""}`}
+                </span>
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+    </div>
+  );
+}
+
 export default function FearGauge({ item }: { item: FearItem }) {
+  if (item.key === "vkospi") return <VkospiGauge item={item} />;
   const empty = item.value == null;
   const band = item.band ?? bandOf(item.key, item.value);
   const t = empty ? null : position(item.key, item.value!);
   const edges = isVol(item.key) ? VIX_STOPS : STOPS;
-  const why = item.key === "vkospi" ? "출처 없음" : "불러오지 못함";
+  const why = "불러오지 못함";
   const label = empty ? `${item.name}: ${why}` : `${item.name} ${fmt(item.value!)} ${band ? BAND_KO[band] : ""}`;
   return (
     <div className={`fear-cell fear-gauge${empty ? " fear-empty" : ""}`}

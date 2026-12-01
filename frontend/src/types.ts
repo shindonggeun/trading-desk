@@ -2007,6 +2007,15 @@ export interface FuturesCandles {
 // #463 공포지수 카드(#462 GET /api/market/fear). 항목은 늘 vix · cnn · vkospi · crypto 순서.
 // band 는 서버가 방향을 맞춰 준다(VIX 는 클수록 공포) — 화면은 band 만 쓴다.
 export type FearBand = "extreme_fear" | "fear" | "neutral" | "greed" | "extreme_greed";
+export interface FearRelativePoint {
+  as_of: string | null;
+  status: "available" | "missing_value" | "estimate" | "unconfirmed_source" | "stale" | "history_delayed" | "insufficient_history";
+  percentile: number | null;
+  samples: number;
+  baseline_from: string | null;
+  baseline_to: string | null;
+}
+
 export interface FearItem {
   key: "vix" | "cnn" | "vkospi" | "crypto";
   name: string;
@@ -2018,6 +2027,11 @@ export interface FearItem {
   source: string;
   as_of: string | null;
   error?: string;
+  relative?: {
+    window_sessions: number;
+    min_history: number;
+    points: Record<"value" | "prev_day" | "prev_week", FearRelativePoint>;
+  };
 }
 export interface FearIndex { items: FearItem[]; error?: string }
 

@@ -42,6 +42,12 @@ def test_the_draft_has_the_fixed_shape_for_long_short_and_hold(bias, rating):
     assert "148.6 ~ 153.1" in body and "4번 닿아 3번" in body and "VIX 22.9(공포)" in body and "VKOSPI" not in body
 
 
+def test_fear_comment_without_an_absolute_band_keeps_only_the_value():
+    fear = [FEAR[0], {"key": "vkospi", "name": "VKOSPI", "value": 23.0, "band_ko": None}]
+    body = next(s["body"] for s in ex.build(_run(), fear)["sections"] if s["title"] == "시장 분위기")
+    assert "VIX 22.9(공포) · VKOSPI 23.0" in body and "(None)" not in body
+
+
 def test_a_sentence_with_a_number_the_desk_did_not_give_is_dropped():
     f = ex.facts(_run())
     allowed = ex.allowed_numbers(f, ex.rules(f))

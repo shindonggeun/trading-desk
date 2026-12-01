@@ -2166,6 +2166,10 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .fg-value { font-size: 22px; font-weight: 700; fill: var(--text); font-variant-numeric: tabular-nums; }
 .fg-name { font-size: 12px; font-weight: 700; }
 .fg-side { display: grid; gap: 4px; flex: 1 1 80px; min-width: 0; font-variant-numeric: tabular-nums; }
+.fg-relative { display: grid; gap: 5px; margin: 5px 0 0; font-variant-numeric: tabular-nums; }
+.fg-relative-row { display: grid; grid-template-columns: 2.4em minmax(0, 1fr); }
+.fg-relative-row dd { margin: 0; }
+.fg-relative-status { display: block; }
 .fg-past { display: flex; flex-direction: column; line-height: 1.25; }
 .fg-band { font-weight: 650; }
 .dash-columns .fear-strip, .dash-grid-wide .fear-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }

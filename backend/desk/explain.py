@@ -161,7 +161,8 @@ def rules(f: dict) -> dict:
             "chart": {"kind": "levels", "levels": [f["stop"]], "labels": ["손절"],
                       "marks": [f["price"]] if f.get("price") else []}})
     if f.get("fear"):
-        line = " · ".join(f"{x['name']} {x['value']}({x['band_ko']})" for x in f["fear"][:3])
+        line = " · ".join(f"{x['name']} {x['value']}" + (f"({x['band_ko']})" if x["band_ko"] else "")
+                          for x in f["fear"][:3])
         sections.append({
             "title": "시장 분위기", "body": f"지금 시장의 공포지수는 {line} 이에요. 분위기가 나쁠 때는 더 작게, 더 천천히 들어가요.",
             "highlight": "분위기가 나쁘면 비중을 줄여요.", "term": {"name": "공포지수", "explain": TERMS["fear"]},

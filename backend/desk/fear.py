@@ -10,8 +10,7 @@ back as that item's ``error`` (the others are still served).
 - VKOSPI (#486): the KIS Open API domestic index daily price (the KIS keys desk.futures_flow already
   uses) for KRX index code 0503 "VKOSPI" (KIS' index master idxcode.mst: ``0`` + ``0503`` + name;
   KOSPI200 is 2001 there, matching KIS' own samples). Yahoo has no ^VKOSPI. Without KIS keys it stays
-  ``value: null`` with the reason. The bands are the VIX ones: VKOSPI runs on the same scale (annualised
-  30-day implied volatility of the index options, long-run median near the VIX's).
+  ``value: null`` with the reason when no fallback is available.
   When KIS is missing or fails, an estimate stands in (#486): KOSPI200's 20-session realised volatility
   (annualised %, read on KODEX 200 069500.KS - Yahoo keeps no ^KS200 history) times ESTIMATE_SCALE,
   named "VKOSPI(추정)" with the method as its source and ``estimated`` listing the estimated fields.
@@ -21,7 +20,7 @@ back as that item's ``error`` (the others are still served).
   day and week before KIS lacks come from KRX before the estimate; without KIS (no keys, or failing) the
   last KRX close stands in, dated its session. The estimate is left for when neither has a value.
   ``origin`` says where each of value · prev_day · prev_week came from (kis · krx · estimate) and
-  ``percentile_1y`` where the value sits among the last PCT_WINDOW KRX closes (None below PCT_MIN).
+  ``relative`` compares each period only with published KRX closes, with a reason when it cannot.
 - Crypto Fear & Greed: alternative.me (0-100, daily).
 """
 
@@ -38,6 +37,8 @@ from zoneinfo import ZoneInfo
 import httpx
 from sqlalchemy import and_, select
 from sqlalchemy.engine import Engine
+
+from . import krx, market_calendar
 
 log = logging.getLogger(__name__)
 KST = ZoneInfo("Asia/Seoul")
@@ -79,7 +80,7 @@ KRX_SOURCE = "KRX 파생상품지수 종가(코스피 200 변동성지수)"
 HISTORY_DAYS = 400                 # calendar days read: a year of sessions and then some
 HISTORY_TTL_SEC = 60 * 60          # end-of-day rows, collected once a morning
 KRX_STALE_DAYS = 10                # a last KRX close older than this does not stand in for KIS
-PCT_WINDOW = 252                   # sessions in the percentile, today's value included
+PCT_WINDOW = 252                   # exchange sessions in the percentile, including the observation
 PCT_MIN = 200                      # fewer past closes than this: no percentile
 ORIGIN_KO = {"kis": "한국투자증권", "krx": "KRX", "estimate": "추정"}
 
@@ -91,9 +92,9 @@ VIX_EDGES = (30.0, 22.0, 17.0, 12.0)      # VIX: above 30 extreme fear, above 22
 
 
 def band_of(key: str, value: float | None) -> str | None:
-    if value is None:
+    if value is None or key == "vkospi":
         return None
-    if key in ("vix", "vkospi"):           # volatility: higher = more fear
+    if key == "vix":                       # volatility: higher = more fear
         for band, edge in zip(BANDS, VIX_EDGES, strict=False):
             if value > edge:
                 return band
@@ -158,27 +159,49 @@ def _num(v) -> float | None:
         x = float(str(v).replace(",", ""))
     except (TypeError, ValueError):
         return None
-    return x if x > 0 else None
+    return x if math.isfinite(x) and x > 0 else None
 
 
-def parse_vkospi(body: dict) -> dict:
+def _previous_sessions(day: date, count: int) -> list[date]:
+    sessions = []
+    for _ in range(count):
+        day = market_calendar.previous_open("kr", day)
+        sessions.append(day)
+    return sessions
+
+
+def _field_days(day: date) -> dict[str, date]:
+    previous = _previous_sessions(day, 5)
+    return {"value": day, "prev_day": previous[0], "prev_week": previous[4]}
+
+
+def parse_vkospi(body: dict, through: date | None = None) -> dict:
     """KIS FHPUP02120000 for code 0503: the index now (output1, the last close after the bell or on a
     holiday) and the daily closes (output2) - the day before and five sessions before."""
     now = _num(((body or {}).get("output1") or {}).get("bstp_nmix_prpr"))
-    days = []
+    closes: dict[date, float] = {}
     for row in (body or {}).get("output2") or []:
         d, close = str(row.get("stck_bsop_date") or ""), _num(row.get("bstp_nmix_prpr"))
-        if len(d) == 8 and d.isdigit() and close is not None:
-            days.append((d, close))
-    days.sort(reverse=True)
-    if now is None and days:
-        now = days[0][1]
+        if len(d) != 8 or not d.isdigit() or close is None:
+            continue
+        try:
+            day = date.fromisoformat(d)
+        except ValueError:
+            continue
+        if (through is None or day <= through) and market_calendar.is_open("kr", day):
+            closes[day] = close
+    latest = max(closes, default=None)
+    if now is None and latest is not None:
+        now = closes[latest]
     if now is None:
         raise ValueError("no VKOSPI value")
-    as_of = f"{days[0][0][:4]}-{days[0][0][4:6]}-{days[0][0][6:]}" if days else None
-    prev_day = days[1][1] if len(days) > 1 else None
-    prev_week = days[5][1] if len(days) > 5 else None
-    return _item("vkospi", "VKOSPI", "한국투자증권 지수 일별 시세(0503)", now, prev_day, prev_week, as_of)
+    field_days = _field_days(latest) if latest is not None else {}
+    item = _item("vkospi", "VKOSPI", "한국투자증권 지수 일별 시세(0503)", now,
+                 closes.get(field_days.get("prev_day")), closes.get(field_days.get("prev_week")),
+                 latest.isoformat() if latest else None)
+    if latest is not None and now != closes[latest]:
+        item["_undated_current"] = True  # output1 alone does not establish a session for this value
+    return item
 
 
 async def vkospi_kis(rest, today: str | None = None) -> dict:
@@ -187,7 +210,7 @@ async def vkospi_kis(rest, today: str | None = None) -> dict:
     body = await rest.get(KIS_INDEX_DAILY_PATH, KIS_INDEX_DAILY_TR, {
         "FID_PERIOD_DIV_CODE": "D", "FID_COND_MRKT_DIV_CODE": "U", "FID_INPUT_ISCD": VKOSPI_CODE,
         "FID_INPUT_DATE_1": today})
-    return parse_vkospi(body)
+    return parse_vkospi(body, date.fromisoformat(today))
 
 
 def _realised(closes: list[float], end: int) -> float | None:
@@ -209,9 +232,11 @@ def vkospi_estimate(candles: Callable, why: str | None = None) -> dict:
     now = _realised(closes, last)
     if now is None:
         raise ValueError(f"too few {ESTIMATE_SYMBOL} bars for an estimate ({len(closes)})")
-    as_of = datetime.fromisoformat(bars[-1].at).astimezone(KST).date().isoformat()
+    dates = {key: datetime.fromisoformat(bars[last - back].at).astimezone(KST).date().isoformat()
+             for key, back in zip(FIELDS, (0, 1, 5), strict=True) if last - back >= ESTIMATE_DAYS}
     item = _item("vkospi", ESTIMATE_NAME, ESTIMATE_SOURCE, now, _realised(closes, last - 1),
-                 _realised(closes, last - 5), as_of)
+                 _realised(closes, last - 5), dates["value"])
+    item["_estimate_dates"] = dates
     item["estimated"] = ["value", "prev_day", "prev_week"]
     item["origin"] = _origin(item, "estimate")
     item["percentile_1y"] = None
@@ -230,7 +255,6 @@ def _norm(name: str) -> str:
 
 def krx_history(engine: Engine, today: date | None = None, days: int = HISTORY_DAYS) -> list[tuple[str, float]]:
     """#602 the VKOSPI's KRX closes (ISO day, close) of the last ``days`` calendar days, oldest first."""
-    from . import krx
     from .db import krx_daily
 
     today = today or datetime.now(UTC).astimezone(KST).date()
@@ -241,8 +265,8 @@ def krx_history(engine: Engine, today: date | None = None, days: int = HISTORY_D
     out: dict[str, float] = {}
     with engine.connect() as conn:
         for day, code, payload in conn.execute(q):
-            close = krx.num((payload or {}).get("CLSPRC_IDX"))
-            if _norm(code) == KRX_NAME and close is not None and close > 0:
+            close = _num((payload or {}).get("CLSPRC_IDX"))
+            if _norm(code) == KRX_NAME and close is not None:
                 out[day.isoformat()] = close
     return sorted(out.items())
 
@@ -259,36 +283,34 @@ def _origin(item: dict, kind: str) -> dict:
     return {k: kind for k in FIELDS if item.get(k) is not None}
 
 
-def with_history(item: dict, history: list[tuple[str, float]]) -> dict:
-    """A KIS item (#602): the day and week before it lacks from KRX's closes before its own day, and its
-    1-year percentile among them."""
+def with_history(item: dict, history: dict[date, float]) -> dict:
+    """Fill KIS gaps only with KRX closes for the requested exchange sessions."""
     origin = _origin(item, "kis")
-    past = [c for d, c in history if not item.get("as_of") or d < item["as_of"]]
     filled = {}
-    for k, back in (("prev_day", 1), ("prev_week", 5)):
-        if item.get(k) is None and len(past) >= back:
-            filled[k] = round(past[-back], 2)
-            origin[k] = "krx"
-    out = {**item, **filled, "origin": origin, "percentile_1y": percentile(item["value"], past)}
+    if item.get("as_of"):
+        field_days = _field_days(date.fromisoformat(item["as_of"]))
+        for key in ("prev_day", "prev_week"):
+            if item.get(key) is None and field_days[key] in history:
+                filled[key] = round(history[field_days[key]], 2)
+                origin[key] = "krx"
+    out = {**item, **filled, "origin": origin}
     if filled:
         said = " · ".join(_PREV_KO[k] for k in filled)
         out["source"] = f"{item['source']} · {said} 값은 {KRX_SOURCE}"
     return out
 
 
-def vkospi_krx(history: list[tuple[str, float]], today: date | None = None, why: str | None = None) -> dict | None:
+def vkospi_krx(history: dict[date, float], today: date, why: str | None = None) -> dict | None:
     """#602 without KIS: the last KRX close, dated its session, or None when there is none this recent."""
     if not history:
         return None
-    today = today or datetime.now(UTC).astimezone(KST).date()
-    last_day, value = history[-1]
-    if (today - date.fromisoformat(last_day)).days > KRX_STALE_DAYS:
+    last_day = max(history)
+    if (today - last_day).days > KRX_STALE_DAYS:
         return None
-    closes = [c for _, c in history]
-    item = _item("vkospi", "VKOSPI", f"{KRX_SOURCE} · 전 영업일 마감", value,
-                 closes[-2] if len(closes) > 1 else None, closes[-6] if len(closes) > 5 else None, last_day)
+    field_days = _field_days(last_day)
+    item = _item("vkospi", "VKOSPI", KRX_SOURCE, history[last_day], history.get(field_days["prev_day"]),
+                 history.get(field_days["prev_week"]), last_day.isoformat())
     item["origin"] = _origin(item, "krx")
-    item["percentile_1y"] = percentile(value, closes[:-1])
     if why:
         item["fallback_reason"] = why
     return item
@@ -303,7 +325,70 @@ def fill_missing(item: dict, estimate: dict) -> dict:
     said = " · ".join(_PREV_KO[k] for k in missing)
     return {**item, **{k: estimate[k] for k in missing}, "estimated": missing,
             "origin": {**item.get("origin", {}), **{k: "estimate" for k in missing}},
+            "_estimate_dates": {k: estimate["_estimate_dates"][k] for k in missing},
             "source": f"{item['source']} · {said} 값은 {ESTIMATE_SOURCE}"}
+
+
+def _published_close(now: datetime) -> date:
+    previous = _previous_sessions(now.astimezone(KST).date(), 1)[0]
+    return previous if now >= krx.ready_at(previous) else _previous_sessions(previous, 1)[0]
+
+
+def _published_history(rows: list[tuple[str, float]], published: date) -> dict[date, float]:
+    history = {}
+    for day_text, raw in rows:
+        try:
+            day = date.fromisoformat(day_text)
+        except (ValueError, TypeError):
+            continue
+        close = _num(raw)
+        if close is not None and day <= published and market_calendar.is_open("kr", day):
+            history[day] = close
+    return history
+
+
+def _relative_point(item: dict, key: str, day: date | None, history: dict[date, float], published: date) -> dict:
+    origin = (item.get("origin") or {}).get(key)
+    value = item.get(key)
+    point = {"as_of": day.isoformat() if day else None, "status": "missing_value", "percentile": None,
+             "samples": 0, "baseline_from": None, "baseline_to": None}
+    if value is None:
+        return point
+    if origin == "estimate":
+        point["as_of"] = item["_estimate_dates"][key]
+        point["status"] = "estimate"
+        return point
+    if day is None or day > published:
+        point["status"] = "unconfirmed_source"
+        return point
+
+    official = history.get(day)
+    prior_days = _previous_sessions(day, PCT_WINDOW - 1)
+    observations = [d for d in reversed(prior_days) if d in history]
+    point.update(samples=len(observations),
+                 baseline_from=observations[0].isoformat() if observations else None,
+                 baseline_to=observations[-1].isoformat() if observations else None)
+    if key == "value" and day < published:
+        point["status"] = "stale"
+    elif official is None or prior_days[0] not in history:
+        point["status"] = "history_delayed" if history else "insufficient_history"
+    elif round(official, 2) != value:
+        point["status"] = "unconfirmed_source"
+    else:
+        result = percentile(official, [history[d] for d in observations])
+        point.update(status="available" if result is not None else "insufficient_history", percentile=result)
+    return point
+
+
+def _with_relative(item: dict, history: dict[date, float], published: date) -> dict:
+    as_of = item.get("as_of")
+    field_days = _field_days(date.fromisoformat(as_of)) if as_of else {}
+    if item.get("_undated_current"):
+        field_days.pop("value", None)
+    points = {k: _relative_point(item, k, field_days.get(k), history, published) for k in FIELDS}
+    out = {k: v for k, v in item.items() if k not in {"_estimate_dates", "_undated_current"}}
+    return {**out, "percentile_1y": points["value"]["percentile"],
+            "relative": {"window_sessions": PCT_WINDOW, "min_history": PCT_MIN, "points": points}}
 
 
 def _get_json(url: str, get: Callable[..., httpx.Response], **params) -> dict:
@@ -330,7 +415,8 @@ class Fear:
 
     def __init__(self, candles: Callable | None = None, get: Callable[..., httpx.Response] = httpx.get,
                  clock: Callable[[], float] = time.monotonic, kis: Callable[[], object | None] | None = None,
-                 history: Callable[[], list[tuple[str, float]]] | None = None) -> None:
+                 history: Callable[[], list[tuple[str, float]]] | None = None,
+                 now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
         if candles is None:
             from .prices import yahoo_candles as candles
         self._fetch: dict[str, Callable[[], dict]] = {
@@ -341,6 +427,7 @@ class Fear:
         }
         self._candles = candles
         self._clock = clock
+        self._now = now
         self._kis = kis or (lambda: None)        # #486 desk.futures_flow.KisRest, read when asked
         self._history = history                  # #602 the VKOSPI's KRX closes (krx_history), cached
         self._history_cache: tuple[float, list[tuple[str, float]]] | None = None
@@ -384,16 +471,22 @@ class Fear:
         return got
 
     async def _vkospi(self) -> tuple[dict, float]:
+        now = self._now()
+        published = _published_close(now)
+        history = _published_history(await self._krx(), published)
+        item, ttl = await self._vkospi_value(history, now.astimezone(KST).date())
+        return _with_relative(item, history, published), ttl
+
+    async def _vkospi_value(self, history: dict[date, float], today: date) -> tuple[dict, float]:
         """KIS first, the day and week before it lacks from KRX (#602); without KIS keys, or when KIS
         fails, KRX's last close, then the estimate (#486) - after a failure only for FAIL_TTL_SEC, so KIS
         is asked again soon. Without either, the reason."""
         rest = self._kis()
-        history = await self._krx()
         if rest is None:
-            got = vkospi_krx(history, why=NO_SOURCE) or await self._estimate(NO_SOURCE)
+            got = vkospi_krx(history, today, why=NO_SOURCE) or await self._estimate(NO_SOURCE)
             return (got, TTL_SEC["vkospi"]) if got else (vkospi(), TTL_SEC["vkospi"])
         try:
-            item = await vkospi_kis(rest)
+            item = await vkospi_kis(rest, today.strftime("%Y%m%d"))
         except Exception as exc:  # noqa: BLE001 - KIS down leaves the other gauges; KisError carries codes only
             log.info("fear: vkospi failed: %s", type(exc).__name__)
             from .futures_flow import KisError
@@ -401,7 +494,7 @@ class Fear:
             # KisError carries tr_id · HTTP · KIS code only; anything else shows its class name only
             why = f"KisError: {str(exc)[:80]}" if isinstance(exc, KisError) else type(exc).__name__
             said = f"한국투자증권 VKOSPI 를 받지 못함({why})"
-            got = vkospi_krx(history, why=said) or await self._estimate(said)
+            got = vkospi_krx(history, today, why=said) or await self._estimate(said)
             return (got or _no_vkospi("한국투자증권", why)), FAIL_TTL_SEC
         item = with_history(item, history)
         if item["prev_day"] is None or item["prev_week"] is None:

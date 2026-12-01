@@ -16,6 +16,12 @@ export function chartTailBar(live: CandleLive, intraday: boolean): CandleLive["b
   return null;
 }
 
+/** 원본 봉 그대로라면 현재가 공급자와 봉 공급자가 다를 수 있다. */
+export function chartTailSource(live: CandleLive): string | null {
+  if (live.state === "price_only" || (live.live === false && !live.estimated)) return live.series_source ?? null;
+  return live.source;
+}
+
 export const LIVE_SOURCE_KO: Record<string, string> = {
   kis: "실시간 · 한투",
   toss: "토스",

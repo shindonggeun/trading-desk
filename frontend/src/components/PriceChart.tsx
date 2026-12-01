@@ -42,7 +42,7 @@ import PatternCard, { patternKey } from "./PatternCard";
 import { clipPath, ConeShade, directionLabel, OUTLOOK_PERIODS, outlookCone } from "./chartOutlook";
 import { css, useColorScheme } from "../chartColors";
 import { every, usePoll } from "../poll";
-import { chartTailBar, delayText, LIVE_NOTE, liveLabel, liveMs, useInView } from "../liveBar";
+import { chartTailBar, chartTailSource, delayText, LIVE_NOTE, LIVE_SOURCE_KO, liveLabel, liveMs, useInView } from "../liveBar";
 import ChartReadPanel from "./ChartReadPanel";
 import ChartDrawingPanel, { type DrawingQuote } from "./ChartDrawingPanel";
 import WeeklyDrawdownGuide from "./WeeklyDrawdownGuide";
@@ -385,6 +385,7 @@ type Drawn = {
   markers: ISeriesMarkersPluginApi<Time>;
   rows: Row[];
   ticker: string;
+  source: string | null;
   intraday: boolean;
   /** 그린 봉 주기 — 같은 주기의 추세선은 봉 순서로 */
   interval: Interval;
@@ -396,6 +397,7 @@ type Drawn = {
 };
 
 const ohlc = (b: Row["bar"]) => ({ open: b.open, high: b.high, low: b.low, close: b.close });
+type ShownTail = { drawn: Drawn; bar: Row["bar"]; source: string | null };
 /** 봉 한 칸(초) — 실시간 값이 이보다 오래 끊겼다 오면(가린 탭 · 화면 밖) 그 사이 봉이 빠지므로 봉을 다시 받는다 */
 const STEP_SEC: Record<Interval, number> = {
   "5m": 300, "10m": 600, "15m": 900, "30m": 1800, "60m": 3600, "120m": 7200, "240m": 14400, "1d": 86400, "1w": 7 * 86400, "1M": 28 * 86400, "1y": 365 * 86400,
@@ -435,9 +437,11 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
     return () => onQuote(drawn, null);
   }, [drawn, live, poll.failing, onQuote]);
   const painted = useRef<{ drawn: Drawn; key: Key; bar: Row["bar"] } | null>(null);
+  const [shownTail, setShownTail] = useState<ShownTail | null>(null);
   const beforeEstimate = useRef<{
     drawn: Drawn;
     painted: typeof painted.current;
+    tail: ShownTail | null;
     candles: ReturnType<Drawn["series"]["data"]>;
     volume: ReturnType<Drawn["volume"]["data"]>;
   } | null>(null);
@@ -462,6 +466,7 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
       prev = saved.painted;
       painted.current = prev;
       beforeEstimate.current = null;
+      setShownTail(saved.tail);
     }
     if (away) {   // 그 사이 끝난 봉들이 빠진다 — 이어 붙이지 말고 봉을 다시 받는다
       onStale();
@@ -469,9 +474,10 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
     }
     // 체결이 멈췄다(장 마감 · 추정만) — 진행 중으로 칠했던 봉을 보통 색으로(같은 봉이면 서버의 마지막 값으로)
     if (prev && (!bar || (live.state === "price_only" && key !== null && key < prev.key))) {
-      const same = live.bar && (intraday ? kstStamp(live.bar.at) : kstDay(live.bar.at)) === prev.key;
+      const finalBar = live.bar && (intraday ? kstStamp(live.bar.at) : kstDay(live.bar.at)) === prev.key ? live.bar : null;
       try {
-        series.update({ time: time(prev.key), ...ohlc(same && live.bar ? live.bar : prev.bar) });
+        series.update({ time: time(prev.key), ...ohlc(finalBar ?? prev.bar) });
+        if (finalBar) setShownTail({ drawn, bar: finalBar, source: finalBar.estimated ? live.source : live.series_source ?? null });
       } catch {
         /* 이번만 버린다 */
       }
@@ -483,12 +489,14 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
         try {
           if (prev && prev.key < key) series.update({ time: time(prev.key), ...ohlc(prev.bar) }, true);
           if (bar.estimated && !beforeEstimate.current) {
-            beforeEstimate.current = { drawn, painted: prev, candles: series.data(), volume: volume.data() };
+            beforeEstimate.current = { drawn, painted: prev, tail: shownTail?.drawn === drawn ? shownTail : null,
+              candles: series.data(), volume: volume.data() };
           }
           const c = css(bar.close >= bar.open ? "--up" : "--down");
           const overlay = live.state !== "price_only" && live.live !== false;
           series.update({ time: time(key), ...ohlc(bar), color: overlay ? withAlpha(c, 0.35) : c,
             borderColor: c, wickColor: c });
+          setShownTail({ drawn, bar, source: chartTailSource(live) });
           if (bar.volume > 0) volume.update({ time: time(key), value: bar.volume, color: withAlpha(c, 0.33) });
           painted.current = { drawn, key, bar };
         } catch {
@@ -506,12 +514,22 @@ function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote
     // onStale 은 부모의 useCallback — 값이 올 때만 다시 본다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [drawn, live]);
-  if (!live) return fallback ? <>{` · ${fallback}`}</> : null;
-  const real = live.live !== false && !live.estimated;
+  const last = drawn?.rows.at(-1)?.bar;
+  const tail = shownTail && shownTail.drawn === drawn ? shownTail
+    : last ? { bar: last, source: drawn?.source ?? null } : null;
+  const source = tail?.source ? LIVE_SOURCE_KO[tail.source] ?? tail.source : "원천 미확인";
+  const real = live && live.live !== false && !live.estimated;
   return (
-    <span className={`chart-live-tag${real ? "" : " chart-live-est"}${poll.failing ? " chart-live-stale" : ""}`} title={LIVE_NOTE}>
-      {liveLabel(live)}{poll.failing ? " · 다시 시도 중" : ""}
-    </span>
+    <>
+      {tail ? <span className="chart-tail-tag" title={tail.bar.at}>{` · 마지막 봉 ${price(tail.bar.close)} · ${source}`}</span>
+        : fallback ? ` · ${fallback}` : null}
+      {(live || poll.failing) && (
+        <span className={`chart-live-tag${real ? "" : " chart-live-est"}${poll.failing ? " chart-live-stale" : ""}`} title={LIVE_NOTE}>
+          {live && `시세 ${price(live.price)} · ${liveLabel(live)}`}
+          {poll.failing && (live ? " · 다시 시도 중" : "시세 확인 실패 · 다시 시도 중")}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -1294,7 +1312,8 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
           setOlder((o) => ({ key: olderKeyRef.current, times: (o.key === olderKeyRef.current ? o.times : 1) * 2 }));
         });
       }
-      setDrawn({ chart, series, volume, rsi, stoch, markers: createSeriesMarkers(series, []), rows, ticker: candles.ticker, intraday, interval: iv, lastClose: rows[rows.length - 1].bar.close, alive });
+      setDrawn({ chart, series, volume, rsi, stoch, markers: createSeriesMarkers(series, []), rows, ticker: candles.ticker,
+        source: candles.source ?? null, intraday, interval: iv, lastClose: rows[rows.length - 1].bar.close, alive });
     } catch {
       chart?.remove(); // 봉 데이터가 이상하면 앱 전체가 아니라 차트만 실패로
       setFailed(true);

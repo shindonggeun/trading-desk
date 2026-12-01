@@ -11,7 +11,7 @@ the latest values (``snapshot``) and the REST alert timeline.
 - One ticker's quote goes out at most once a second (the newest wins); KIS ticks and polled quotes share it.
   #999 the collector's off-hours estimates (source ``binance-estimate``) ride the quote channel in a slot of
   their own: their own limit and latest value, so a live tick never swallows or replaces an estimate (nor the
-  other way round) and a reconnecting stream gets the latest of both.
+  other way round) and a reconnecting stream gets the latest of both (each only while fresh: #1012 · #999).
 - A stream's queue is bounded; one that falls behind is told ``reset`` and closed, never slows the others.
 - ``degraded()`` names the channels a page should poll again: the subscription is down (``bus_down``), or a
   channel expected to move (a session is open) has been quiet for ``STALE_SEC`` (``stale``).
@@ -53,6 +53,10 @@ ESTIMATE_SLOT = "|estimate"            # its slot: the ticker and this (no ticke
 # a reconnecting stream gets an estimate only this fresh (desk.estimate.SHARED_KEEP_SEC): one kept longer would tell
 # any account that some screen read that ticker off hours, and when (docs/security.md §5.2)
 ESTIMATE_REPLAY_SEC = 27.0
+# #1012 the same for a live quote: a reconnecting stream gets one only this fresh. One kept longer would tell any
+# account that asks for that ticker that some screen read it, and when (docs/security.md §3); the page reads it over
+# REST. Not past QUOTE_STALE_SEC: an open stream already learns that much from live events and ``degraded``
+QUOTE_REPLAY_SEC = 30.0
 
 
 def _slot(event: dict) -> str:
@@ -315,14 +319,19 @@ class Bus:
 
     def snapshot(self, sub: Subscription) -> list[dict]:
         """The latest event of every key the stream asked for (alerts are not replayed: REST timeline; #999 an
-        estimate only within ESTIMATE_REPLAY_SEC and before the next regular session boundary)."""
+        estimate only within ESTIMATE_REPLAY_SEC and before the next regular session boundary; #1012 a live quote
+        only within QUOTE_REPLAY_SEC)."""
         now = self._wall()
         oldest = (datetime.now(UTC) - timedelta(seconds=ESTIMATE_REPLAY_SEC)).isoformat(timespec="milliseconds")
+        # observed_at is a UTC ISO string: compare in the same form
+        oldest_quote = (now.astimezone(UTC) - timedelta(seconds=QUOTE_REPLAY_SEC)).isoformat(timespec="milliseconds")
         latest = list(self._latest.items())
 
         def replayed(kind: str, key: str, event: dict) -> bool:
             if kind == "alert" or not sub.wants(event):
                 return False
+            if kind == "quote" and not key.endswith(ESTIMATE_SLOT):
+                return event["observed_at"] >= oldest_quote
             if not key.endswith(ESTIMATE_SLOT):
                 return True
             # an estimate older than the ticker's live quote is over (the market opened): a page must not put it

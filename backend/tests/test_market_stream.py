@@ -55,6 +55,33 @@ def test_events_reach_the_streams_that_asked_for_them():
     assert event["v"] == 1 and event["observed_at"].endswith("+00:00")
 
 
+def test_a_reconnect_replays_a_live_quote_only_while_it_is_shared_anyway():
+    """#1012 a quote kept past the shared quote's life would tell any account asking for that ticker that some
+    screen read it, and when: the snapshot drops it (the page reads it over REST); flows and futures are kept."""
+    # no longer than an open stream learns anyway (live events, a quote's ``degraded`` staleness)
+    assert market_bus.QUOTE_REPLAY_SEC <= market_bus.QUOTE_STALE_SEC
+
+    async def go():
+        wall = [datetime.now(UTC)]
+        bus = Bus(wall=lambda: wall[0])
+        bus.configure(_settings(), "all")
+        sub = bus.subscribe(("quote", "flow", "futures"), frozenset({"AAPL"}), owner=False)
+        bus.publish("quote", "AAPL", {"price": 1.0}, "toss")
+        bus.publish("flow", "KOSPI:1d", {"records": []}, "toss_investors")
+        bus.publish("futures", "view", {"price": 2.0}, "kis_futures")
+        observed = datetime.fromisoformat(bus.snapshot(sub)[0]["observed_at"])
+        wall[0] = observed + timedelta(seconds=market_bus.QUOTE_REPLAY_SEC - 1)
+        fresh = sorted(e["key"] for e in bus.snapshot(sub))
+        wall[0] = observed + timedelta(seconds=market_bus.QUOTE_REPLAY_SEC + 1)
+        stale = sorted(e["key"] for e in bus.snapshot(sub))
+        await bus.aclose()
+        return fresh, stale
+
+    fresh, stale = _run(go())
+    assert fresh == ["AAPL", "KOSPI:1d", "view"]
+    assert stale == ["KOSPI:1d", "view"]
+
+
 def _drain(sub):
     out = []
     while not sub.queue.empty():

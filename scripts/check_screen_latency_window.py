@@ -5,11 +5,16 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-ROUTES = (
+LEGACY_ROUTES = (
     "GET /api/candles",
     "GET /api/notify/line-watch",
     "GET /api/paper/summary",
     "GET /api/calendar",
+)
+ROUTES = LEGACY_ROUTES + (
+    "GET /api/longshort",
+    "GET /api/market/flow/intraday",
+    "GET /api/health",
 )
 COUNTS = ("requests", "over_1000ms", "indeterminate")
 WINDOW = timedelta(hours=24)
@@ -27,13 +32,21 @@ def _stamp(value):
     return at.astimezone(UTC)
 
 
-def _coverage(raw, start, end, deployment):
+def _coverage(raw, start, end, deployment, version):
     if not isinstance(raw, list):
         raise TypeError("coverage must be an array of intervals")
     spans = []
+    fields = {"start", "end", "deployment"}
+    if version == 2:
+        fields.update(("process", "routes"))
     for part in raw:
-        if not isinstance(part, dict) or set(part) != {"start", "end", "deployment"}:
-            raise ValueError("coverage interval needs start, end and deployment")
+        if not isinstance(part, dict) or set(part) != fields:
+            raise ValueError("coverage interval fields do not match the schema")
+        if version == 2:
+            if not isinstance(part["process"], str) or not part["process"].strip():
+                raise ValueError("coverage interval needs a process ID")
+            if not isinstance(part["routes"], dict):
+                raise TypeError("interval routes must be a mapping of route IDs to counts")
         lo, hi = _stamp(part["start"]), _stamp(part["end"])
         revision = part["deployment"]
         if not isinstance(revision, str) or not revision.strip() or not start <= lo < hi <= end:
@@ -56,48 +69,88 @@ def _coverage(raw, start, end, deployment):
 def _route(raw):
     if raw is None:
         return {"status": "missing"}
-    if not isinstance(raw, dict) or set(raw) != set(COUNTS):
-        raise ValueError("route counts need requests, over_1000ms and indeterminate")
-    requests, over, indeterminate = (raw[field] for field in COUNTS)
-    if any(type(n) is not int or n < 0 for n in (requests, over, indeterminate)) or over + indeterminate > requests:
-        raise ValueError("route counts must be non-negative and fit the request count")
-    if over:
-        status = "over_limit"
-    elif not requests:
-        status = "no_samples"
-    elif indeterminate:
-        status = "indeterminate"
-    else:
-        status = "within_limit"
-    return {**raw, "status": status}
+    _validate_counts(raw, COUNTS)
+    return {**raw, "status": _route_status(raw)}
+
+
+def _validate_counts(raw, fields):
+    if not isinstance(raw, dict) or set(raw) != set(fields):
+        raise ValueError("route counts do not match the schema")
+    if any(type(n) is not int or n < 0 for n in raw.values()):
+        raise ValueError("route counts must be non-negative integers")
+    measured = raw.get("measured", raw["requests"])
+    if not raw["over_1000ms"] + raw["indeterminate"] <= measured <= raw["requests"]:
+        raise ValueError("route counts must fit the measured and total request counts")
+
+
+def _route_status(counts, missing_interval=False):
+    if counts["over_1000ms"]:
+        return "over_limit"
+    if missing_interval:
+        return "missing"
+    if counts.get("measured", counts["requests"]) < counts["requests"]:
+        return "missing_samples"
+    if not counts["requests"]:
+        return "no_samples"
+    if counts["indeterminate"]:
+        return "indeterminate"
+    return "within_limit"
+
+
+def _summarize(route, coverage):
+    fields = (*COUNTS, "measured")
+    counts = dict.fromkeys(fields, 0)
+    missing_intervals = 0
+    for part in coverage:
+        routes = part["routes"]
+        if route not in routes:
+            missing_intervals += 1
+            continue
+        row = routes[route]
+        _validate_counts(row, fields)
+        for field in fields:
+            counts[field] += row[field]
+    return {
+        **counts,
+        "missing_intervals": missing_intervals,
+        "status": _route_status(counts, missing_interval=not coverage or missing_intervals > 0),
+    }
 
 
 def audit(document):
-    if (not isinstance(document, dict)
-            or set(document) != {"schema_version", "kind", "evidence", "deployment", "deployed_at", "coverage", "routes"}):
-        raise ValueError("expected a normalized aggregate")
-    if type(document["schema_version"]) is not int or document["schema_version"] != 1:
-        raise ValueError("expected schema_version 1")
+    if not isinstance(document, dict):
+        raise TypeError("expected a normalized aggregate")
+    version = document.get("schema_version")
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError("expected schema_version 1 or 2")
+    fields = {"schema_version", "kind", "evidence", "deployment", "deployed_at", "coverage"}
+    if version == 1:
+        fields.add("routes")
+    if set(document) != fields:
+        raise ValueError("aggregate fields do not match the schema")
     kind, evidence, deployment = (document[name] for name in ("kind", "evidence", "deployment"))
     if kind not in ("synthetic", "approved") or not all(isinstance(s, str) and s.strip() for s in (evidence, deployment)):
         raise ValueError("expected kind, evidence ID and deployment ID")
-    routes = document["routes"]
-    if not isinstance(routes, dict):
-        raise TypeError("routes must be a mapping of route IDs to counts")
-
+    coverage = document["coverage"]
     start = _stamp(document["deployed_at"])
     end = start + WINDOW
-    window_status = _coverage(document["coverage"], start, end, deployment)
-    findings = {route: _route(routes.get(route)) for route in ROUTES}
+    window_status = _coverage(coverage, start, end, deployment, version)
+    if version == 1:
+        routes = document["routes"]
+        if not isinstance(routes, dict):
+            raise TypeError("routes must be a mapping of route IDs to counts")
+        findings = {route: _route(routes.get(route)) for route in LEGACY_ROUTES}
+    else:
+        findings = {route: _summarize(route, coverage) for route in ROUTES}
     statuses = {row["status"] for row in findings.values()}
     if window_status != "complete":
         status = "unverified"
     elif "over_limit" in statuses:
         status = "over_limit"
     else:
-        status = "pass" if statuses == {"within_limit"} else "unverified"
+        status = "pass" if version == 2 and statuses == {"within_limit"} else "unverified"
     return {
-        "kind": kind, "evidence": evidence, "deployment": deployment,
+        "schema_version": version, "kind": kind, "evidence": evidence, "deployment": deployment,
         "start_utc": start.isoformat(), "end_utc": end.isoformat(),
         "window_status": window_status, "status": status,
         "operational_status": status if kind == "approved" else "synthetic_only", "routes": findings,

@@ -34,16 +34,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import UTC, datetime
 
 from sqlalchemy import insert, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
-from . import live, regime_live
+from . import live, market_calendar, regime_live
 from .db import holding_watch, now
 from .futures_flow import KST
 from .live_bars import market_tz
+from .prices import DEMAND_TTL_SEC
 
 log = logging.getLogger(__name__)
 
@@ -96,6 +98,19 @@ def _finished(bars: list[dict], now: datetime, ticker: str) -> list[dict]:
     tz = market_tz(ticker)
     last = datetime.fromisoformat(bars[-1]["at"]).astimezone(tz).date()
     return bars[:-1] if last >= now.astimezone(tz).date() else bars
+
+
+def _observed_price(row: dict, now: datetime) -> float | None:
+    value = row.get("last_price")
+    stamp = row.get("price_at")
+    if row.get("price_observed") is not True or not isinstance(stamp, str):
+        return None
+    if type(value) not in (int, float) or value <= 0 or not math.isfinite(value):
+        return None
+    at = datetime.fromisoformat(stamp)
+    if at.utcoffset() is None or not 0 <= (now - at).total_seconds() <= DEMAND_TTL_SEC:
+        return None
+    return float(value)
 
 
 def session_day(alert: dict) -> str:
@@ -225,11 +240,18 @@ class HoldingWatch:
 
     async def _bars(self, prices, ticker: str, now: datetime) -> tuple[dict, list[dict]]:
         """Reuse a readable classification for the market date. Incomplete bars can recover later."""
-        day = now.astimezone(market_tz(ticker)).date().isoformat()
+        tz = market_tz(ticker)
+        session = now.astimezone(tz).date()
+        day = session.isoformat()
         hit = self._daily.get(ticker)
         if hit and hit[0] == day:
             return hit[1], hit[2]
         bars = _finished((await prices.candles(ticker, "1d", BARS)).get("bars") or [], now, ticker)
+        if bars:
+            last = datetime.fromisoformat(bars[-1]["at"])
+            expected = market_calendar.previous_open("kr" if tz == KST else "us", session)
+            if last.utcoffset() is None or last.astimezone(tz).date() != expected:
+                bars = []  # A long enough but outdated series is still incomplete.
         cls = await asyncio.to_thread(regime_live.classify, bars, "1d")
         if cls["readable"]:
             if len(self._daily) > MAX_TICKERS * 2:
@@ -240,6 +262,7 @@ class HoldingWatch:
     async def run_pass(self, book, prices, calendar, dispatch, now: datetime | None = None) -> int:
         """Judge each holding whose market trades now; ``dispatch`` (desk.market_alerts) records and sends.
         How many alerts went out."""
+        fixed_now = now
         now = now or datetime.now(UTC)
         cfg = await asyncio.to_thread(self.settings)
         if not cfg["enabled"]:
@@ -250,11 +273,11 @@ class HoldingWatch:
         if not any(opened.values()):
             return 0
         snap = await book.snapshot()
-        rows = [(h.get("yahoo_ticker"), h.get("last_price"), h.get("average_price"))
-                for h in snap.get("holdings") or []]
+        now = fixed_now or datetime.now(UTC)  # Quotes may have arrived while building the portfolio snapshot.
         alerts, seen = [], {}
-        for ticker, price, average in rows:
-            if not ticker or not price or not average:
+        for holding in snap.get("holdings") or []:
+            ticker, average = holding.get("yahoo_ticker"), holding.get("average_price")
+            if not ticker or not average:
                 continue
             on, max_loss = for_ticker(cfg, ticker)
             try:
@@ -263,6 +286,9 @@ class HoldingWatch:
                 if not await live.is_open(calendar, ticker, now):
                     if ticker in self.last:      # the other market's holding: its lines from its own session stay
                         seen[ticker] = self.last[ticker]
+                    continue
+                price = _observed_price(holding, now)
+                if price is None:
                     continue
                 cls, bars = await self._bars(prices, ticker, now)
                 ln = lines(cls, bars, float(average), max_loss)

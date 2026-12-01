@@ -19,6 +19,10 @@ class LiveError(RuntimeError):
     pass
 
 
+class TargetNotLoaded(LiveError):
+    """The selected thread was absent or unloaded at lookup time."""
+
+
 def _field(value, key):
     return value.get(key) if isinstance(value, dict) else None
 
@@ -211,7 +215,7 @@ class Client:
     def target(self, thread):
         row = self.read_thread(thread) if thread in self.loaded() else None
         if row is None or not_loaded(row):
-            raise LiveError("현재 공용 서버에 로드되지 않은 세션입니다. 자동 resume하지 않습니다")
+            raise TargetNotLoaded("현재 공용 서버에 로드되지 않은 세션입니다. 자동 resume하지 않습니다")
         if not independent(row):
             raise LiveError("독립 사용자 세션만 연결할 수 있습니다")
         return row

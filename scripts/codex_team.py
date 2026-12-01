@@ -83,7 +83,12 @@ def migrate_state(source: Path, destination: Path) -> None:
 
 
 class Team:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, read_only: bool = False):
+        if read_only:
+            self.db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15,
+                                      isolation_level=None)
+            self.db.row_factory = sqlite3.Row
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, timeout=15, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -381,6 +386,56 @@ def print_recipient(evidence):
     print(f"수신 thread: {json.dumps(evidence, ensure_ascii=False)}")
 
 
+def check_target(role, confirmed_thread, supervisor_thread):
+    """Compare a confirmed worker window with the current binding without reserving or delivering anything."""
+    from codex_live import Client, LiveError, TargetNotLoaded, recipient_cwd, recipient_evidence, same_repo
+
+    report = {"role": role, "confirmedThreadId": confirmed_thread, "effectivePolicy": "확인 불가"}
+
+    def finish(result, message=None):
+        report["result"] = result
+        if message is not None:
+            report["reason"] = message
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return {"match": 0, "mismatch": 2, "not_loaded": 2, "unverified": 1}[result]
+
+    if role == "supervisor" or not ROLES.fullmatch(role):
+        return finish("unverified", "등록된 작업자 역할을 지정하세요")
+    try:
+        with closing(Team(state_path(), read_only=True)) as team:
+            owner = team.member("supervisor")
+            if owner["thread"] != supervisor_thread:
+                return finish("unverified", "등록된 감독 세션에서 확인하세요")
+            member = team.member(role)
+            report["boundThreadId"] = member["thread"]
+            if member["thread"] != confirmed_thread:
+                return finish("mismatch", "확인한 창의 UUID와 등록된 작업자 UUID가 다릅니다")
+            try:
+                with closing(Client(codex())) as client:
+                    row = client.target(confirmed_thread)
+                    same_repo(recipient_cwd(row), ROOT)
+            except TargetNotLoaded as exc:
+                return finish("not_loaded", str(exc))
+            except LiveError as exc:
+                return finish("unverified", str(exc))
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+                return finish("unverified", "공용 서버 연결 또는 응답을 확인할 수 없습니다")
+            current = team.member(role)
+            if (current["thread"], current["generation"]) != (member["thread"], member["generation"]):
+                report["boundThreadId"] = current["thread"]
+                return finish("mismatch", "조회 중 등록 대상이 변경됐습니다. 창의 UUID를 다시 확인하세요")
+            current_owner = team.member("supervisor")
+            if (current_owner["thread"], current_owner["generation"]) != (
+                    supervisor_thread, owner["generation"]):
+                return finish("unverified", "조회 중 감독 등록이 변경됐습니다")
+            report["target"] = recipient_evidence(row)
+            return finish("match")
+    except ValueError as exc:
+        return finish("unverified", str(exc))
+    except (OSError, sqlite3.Error, subprocess.SubprocessError):
+        return finish("unverified", "팀 등록 정보를 읽을 수 없습니다. 기존 상태 경로와 역할 등록을 확인하세요")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -400,6 +455,9 @@ def main():
     send.add_argument("--task-key")
     send.add_argument("--live", action="store_true", help="이미 로드된 작업자 세션에 전달(감독은 inbox 전용)")
     sub.add_parser("peers")
+    check = sub.add_parser("check-target", help="확인한 작업자 창을 읽기 전용으로 대조")
+    check.add_argument("role")
+    check.add_argument("--thread", required=True, help="선택한 창에서 확인한 UUID")
     bind = sub.add_parser("bind")
     bind.add_argument("role")
     bind.add_argument("--thread", required=True)
@@ -424,6 +482,8 @@ def main():
         return 0
     if args.command not in ("status", "launch", "peers") and not os.environ.get("CODEX_THREAD_ID"):
         parser.error("Codex 세션 안에서 실행하세요: CODEX_THREAD_ID가 필요합니다")
+    if args.command == "check-target":
+        return check_target(args.role, args.thread, os.environ.get("CODEX_THREAD_ID"))
     team = Team(state_path())
     try:
         thread = os.environ.get("CODEX_THREAD_ID")

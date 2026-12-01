@@ -74,6 +74,30 @@ App Server와 전경 큐를 거치지 않는다. 감독은 사용자 요청을 �
 
 공용 서버 조회에는 수신 turn의 유효 승인·샌드박스 정책을 알려 주는 응답 필드가 없다. App Server 프로토콜의 `turn/start` 요청에 정책 필드가 있는 버전에서도 이 저장소 도구는 해당 필드를 보내지 않는다. 설치 버전의 응답 구조는 서버를 시작하지 않고 `codex --version`과 `codex app-server generate-json-schema --out <새-임시-폴더>`로 확인할 수 있다. 생성된 `ThreadReadResponse.json`, `TurnStartResponse.json`, `TurnSteerResponse.json`은 설치 CLI의 스키마이며, 연결된 공용 서버 버전이나 수신 창의 정책을 확인하는 자료는 아니다.
 
+### 바인딩을 변경하기 전 수신 대상 대조
+
+감독 세션에서 `peers`로 후보를 보고, 운영자가 실제 수신 창에서 확인한 UUID를 비교한다. 이름과 작업
+경로가 같은 IDE·CLI 창이 여러 개여도 다른 UUID가 등록된 역할에는 전달하지 않는다. 기존 바인딩을
+변경하지 않고 확인하려면 다음 명령을 사용한다. 첫 줄은 감독이 UUID를 붙여 넣기 위해 값을 받는다.
+
+```powershell
+$workerThread = Read-Host '확인한 작업자 창의 UUID'
+python -B -X utf8 scripts/codex_team.py check-target S1 --thread $workerThread
+```
+
+명령은 팀 DB를 읽기 모드로 열고 등록된 감독과 작업자 UUID를 확인한다. 일치할 때만 기존 공용 App Server의
+`thread/loaded/list`, `thread/read(includeTurns=false)`로 그 UUID를 조회한다. 결과 JSON의
+`boundThreadId`는 등록된 UUID이며, 확인된 서버 대상의 출처·상태는 `target`에 담긴다. 서버가 생략한
+출처·상태는 `null`, 유효 승인·샌드박스 정책은 항상 `확인 불가`다. 이 명령은 새 turn을 만들거나
+재전송하지 않으며, 창 표시나 이후 전송 성공까지 보장하지 않는다.
+
+| 결과 | 종료 코드 | 다음 판단 |
+| --- | --- | --- |
+| `match` | 0 | 지정한 UUID가 현재 바인딩과 같고 같은 저장소의 로드된 독립 세션이다. 운영자는 필요한 경우 별도로 실제 창과 정책을 확인한다. |
+| `mismatch` | 2 | 지정한 UUID가 다르거나 조회 중 바인딩이 바뀌었다. 대상 창과 등록을 다시 대조한다. |
+| `not_loaded` | 2 | 등록한 UUID가 현재 서버에 없다. 해당 창이 재연결된 뒤 같은 UUID로 다시 확인한다. 새 UUID로 열렸다면 기존 UUID의 재연결로 처리하지 않는다. |
+| `unverified` | 1 | 역할·팀 상태, 공용 서버 연결, 응답 식별, 저장소 또는 조회 API를 확인할 수 없다. 기존 inbox를 확인한다. |
+
 ### 승인된 테스트 창에서 재현
 
 1. 사용자가 지정한 폐기용 IDE·CLI 수신 창과 감독 테스트 세션을 사용한다. 모두 같은 Git 저장소의 테스트 작업 경로를 열고, 각 수신자가 실행해도 되는 전용 파일 경로를 미리 정한다. 테스트 중 기존 실행 옵션과 승인·샌드박스 정책을 그대로 사용한다.

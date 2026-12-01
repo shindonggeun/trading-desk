@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [base, playwrightPath] = process.argv.slice(2);
+const [base, playwrightPath, only] = process.argv.slice(2);
 assert.ok(base && playwrightPath, "supply a Vite origin and Playwright index.mjs");
+assert.ok(!only || only === "comparison", "Unknown options scenario");
 const { chromium } = await import(pathToFileURL(resolve(playwrightPath)));
 
 const at = "2026-11-30T10:30:00+09:00";
@@ -79,7 +80,8 @@ const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL 
 try {
   for (const width of [390, 1440]) {
     const mobile = width === 390;
-    const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: mobile, hasTouch: mobile });
+    const page = await browser.newPage({ viewport: { width, height: 900 }, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block" });
+    await page.route(url => url.origin !== new URL(base).origin, route => route.abort("blockedbyclient"));
     await page.clock.install();
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -113,8 +115,49 @@ try {
     }
 
     await show(normal, true);
-    assert.equal((await interest.innerText()).replace(/\s+/g, " "), "123,456계약 (+1,270계약)");
-    assert.equal(await interest.locator("span").getAttribute("class"), "muted up");
+    if (only === "comparison") {
+      const nextAt = "2026-12-01T09:00:00+09:00";
+      const refresh = async (data, ms = 31_000) => {
+        const next = page.waitForResponse(res => new URL(res.url()).pathname === "/api/market/futures");
+        response = data;
+        await page.clock.fastForward(ms);
+        await next;
+      };
+      // Keep reading the same card while a new futures sample and the previous
+      // session's option direction arrive together, without an intraday delta.
+      await refresh({ ...normal, fetched_at: nextAt, options: { ...closedOptions, comparison: null } });
+      await table.getByText(/15:44 마지막 정상값/).waitFor();
+      assert.match(await interest.innerText(), /\+1,270계약[\s\S]*비교일 미제공[\s\S]*2026-12-01 09:00/);
+      assert.match(await lean.innerText(), /풋 쪽[\s\S]*2026-11-30 15:44 마지막 정상값/);
+      await fits(card);
+
+      // A successful HTTP response can still mean the source was disabled.
+      await refresh({ ...normal, price: null, supported: false, market_open: false, error: "원천 미지원" });
+      await card.getByRole("alert").filter({ hasText: "마지막 값을 보여 줍니다" }).waitFor({ timeout: 3_000 });
+      assert.match(await interest.innerText(), /2026-12-01 09:00 마지막 정상값/);
+      assert.match(await lean.innerText(), /2026-11-30 15:44 마지막 정상값/);
+
+      const resetAt = "2026-12-01T09:01:00+09:00";
+      await refresh({ ...normal, fetched_at: resetAt, price: { ...normal.price, open_interest_change: 0 },
+        options: { ...options, as_of: resetAt, foreign_put_minus_call_mn: 0 } }, 301_000);
+      await lean.getByText("0원", { exact: true }).waitFor();
+      assert.match(await interest.innerText(), /\(0계약\)[\s\S]*비교일 미제공/);
+      assert.equal(await card.getByRole("alert").filter({ hasText: "갱신하지 못했습니다" }).count(), 0);
+      await refresh({ ...normal, fetched_at: "2026-12-01T09:02:00+09:00",
+        price: { ...normal.price, open_interest_change: null }, options: null });
+      await card.getByText("옵션 순매수 자료 없음", { exact: true }).waitFor();
+      assert.match(await interest.innerText(), /증감 자료 없음/);
+      assert.doesNotMatch(await interest.innerText(), /\(0계약\)/);
+      await fits(card);
+      assert.deepEqual(errors, []);
+      await page.close();
+      console.log(width + "px · one card across separate observation dates, unsupported source, zero and missing");
+      continue;
+    }
+    const interestAmount = interest.locator(".fut-oi-amount");
+    const interestChange = interest.locator(".fut-oi-change");
+    assert.equal((await interestAmount.innerText()).replace(/\s+/g, " "), "123,456계약 (+1,270계약)");
+    assert.ok((await interestChange.getAttribute("class")).endsWith("muted up"));
     assert.match(await pane.innerText(), /외국인 풋 − 콜 \+9억\s+· 장중 \+1억\s+· 풋 쪽 순매수가 더 많아요/);
     assert.match(await table.innerText(), /2026-11-30 10:30 기준/);
     const foreign = table.getByRole("row", { name: /^외국인/ });
@@ -143,7 +186,7 @@ try {
     await page.clock.fastForward(31_000);
     await card.getByRole("alert").filter({ hasText: "갱신하지 못했습니다" }).waitFor();
     assert.match(await table.innerText(), /2026-11-30 10:30 마지막 정상값/);
-    assert.equal((await interest.innerText()).replace(/\s+/g, " "), "123,456계약 (+1,270계약)");
+    assert.equal((await interestAmount.innerText()).replace(/\s+/g, " "), "123,456계약 (+1,270계약)");
     assert.deepEqual(await texts(foreign), ["-3억-12계약", "+6억+1,234계약"]);
     await fits(card);
 
@@ -163,9 +206,9 @@ try {
         },
       });
       const label = `${width}px ${sample.name}`;
-      assert.equal((await interest.innerText()).replace(/\s+/g, " "), sample.interestText, label);
+      assert.equal((await interestAmount.innerText()).replace(/\s+/g, " "), sample.interestText, label);
       // React can leave trailing whitespace in the class when the tone is neutral.
-      assert.equal((await interest.locator("span").getAttribute("class"))?.trim(), sample.interestTone, label);
+      assert.equal((await interestChange.getAttribute("class"))?.replace("fut-oi-change ", "").trim(), sample.interestTone, label);
       assert.deepEqual(await texts(foreign), sample.cells, label);
       assert.deepEqual(await foreign.locator("td strong").evaluateAll((nodes) => nodes.map((n) => n.className)), sample.tones, label);
       assert.match(await pane.innerText(), sample.lean, label);
@@ -193,7 +236,7 @@ try {
       options: { ...closedOptions, as_of: cachedAt },
     });
     assert.match(await table.innerText(), /2026-11-30 15:50 마지막 정상값 · 새 표본 대기/);
-    assert.equal(await lean.locator("time").getAttribute("datetime"), comparison.trade_date);
+    assert.equal(await lean.locator("time").first().getAttribute("datetime"), comparison.trade_date);
 
     await show({ ...normal, fetched_at: "2026-12-01T08:45:30+09:00", options: closedOptions });
     assert.match(await table.innerText(), /2026-11-30 15:44 마지막 정상값 · 새 표본 대기/);
@@ -203,7 +246,7 @@ try {
       ...normal, fetched_at: "2026-12-01T08:45:50+09:00", options: closedOptions, options_error: reason,
       price: { ...normal.price, open_interest: 120000, open_interest_change: -3456 },
     });
-    assert.equal((await interest.innerText()).replace(/\s+/g, " "), "120,000계약 (-3,456계약)");
+    assert.equal((await interestAmount.innerText()).replace(/\s+/g, " "), "120,000계약 (-3,456계약)");
     assert.match(await lean.innerText(), /외국인 풋 − 콜 \+9억\s+· 2026-11-30 장중 \+1억\s+· 풋 쪽 순매수가 더 많아요/);
     assert.equal(await table.locator("caption time").getAttribute("datetime"), closeAt);
     assert.match(await table.innerText(), /2026-11-30 15:44 마지막 정상값/);

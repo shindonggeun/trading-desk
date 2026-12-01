@@ -1,10 +1,11 @@
-"""Read-only coverage check for three approved normalized index exports (#1034)."""
+"""Check three approved normalized index exports and optionally build a local snapshot (#1034)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 from collections import Counter, deque
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
@@ -17,9 +18,14 @@ from .market_diagnosis import (
     DailyInput,
     InputHeader,
     InvalidExport,
+    Snapshot,
+    _baseline,
+    _build,
     _decode_export_line,
+    _metric,
     _monday,
     _sessions,
+    publish,
 )
 
 
@@ -28,9 +34,10 @@ class Feed:
     header: InputHeader
     days: set[date] = field(default_factory=set)
     ids: dict[date, set[str]] = field(default_factory=dict)
+    rows: dict[date, DailyInput] = field(default_factory=dict)
 
 
-def _read(stream: TextIO, name: str, start: date, end: date) -> Feed:
+def _read(stream: TextIO, name: str, start: date, end: date, *, collect: bool) -> Feed:
     try:
         header = InputHeader.model_validate(_decode_export_line(next(stream, "")))
         if not header.sessions or header.sessions != sorted(set(header.sessions)):
@@ -72,6 +79,8 @@ def _read(stream: TextIO, name: str, start: date, end: date) -> Feed:
             raise InvalidExport(f"{name}:{number}: invalid_daily_row") from None
         if not start <= row.date <= end:
             continue
+        if collect:
+            result.rows[row.date] = row
         if name == "bars":
             symbols = {symbol for symbol, pair in row.bars.items() if pair is not None and 0 < pair[1] <= pair[0]}
         if symbols:
@@ -117,6 +126,12 @@ def _history_gaps(
 
 
 def check(paths: dict[str, Path], index: str, start: date, as_of: date) -> dict:
+    return _inspect(paths, index, start, as_of, collect=False)[0]
+
+
+def _inspect(
+    paths: dict[str, Path], index: str, start: date, as_of: date, *, collect: bool,
+) -> tuple[dict, dict[str, Feed]]:
     if start > as_of:
         raise InvalidExport("invalid_window")
     market = MARKETS[index]
@@ -133,7 +148,7 @@ def check(paths: dict[str, Path], index: str, start: date, as_of: date) -> dict:
     for name, path in paths.items():
         try:
             with path.open(encoding="utf-8") as stream:
-                feed = _read(stream, name, history_from if name == "bars" else start, as_of)
+                feed = _read(stream, name, history_from if name == "bars" else start, as_of, collect=collect)
         except OSError:
             raise InvalidExport(f"{name}: file_unavailable") from None
         feeds[name] = feed
@@ -169,7 +184,74 @@ def check(paths: dict[str, Path], index: str, start: date, as_of: date) -> dict:
         "inputs": summaries, "common_sessions": _span(common), "price_history_from": history_from.isoformat(),
         "price_lookback_sessions": LOOKBACK, "member_ids_without_daily_bar": unmatched,
         "member_price_history_gaps": history, "findings": findings,
-    }
+    }, feeds
+
+
+def _prepare_snapshot(feeds: dict[str, Feed], start: date, as_of: date, history_from: date) -> Snapshot:
+    roster, prices, valuation = (feeds[name] for name in ("members", "bars", "pbr"))
+    baseline_start = max(start, valuation.header.baseline_start)
+    if baseline_start > as_of:
+        raise InvalidExport("pbr_baseline_after_requested_as_of")
+    market = MARKETS[roster.header.index]
+    sessions = _sessions(market, history_from, _monday(as_of) + timedelta(days=6))
+    # Preserve individual source names and feed only the field owned by each export.
+    header = InputHeader(index=roster.header.index, version=1, as_of=as_of, baseline_start=baseline_start,
+                         sessions=sessions, pbr_source=valuation.header.pbr_source,
+                         breadth_source=f"{roster.header.breadth_source} / {prices.header.breadth_source}")
+    days = sorted(roster.rows.keys() | prices.rows.keys() | valuation.rows.keys())
+
+    def daily() -> Iterator[DailyInput]:
+        for day in days:
+            members, bars, pbr = roster.rows.get(day), prices.rows.get(day), valuation.rows.get(day)
+            yield DailyInput(date=day, members=members.members if members else None,
+                             bars=bars.bars if bars else {}, pbr=pbr.pbr if pbr else None)
+
+    snapshot = _build(header, daily())
+    first_week = _monday(start)
+    return snapshot.model_copy(update={
+        "breadth": [point for point in snapshot.breadth if point.week >= first_week],
+        "pbr": [point for point in snapshot.pbr if point.week >= first_week],
+    })
+
+
+def _handoff(snapshot: Snapshot, start: date, expected: date) -> dict:
+    baseline = _baseline(snapshot)
+    result = {"as_of": snapshot.as_of.isoformat(), "expected_session": expected.isoformat(),
+              "pbr_baseline": baseline.model_dump(mode="json")}
+    for name, series, source in (("breadth", snapshot.breadth, snapshot.breadth_source),
+                                 ("pbr", snapshot.pbr, snapshot.pbr_source)):
+        metric = _metric(series, source, start, expected, True, baseline if name == "pbr" else None)
+        latest = metric["latest"]
+        result[name] = {"source": source, "status": metric["status"], "reason": metric["reason"],
+                        "latest": latest.model_dump(mode="json") if latest is not None else None,
+                        "last_week": series[-1].model_dump(mode="json")}
+    return result
+
+
+def _import_snapshot(
+    paths: dict[str, Path], index: str, start: date, as_of: date, out: Path, *, allow_incomplete: bool,
+) -> tuple[dict, int]:
+    try:
+        overlaps_input = out.resolve() in {path.resolve() for path in paths.values()}
+    except (OSError, RuntimeError):
+        raise InvalidExport("snapshot_path_unavailable") from None
+    if overlaps_input:
+        raise InvalidExport("snapshot_overlaps_input")
+    report, feeds = _inspect(paths, index, start, as_of, collect=True)
+    report["snapshot"] = None
+    blocked = any(finding["reason"] != "missing_observations" for finding in report["findings"])
+    if blocked or (report["status"] == "incomplete" and not allow_incomplete):
+        return report, 1
+
+    snapshot = _prepare_snapshot(feeds, start, as_of, date.fromisoformat(report["price_history_from"]))
+    report["snapshot"] = _handoff(snapshot, start, date.fromisoformat(report["expected_sessions"]["to"]))
+    try:
+        publish(snapshot, out)
+    except OSError:
+        raise InvalidExport("snapshot_write_failed") from None
+    except ValueError:
+        raise InvalidExport("snapshot_output_index_mismatch") from None
+    return report, 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -179,18 +261,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--index", choices=tuple(MARKETS), required=True)
     parser.add_argument("--from", dest="start", type=date.fromisoformat, required=True)
     parser.add_argument("--as-of", type=date.fromisoformat, required=True)
+    parser.add_argument("--out", type=Path, help="Write a snapshot to this explicit local path")
+    parser.add_argument("--allow-incomplete", action="store_true", help="Allow observation gaps when writing")
     args = parser.parse_args(argv)
+    if args.allow_incomplete and args.out is None:
+        parser.error("--allow-incomplete requires --out")
+    paths = {"members": args.members, "bars": args.bars, "pbr": args.pbr}
     try:
-        result = check({"members": args.members, "bars": args.bars, "pbr": args.pbr},
-                       args.index, args.start, args.as_of)
+        if args.out is None:
+            result = check(paths, args.index, args.start, args.as_of)
+            code = int(result["status"] == "incomplete")
+        else:
+            result, code = _import_snapshot(paths, args.index, args.start, args.as_of, args.out,
+                                            allow_incomplete=args.allow_incomplete)
     except InvalidExport as exc:
         print(json.dumps({"status": "invalid", "reason": str(exc)}))
         return 2
-    except (OverflowError, UnicodeError, ValueError):
+    except (OverflowError, ValueError):
         print(json.dumps({"status": "invalid", "reason": "invalid_export_or_window"}))
         return 2
     print(json.dumps(result, indent=2, allow_nan=False))
-    return int(result["status"] == "incomplete")
+    return code
 
 
 if __name__ == "__main__":

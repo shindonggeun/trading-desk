@@ -188,7 +188,8 @@ def load_input(raw: bytes) -> ResearchInput:
     bars = {
         ticker: [
             extreme_fear.Bar(date.fromisoformat(row["date"]), row["open"], row["high"], row["low"],
-                             row["close"], _timestamp(row["available_at"]))
+                             row["close"], _timestamp(row["available_at"]),
+                             open_fillable=row.get("open_fillable", True))
             for row in rows
         ]
         for ticker, rows in data["prices"].items()

@@ -40,6 +40,7 @@ class Bar:
     low: float
     close: float
     available_at: datetime
+    open_fillable: bool = True
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,7 @@ def _bar_grid(symbol: str, raw_bars: list[Bar], close_by_day: dict[date, datetim
             continue
         prices = (bar.open, bar.high, bar.low, bar.close)
         if (bar.day in result or not _aware(bar.available_at) or bar.available_at < closes_at
+                or type(bar.open_fillable) is not bool
                 or any(not _finite(value) or not 1e-12 <= value <= 1e12 for value in prices)
                 or not bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high):
             raise ValueError(f"invalid or duplicate adjusted bar for {symbol} on {bar.day}")
@@ -203,8 +205,11 @@ def _outcome(signal: _Signal, horizon: int, path: list[Bar | None], sessions: li
     if entry is None or sessions[entry].opens_at > as_of:
         return result
     entry_bar = path[entry]
-    if sessions[entry].closes_at <= as_of and (entry_bar is None or entry_bar.available_at > as_of):
-        return result
+    if entry_bar is None or entry_bar.available_at > as_of:
+        if sessions[entry].closes_at <= as_of:
+            return result
+    elif not entry_bar.open_fillable:
+        return {**result, "entry_reason": "opening_unfilled"}
     end = entry + horizon - 1
     if end >= len(sessions) or sessions[end].closes_at > as_of:
         return {**result, "status": "immature"}
@@ -252,7 +257,8 @@ def _metrics(outcomes: list[dict], overlap_skipped: int) -> dict:
             "median_loss_pct": median(losses) if losses else None,
             "loss_quartiles_pct": loss_quartiles,
             "worst_return_pct": min(returns, default=None),
-            "worst_mae_pct": min(maes, default=None), "overlap_skipped": overlap_skipped, **statuses}
+            "worst_mae_pct": min(maes, default=None), "overlap_skipped": overlap_skipped,
+            "unfilled": sum(outcome.get("entry_reason") == "opening_unfilled" for outcome in outcomes), **statuses}
 
 
 def _strategy(signals: list[_Signal], path: list[Bar | None], sessions: list[Session], as_of: datetime,
@@ -373,6 +379,8 @@ def evaluate(symbol: str, sessions: list[Session], bars: dict[str, list[Bar]], c
         for signal, results in reversed(selected.items()):
             history.append({"signal_date": signal.day.isoformat(), "available_at": _iso(signal.available_at),
                             "entry_date": sessions[signal.entry].day.isoformat() if signal.entry is not None else None,
+                            "scheduled_entry_at": _iso(sessions[signal.entry].opens_at)
+                            if signal.entry is not None else None,
                             "outcomes": results, "ex_post_252": _ex_post(signal, results["252"], path, cost)})
     conditions = tuple(items[-1] if completed else _Condition("missing", reason="no_completed_session")
                        for items in (target_rsi, cnn_conditions, vix_conditions))

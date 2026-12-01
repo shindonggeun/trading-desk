@@ -203,3 +203,15 @@ def test_invalid_prices_duplicates_and_naive_cutoff_are_rejected():
         _run(sessions, {"SOXL": [replace(valid, high=float("nan"))]}, [], [])
     with pytest.raises(ValueError, match="invalid research symbol, cutoff or execution cost"):
         _run(sessions, {}, [], [], as_of=datetime(2024, 6, 1))
+
+
+def test_unfilled_open_evidence_is_ignored_until_the_bar_is_available():
+    sessions = _sessions(40)
+    bars = [_bar(session, 90 - i) for i, session in enumerate(sessions)]
+    cnns = _fixings(sessions, {14: 10}, 35)
+    vixs = _fixings(sessions, {14: 30}, 15)
+    bars[15] = replace(bars[15], open_fillable=False)
+    early = _run(sessions, {"SOXL": bars}, cnns, vixs, as_of=sessions[15].opens_at)
+    late = _run(sessions, {"SOXL": bars}, cnns, vixs, as_of=sessions[15].closes_at)
+    assert early["signal_history"][0]["outcomes"]["5"]["status"] == "immature"
+    assert late["signal_history"][0]["outcomes"]["5"]["entry_reason"] == "opening_unfilled"

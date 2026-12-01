@@ -172,7 +172,10 @@ export default function QuoteBoard({ watch, selected, onPick, onPrice }: {
     save(BUNDLE_KEY, WEEKEND_DEFAULT);
     setBundle(WEEKEND_DEFAULT);
   };
-  const updated = Object.values(items).map((i) => i.fetched_at).filter(Boolean).sort().pop();
+  // Cache rows across subscription changes, but report the time of the current board only.
+  const updated = tickers.map((ticker) => items[ticker]?.fetched_at)
+    .filter((at): at is string => !!at && Number.isFinite(Date.parse(at)))
+    .sort((a, b) => Date.parse(a) - Date.parse(b)).pop();
 
   return (
     <section className="card quote-board" aria-label="시세판">

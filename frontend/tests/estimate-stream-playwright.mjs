@@ -1,4 +1,4 @@
-// node tests/estimate-stream-playwright.mjs <playwright/index.mjs> [loopback-port] [reconnect-favorites]
+// node tests/estimate-stream-playwright.mjs <playwright/index.mjs> [loopback-port] [scenario]
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,7 +7,6 @@ import { fixtureJson, startFixturePreview } from "./fixture-preview.mjs";
 
 const [playwrightPath, portArg, only] = process.argv.slice(2);
 assert.ok(playwrightPath, "Supply the local Playwright index.mjs path");
-assert.ok(!only || only === "reconnect-favorites", "The optional scenario is reconnect-favorites");
 const { chromium } = await import(pathToFileURL(resolve(playwrightPath)));
 const ESTIMATES = "/api/estimates";
 const STREAM = "/api/stream/market";
@@ -19,6 +18,9 @@ const sessionFixtures = {
   "us-regular": { ticker: "SOXL", boundary: "2026-12-01T00:00:00+09:00" },
   "us-overnight": { ticker: "SOXL", boundary: "2026-12-01T00:00:00-05:00" },
 };
+const scenarios = ["disconnect", "missing", "favorites", "fx-order", "nxt",
+  ...Object.keys(sessionFixtures), "reconnect-favorites", "board-transition"];
+assert.ok(!only || scenarios.includes(only), "Unknown estimate-stream scenario");
 
 function estimate(ticker, price, at) {
   const close = ticker === "SOXL" ? 40 : ticker === "KORU" ? 48 : 68_000;
@@ -98,6 +100,7 @@ async function verify(browser, width, scenario) {
   const sessionFixture = sessionFixtures[scenario];
   const fx = scenario === "fx-order";
   const reconnect = scenario === "reconnect-favorites";
+  const boardTransition = scenario === "board-transition";
   const favorite = scenario === "favorites" || reconnect;
   const ticker = sessionFixture?.ticker ?? (fx ? "KRW=X" : scenario === "nxt" ? "005930.KS" : "SOXL");
   const boundary = sessionFixture ? Date.parse(sessionFixture.boundary) : null;
@@ -115,6 +118,11 @@ async function verify(browser, width, scenario) {
     ticker, rest,
     restKeys: [], sockets: new Map(), disconnected: false,
   };
+  const second = "KORU";
+  if (boardTransition) {
+    state.favorites = [ticker, second];
+    state.restRows = [rest, estimate(second, 50, at - 60_000)];
+  }
   const context = await browser.newContext({
     viewport: { width, height: 900 }, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block",
   });
@@ -159,9 +167,9 @@ async function verify(browser, width, scenario) {
     let now = await page.evaluate(() => Date.now());
     let seq = 0;
     const advance = async (ms) => { now += ms; await page.clock.runFor(ms); };
-    const emit = async (event, data) => {
+    const emit = async (event, data, symbol = ticker) => {
       const id = `fixture-${++seq}`;
-      const streams = [...state.sockets].filter(([, keys]) => keys.includes(ticker));
+      const streams = [...state.sockets].filter(([, keys]) => keys.includes(symbol));
       assert.ok(streams.length, "No matching real EventSource connection");
       for (const [res] of streams) frame(res, event, { ...data, event_id: id }, id);
       await eventually(() => events.has(id), `Chrome received SSE ${event}/${id}`);
@@ -172,21 +180,70 @@ async function verify(browser, width, scenario) {
       payload: { ...estimate(symbol, price, sampleAt), close_at: `${DAY}T06:30:00Z` },
     });
     const publish = (price, sampleAt = now) => emit("quote", quote(ticker, price, sampleAt));
+    const setVisible = async (visible) => {
+      await page.evaluate((visible) => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: visible ? "visible" : "hidden" });
+        Object.defineProperty(document, "hidden", { configurable: true, value: !visible });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, visible);
+      await advance(350);
+    };
 
-    if (reconnect) {
+    if (boardTransition) {
+      const board = page.getByRole("region", { name: "시세판" });
+      const updated = board.locator(".qb-head > .muted");
+      const timeLabel = (sampleAt) => page.evaluate((stamp) => {
+        const label = new Date(stamp).toLocaleString("ko-KR", {
+          month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+        });
+        return label + " 갱신";
+      }, sampleAt);
+      await shows(50, second);
+      await tileFor(second).click();
+      assert.equal(await tileFor(second).getAttribute("aria-pressed"), "true");
+      await publish(45, at);
+      await shows(45);
+      assert.equal(await updated.innerText(), await timeLabel(at));
+
+      await setVisible(false);
+      await eventually(() => state.sockets.size === 0, "Hidden tab closes its quote connection");
+      const hiddenReads = state.restKeys.length;
+      await advance(11_000);
+      assert.equal(state.restKeys.length, hiddenReads, "Hidden board should pause REST");
+      state.favorites = [second];
+      state.restRows = [estimate(second, 50, at - 60_000)];
+      await setVisible(true);
+      await eventually(async () => {
+        await advance(100);
+        return !await tile.count() && [...state.sockets.values()].some((keys) => keys.join(",") === second);
+      }, "Visible board reloads the changed favorites and reconnects only the remaining symbol");
+      assert.equal(await tileFor(second).getAttribute("aria-pressed"), "true");
+      await shows(50, second);
+      assert.equal(await updated.innerText(), await timeLabel(at - 60_000),
+        "The removed symbol must not count toward the board's updated time");
+
+      await emit("quote", quote(second, 52, at - 30_000), second);
+      await shows(52, second);
+      assert.match(await tileFor(second).locator(".qb-sub").innerText(), /기준 .+\(11-30\) · 테스트 추정 × 3/);
+
+      const regularAt = now;
+      state.restRows = [usLive(second, 53, regularAt, "regular", "toss", "2026-11-27")];
+      state.disconnected = true;
+      for (const res of state.sockets.keys()) res.end();
+      await eventually(async () => {
+        assert.ok(now - regularAt <= 11_000, "The board should recover within one REST polling period");
+        await advance(1_000);
+        return await displays(53, second);
+      }, "REST restores the new regular session after the stream closes");
+      assert.equal(await tileFor(second).locator(".qb-badge").innerText(), "실시간 · 정규");
+      assert.match(await tileFor(second).locator(".qb-sub").innerText(), /^기준 .+\(11-27\) · 토스$/);
+      assert.equal(await updated.innerText(), await timeLabel(regularAt));
+      assert.equal(await board.locator(".live-badge").innerText(), "폴링");
+    } else if (reconnect) {
       const retainedAt = now;
       const retained = quote(ticker, 45, retainedAt);
       const retainedId = await emit("quote", retained);
       await shows(45);
-
-      const setVisible = async (visible) => {
-        await page.evaluate((visible) => {
-          Object.defineProperty(document, "visibilityState", { configurable: true, value: visible ? "visible" : "hidden" });
-          Object.defineProperty(document, "hidden", { configurable: true, value: !visible });
-          document.dispatchEvent(new Event("visibilitychange"));
-        }, visible);
-        await advance(350);
-      };
       await setVisible(false);
       await eventually(() => state.sockets.size === 0, "Hidden tab closes the original quote connection");
       await advance(3_100); // Let the cached /api/favorites GET expire before the visible refresh.
@@ -347,7 +404,12 @@ async function verify(browser, width, scenario) {
       }
       assert.ok(state.restKeys.length > restBefore, "REST should resume for the same ticker");
     }
-    if (!favorite) assert.ok(state.restKeys.every((keys) => keys.length === 1 && keys[0] === ticker));
+    if (boardTransition) {
+      assert.ok(state.restKeys.some((keys) => keys.join(",") === [ticker, second].join(",")));
+      assert.ok(state.restKeys.some((keys) => keys.join(",") === second));
+    } else if (!favorite) {
+      assert.ok(state.restKeys.every((keys) => keys.length === 1 && keys[0] === ticker));
+    }
     assert.equal(await page.evaluate(() => innerWidth), width);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Page overflow");
     assert.deepEqual(errors, []);
@@ -365,8 +427,7 @@ try {
   for (const width of [390, 1440]) {
     const browser = await chromium.launch({ channel: "chrome" });
     try {
-      for (const scenario of only ? [only]
-        : ["disconnect", "missing", "favorites", "fx-order", "nxt", ...Object.keys(sessionFixtures), "reconnect-favorites"]) {
+      for (const scenario of only ? [only] : scenarios) {
         await verify(browser, width, scenario);
       }
     } finally {

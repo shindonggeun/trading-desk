@@ -30,10 +30,13 @@ def test_cli_replays_both_dates_and_normalizes_money(capsys):
     ("krx_trade", "as_of", "2026-11-23", "trade", "date_mismatch"),
     ("krx_trade", "scope", "krx_nxt_all", "trade", "scope_mismatch"),
     ("krx_trade", "scope", "krx_regular", "trade", "scope_mismatch"),
+    ("krx_trade", "scope", "unknown", "trade", "scope_unconfirmed"),
     ("krx_trade", "unit", "unknown", "trade", "unit_unconfirmed"),
     ("krx_trade", "unit", "KRW", "trade", "turnover_mismatch"),
     ("krx_trade", "ratio_pct", 1.17, "trade", "ratio_mismatch"),
     ("krx_balance", "as_of", "2026-11-24", "balance", "date_mismatch"),
+    ("balance_input", "scope", "unknown", "balance", "scope_unconfirmed"),
+    ("krx_balance", "scope", "unknown", "balance", "scope_unconfirmed"),
     ("krx_balance", "unit", "shares", "balance", "unit_unconfirmed"),
     ("krx_balance", "ratio_pct", 0.50, "balance", "ratio_mismatch"),
 ])
@@ -59,6 +62,44 @@ def test_fixed_clock_keeps_provisional_row_from_matching(sample):
     result = asyncio.run(compare(sample))
     assert result["trade"]["adapter_status"] == "not_published"
     assert result["trade"]["comparison"] == "adapter_unavailable"
+
+
+@pytest.mark.parametrize("scope", ["krx_regular", "krx_all", "krx_nxt_all"])
+def test_kosdaq_sample_can_compare_with_the_same_explicit_trade_scope(sample, scope):
+    sample["ticker"] = "247540.KQ"
+    for section in ("krx_trade", "balance_input", "krx_balance"):
+        sample[section]["ticker"] = sample["ticker"]
+    sample["kis_scope"] = sample["krx_trade"]["scope"] = scope
+    result = asyncio.run(compare(sample))
+    assert result["market"] == "KOSDAQ"
+    assert result["trade"]["comparison"] == result["balance"]["comparison"] == "match"
+
+
+@pytest.mark.parametrize(("section", "field"), [("sample", "kis_published_at"), ("krx_trade", "published_at")])
+@pytest.mark.parametrize(("published_at", "expected"), [
+    ("2026-11-23T23:59:59+09:00", "publication_before_as_of"),
+    ("2026-11-24T06:29:59+00:00", "publication_before_as_of"),
+    ("2026-11-24T06:30:00+00:00", "match"),
+    ("2026-11-24T12:00:01+00:00", "publication_after_observation"),
+    ("2026-11-24T12:00:00+00:00", "match"),
+    ("2026-11-24T20:10:00", "publication_unconfirmed"),
+])
+def test_trade_checks_publication_of_each_row_version(sample, section, field, published_at, expected):
+    target = sample if section == "sample" else sample[section]
+    target[field] = published_at
+    result = asyncio.run(compare(sample))
+    assert result["trade"]["comparison"] == expected
+    assert result["balance"]["comparison"] == "match"
+
+
+def test_older_file_without_trade_publication_evidence_remains_readable(tmp_path, sample, capsys):
+    del sample["kis_published_at"], sample["krx_trade"]["published_at"]
+    path = tmp_path / "legacy.json"
+    path.write_text(json.dumps(sample), encoding="utf-8")
+    assert main(["--input", str(path)]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["trade"]["comparison"] == "publication_unconfirmed"
+    assert result["balance"]["comparison"] == "match"
 
 
 def test_published_zero_compares_but_zero_denominator_and_unpublished_balance_do_not(sample):
@@ -115,6 +156,18 @@ def test_balance_publication_boundaries_use_kst_date_and_absolute_time(sample):
     sample["balance_input"]["published_at"] = "2026-11-19T15:00:00+00:00"
     sample["krx_balance"]["published_at"] = "2026-11-24T12:00:00+00:00"
     assert asyncio.run(compare(sample))["balance"]["comparison"] == "match"
+
+
+def test_balance_correction_uses_its_own_publication_time(sample):
+    sample["krx_balance"]["published_at"] = "2026-11-25T16:00:00+09:00"
+    before = asyncio.run(compare(sample))
+    assert before["trade"]["comparison"] == "match"
+    assert before["balance"]["comparison"] == "publication_after_observation"
+
+    sample["observed_at"] = sample["krx_balance"]["published_at"]
+    after = asyncio.run(compare(sample))
+    assert after["balance"]["comparison"] == "match"
+    assert after["balance"]["adapter_latest"]["as_of"] == "2026-11-20"
 
 
 def test_older_files_without_balance_publication_evidence_remain_readable(tmp_path, sample, capsys):

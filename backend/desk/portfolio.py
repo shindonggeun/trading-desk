@@ -259,6 +259,7 @@ class Portfolio:
                 self._last_price[holding.yahoo_ticker] = (price, source, at)
             row = value_row(replace(holding, last_price=price), price, fx.usd_krw if fx else None)
             row["price_source"], row["price_at"] = source, at
+            row["price_observed"] = not isinstance(quote, BaseException)
             rows.append(row)
             groups.setdefault(holding.market or "ETC", []).append(row)
 

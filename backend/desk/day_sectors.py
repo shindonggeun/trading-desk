@@ -36,6 +36,7 @@ in the model: they have no stored history to fit or check it on.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import json
 import logging
 import math
@@ -69,7 +70,11 @@ NOT_READY_TTL_SEC = 2 * 60   # a view still waiting for a session's bars is aske
 # a 2 min life that the prewarm's 300 s "ahead" always called stale, and each build read ~30 ETFs' ten years one by
 # one, both markets the same ETFs. Now a view stands until the time it can change (Cache.read), the two markets
 # share the bars, a rebuild later in the day reads only the last few, and the reads go side by side.
-FETCH_PARALLEL = 6           # one rebuild's ETF reads at a time
+FETCH_PARALLEL = 6           # one rebuild's full (ten-year) ETF reads at a time
+# #864 a restart's first pass restores the day's full reads (#993) and asks every ETF only its last few bars: 30
+# small reads, six at a time, were five rounds of Yahoo's latency (~3 s of a 600 ms origin). The small reads go
+# this many side by side; the full ones still FETCH_PARALLEL at most.
+READ_PARALLEL = 15
 # A cold screen can request both markets, but only one can rebuild under Cache's lock.
 # Keep those requests out of the default executor and the startup prewarm queue.
 SCREEN_WORKER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="desk-sector-screen")
@@ -696,11 +701,12 @@ class Cache:
             def fetch(count: int) -> list:
                 result.recent_calls += count == RECENT_BARS
                 result.full_calls += count == HISTORY_BARS
-                start = _time.perf_counter()
-                try:
-                    return candles(t, "1d", count)
-                finally:
-                    result.origin_max_ms = max(result.origin_max_ms, (_time.perf_counter() - start) * 1000)
+                with full_reads if count == HISTORY_BARS else contextlib.nullcontext():
+                    start = _time.perf_counter()
+                    try:
+                        return candles(t, "1d", count)
+                    finally:
+                        result.origin_max_ms = max(result.origin_max_ms, (_time.perf_counter() - start) * 1000)
 
             full = False
             try:
@@ -727,7 +733,8 @@ class Cache:
             self._failed_bars_at[t] = self.clock()
             return result
 
-        with ThreadPoolExecutor(max_workers=FETCH_PARALLEL, thread_name_prefix="desk-sectors") as pool:
+        full_reads = threading.BoundedSemaphore(FETCH_PARALLEL)
+        with ThreadPoolExecutor(max_workers=READ_PARALLEL, thread_name_prefix="desk-sectors") as pool:
             reads = list(pool.map(one, tickers))
         bars = {read.ticker: read.bars for read in reads if read.bars is not None}
         return bars, all(read.status in ("cache_hit", "fetched") for read in reads), reads

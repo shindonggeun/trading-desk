@@ -91,7 +91,7 @@ function OptionComparison({ comparison }: { comparison: NonNullable<FuturesOptio
 /** #1008 콜 · 풋 순매수와 풋 − 콜 요약 및 비교. */
 function OptionFlow({ data, refreshFailed }: { data: FuturesFlow; refreshFailed: boolean }) {
   const o = data.options;
-  if (!o) return data.options_error ? <p className="muted small">옵션: {data.options_error}</p> : null;
+  if (!o) return <p className="muted small">{data.options_error ? `옵션: ${data.options_error}` : "옵션 순매수 자료 없음"}</p>;
   const line = putCallLine(o.foreign_put_minus_call_mn);
   const inst = putCallLine(o.institution_put_minus_call_mn);
   const comparison = o.comparison;
@@ -120,6 +120,7 @@ function OptionFlow({ data, refreshFailed }: { data: FuturesFlow; refreshFailed:
             <span className="muted"> · {line.lean}</span>
           </>}
           {inst && <>{line ? " · 기관 " : "기관 풋 − 콜 "}<strong>{inst.value}</strong></>}
+          {asOf && <span className="muted"> · <time className="opt-direction-stamp" dateTime={o.as_of}>{asOf}</time></span>}
         </p>
       )}
       <table className="opt-table small">
@@ -158,7 +159,7 @@ export default function FuturesFlowView() {
     onData: (d) => {
       // 시세를 못 받은 응답은 마지막 값을 두고 알림만(처음이면 그 응답을 그대로 보여 준다)
       setData((old) => (d.price == null && old?.price ? old : d));
-      setFailed(d.price == null && d.supported ? d.error : null);
+      setFailed(d.price == null ? d.error || "선물 시세를 불러오지 못했습니다." : null);
       if (d.market_open !== liveRef.current) {
         liveRef.current = d.market_open;
         setRefreshMs(d.market_open ? REFRESH_LIVE_MS : REFRESH_IDLE_MS);
@@ -189,7 +190,7 @@ export default function FuturesFlowView() {
     <div className="fut">
       <LiveBadge channel="futures" keys={["view"]} on={futuresPoll.live} />
       {failed && <p className="error small" role="alert">{p ? "갱신하지 못했습니다 — 마지막 값을 보여 줍니다." : failed}</p>}
-      {data && !data.supported && <p className="muted small">{data.error}</p>}
+      {data && !data.supported && !failed && <p className="muted small">{data.error}</p>}
       {!data && !failed && <p className="muted small">불러오는 중…</p>}
 
       {p && data && (
@@ -207,8 +208,20 @@ export default function FuturesFlowView() {
           <dl className="fut-grid small">
             <div>
               <dt>미결제약정</dt>
-              <dd>{p.open_interest == null ? "—" : `${p.open_interest.toLocaleString("ko-KR")}계약`}{" "}
-                <span className={`muted ${tone(p.open_interest_change)}`}>({contracts(p.open_interest_change)})</span></dd>
+              <dd>
+                <span className="fut-oi-amount">
+                  {p.open_interest == null ? "—" : `${p.open_interest.toLocaleString("ko-KR")}계약`}{" "}
+                  <span className={`fut-oi-change muted ${tone(p.open_interest_change)}`}>({contracts(p.open_interest_change)})</span>
+                </span>
+                <div className="muted small">
+                  {p.open_interest_change == null ? "증감 자료 없음" : "원천 제공 증감 · 비교일 미제공"}
+                </div>
+                <div className="muted small">
+                  <time dateTime={data.fetched_at}>{optionSampleStamp(data.fetched_at)}</time>
+                  {failed ? " 마지막 정상값" : " 선물 확인"}
+                  {!failed && !data.market_open && " · 장외"}
+                </div>
+              </dd>
             </div>
             <div>
               <dt>시장 베이시스</dt>

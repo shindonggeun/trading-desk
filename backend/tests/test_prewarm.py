@@ -284,6 +284,37 @@ def test_the_apps_prewarm_jobs_all_run(db_url, monkeypatch):
         assert app.state.prewarm_tickers() == []
 
 
+def test_the_playbooks_job_covers_the_today_strip_and_keeps_one_value_of_a_closed_market(db_url, monkeypatch):
+    """#858: as many tickers as the today strip shows; a closed market's ticker is computed once and again only
+    when its stale window would run out before the next pass - never every pass."""
+    from desk import api as api_mod
+    from desk import playbook_live
+    from desk.favorites import Favorites
+    from tests.test_prices import _client
+
+    names = [f"T{i}" for i in range(prewarm.PLAYBOOKS_MAX + 3)]
+    monkeypatch.setattr(Favorites, "tickers", lambda self, limit: names[:limit])
+    monkeypatch.setattr(api_mod, "trading_soon", lambda ticker, now: ticker == "T0")
+    kept: set[str] = set()
+    calls: list[tuple[str, float]] = []
+
+    async def current(_prices, ticker, *_a, ahead=0.0, **_k):
+        calls.append((ticker, ahead))
+        kept.add(ticker)
+        return {}
+
+    monkeypatch.setattr(playbook_live, "current", current)
+    monkeypatch.setattr(playbook_live, "usable", lambda ticker, horizon=None, ahead=0.0: ticker in kept)
+    with _client(db_url, PriceSource(MockBroker()), fake_runs=False) as client:
+        then = client.app.state.prewarm_then
+        asyncio.run(prewarm.warm(then()))
+        assert [t for t, _ in calls] == names[:prewarm.PLAYBOOKS_MAX]
+        assert dict(calls)["T0"] == prewarm.LIVE_AHEAD_SEC and dict(calls)["T1"] == 0.0
+        calls.clear()
+        asyncio.run(prewarm.warm(then()))
+        assert calls == [("T0", prewarm.LIVE_AHEAD_SEC)]        # the open one only: the closed ones are kept
+
+
 def test_the_then_jobs_start_after_the_shared_jobs_have_finished():
     """#536 review: the playbooks read the selling score, so they are warmed only once its cache is."""
     order: list[str] = []

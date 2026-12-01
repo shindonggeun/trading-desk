@@ -37,9 +37,15 @@ log = logging.getLogger(__name__)
 TIMEOUT_SEC = 25.0           # the whole computation, not each step
 RISK_TIMEOUT_SEC = 6.0       # the market's selling score (#146), inside the whole
 FAIL_TTL_SEC = 10.0         # a failure is remembered briefly so a poll does not pile up retries
+# #858 a page (``stale_ok``) takes a value up to this many TTLs past its TTL at once and a background task computes
+# the next one: the today strip's cards came back after the swing TTL (300 s) to a cold computation of 12 tickers
+# four at a time (2.1 s in production on a dashboard's first look). The swing frame: 15 minutes old at most.
+STALE_TTLS = 2.0
 _CACHE: OrderedDict[tuple, tuple[float, dict | Exception]] = OrderedDict()
 _SINCE: OrderedDict[tuple, tuple[str, str]] = OrderedDict()   # cache key plus side -> (state, since)
 _LOCKS: dict[tuple, asyncio.Lock] = {}
+_REFRESHING: dict[tuple, asyncio.Task] = {}   # the background computations a stale answer started, one a key
+_clock = time.monotonic                        # the cache's clock when the caller passes none (tests move it)
 
 
 def today(primary: list[dict], h: horizons.Horizon) -> dict | None:
@@ -54,6 +60,43 @@ def today(primary: list[dict], h: horizons.Horizon) -> dict | None:
     return {"at": session[0]["at"], "open": session[0]["open"], "close": session[-1]["close"],
             "high": max(b["high"] for b in session), "low": min(b["low"] for b in session),
             "volume": sum(b.get("volume") or 0 for b in session)}
+
+
+def _key(ticker: str, h: horizons.Horizon, run_id: str | None) -> tuple:
+    key = (ticker, h.id, run_id)
+    table = calibration.current_table()
+    if table is not calibration.TABLE:
+        key = (table, *key)  # A scoped playbook cannot reuse a legacy calibration result.
+    return key
+
+
+def usable(ticker: str, horizon: str | None = None, ahead: float = 0.0) -> bool:
+    """#858 the prewarm: a page with ``stale_ok`` would answer this ticker's playbooks (this calibration table's)
+    from the cache for ``ahead`` seconds more - a value, not a failure, within its stale window."""
+    h = horizons.get(horizon)
+    cached = _CACHE.get(_key(ticker, h, None))
+    return (cached is not None and not isinstance(cached[1], Exception)
+            and _clock() - cached[0] < h.sr_ttl_sec * (1 + STALE_TTLS) - ahead)
+
+
+def _refresh_later(key: tuple, compute) -> None:
+    """#858 one background ``compute()`` a key at a time (in the caller's context: its calibration table). Its
+    failure is cached as any other and only logged here - the next page asking sees it."""
+    running = _REFRESHING.get(key)
+    if running is not None and not running.done():
+        return
+
+    async def refresh() -> None:
+        try:
+            await compute()
+        except Exception as exc:  # noqa: BLE001 - kept in _CACHE by current(); a page asks again
+            log.info("background playbooks %s failed: %s", key[-3], type(exc).__name__)
+        finally:
+            if _REFRESHING.get(key) is task:
+                del _REFRESHING[key]
+
+    task = asyncio.ensure_future(refresh())
+    _REFRESHING[key] = task
 
 
 def _trim(d: OrderedDict, limit: int) -> None:
@@ -143,22 +186,27 @@ async def _triggers(prices, ticker: str, out: dict, frame: horizons.Horizon, liv
 
 
 async def current(prices, ticker: str, horizon: str | None = None, run_id: str | None = None,
-                  run_pb: dict | None = None, clock=time.monotonic, risk=None, ahead: float = 0.0) -> dict:
+                  run_pb: dict | None = None, clock=None, risk=None, ahead: float = 0.0,
+                  stale_ok: bool = False) -> dict:
     """Both playbooks now; with ``run_pb`` (an analysis' playbooks) its levels stay.
 
     #536 ``ahead`` (the prewarm loop): a value that would expire within that many seconds is computed again
-    now. A page (``ahead`` 0) reads a fresh value without the lock, so it never waits for that refresh."""
+    now. A page (``ahead`` 0) reads a fresh value without the lock, so it never waits for that refresh.
+    #858 ``stale_ok`` (a page's poll): a value up to ``STALE_TTLS`` TTLs past its TTL comes back at once and one
+    background task computes the next. A failure is never served stale; entries and alerts leave it off."""
+    clock = clock or _clock
     h = horizons.get(horizon)
-    key = (ticker, h.id, run_id)
-    table = calibration.current_table()
-    if table is not calibration.TABLE:
-        key = (table, *key)  # A scoped playbook cannot reuse a legacy calibration result.
+    key = _key(ticker, h, run_id)
     cached = _CACHE.get(key)
     if cached and ahead <= 0:
         at, value = cached
         if isinstance(value, Exception) and clock() - at < FAIL_TTL_SEC:
             raise value
         if not isinstance(value, Exception) and clock() - at < h.sr_ttl_sec:
+            return value
+        if stale_ok and not isinstance(value, Exception) and clock() - at < h.sr_ttl_sec * (1 + STALE_TTLS):
+            # without stale_ok the refresh takes the lock and computes only if no one has meanwhile
+            _refresh_later(key, lambda: current(prices, ticker, horizon, run_id, run_pb, clock, risk))
             return value
     if len(_LOCKS) > 512:              # forget locks of keys no longer cached
         for stale in [k for k in _LOCKS if k not in _CACHE and not _LOCKS[k].locked()]:

@@ -261,6 +261,7 @@ def fake_note(prompt: str) -> str:
 
 CACHE_MAX = 256
 NOTE_MIN_TTL_SEC = 300.0       # a model note only for horizons cached this long (swing): no call per minute
+STALE_TTLS = 2.0               # #858 a stale_ok ask takes a value this many TTLs past its TTL (desk.playbook_live's)
 
 
 class Projections:
@@ -275,16 +276,44 @@ class Projections:
         self._clock = clock or time.monotonic
         self._cache: TTLCache[tuple[str, str], dict] = TTLCache(CACHE_MAX, 24 * 3600, clock=lambda: self._clock())
         self._tasks: set = set()
+        self._refreshing: dict[tuple[str, str], object] = {}   # #858 one background build a key
 
-    async def get(self, ticker: str, horizon_id: str, ttl: float, levels, bars_for, slot=None) -> dict:
+    async def get(self, ticker: str, horizon_id: str, ttl: float, levels, bars_for, slot=None,
+                  stale_ok: bool = False) -> dict:
         """``levels()`` is awaited on a miss (desk.sr's result for the horizon); ``bars_for(levels)``
-        then returns (bars, timeframe) - the swing frame when the levels fell back to it."""
+        then returns (bars, timeframe) - the swing frame when the levels fell back to it.
+
+        #858 ``stale_ok`` (a page's poll): a value up to ``STALE_TTLS`` TTLs past ``ttl`` comes back at once and
+        one background task builds the next (a failure there leaves the old value until it ages out)."""
         import asyncio
+        import logging
 
         key = (ticker, horizon_id)
         hit = self._cache.entry(key)               # each ask brings its own ttl
         if hit is not None and hit[0] < ttl:
             return dict(hit[1])
+        if stale_ok and hit is not None and hit[0] < ttl * (1 + STALE_TTLS):
+            running = self._refreshing.get(key)
+            if running is None or running.done():
+                async def refresh() -> None:
+                    try:
+                        await self._build(key, ttl, levels, bars_for, slot)
+                    except Exception as exc:  # noqa: BLE001 - the old value stands until it ages out
+                        logging.getLogger(__name__).info("background projection %s failed: %s", ticker,
+                                                         type(exc).__name__)
+                    finally:
+                        if self._refreshing.get(key) is task:
+                            del self._refreshing[key]
+
+                task = asyncio.ensure_future(refresh())
+                self._refreshing[key] = task
+            return dict(hit[1])
+        return dict(await self._build(key, ttl, levels, bars_for, slot))
+
+    async def _build(self, key: tuple[str, str], ttl: float, levels, bars_for, slot) -> dict:
+        import asyncio
+
+        ticker, horizon_id = key
         sr_result = await levels()
         frame, timeframe = await bars_for(sr_result)
         out = await asyncio.to_thread(project, sr_result, frame, timeframe, sr_result.get("reference_price"))
@@ -295,8 +324,8 @@ class Projections:
             task = asyncio.create_task(self._fill(key, out, slot))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
-        self._cache.put(key, out, ttl)
-        return dict(out)
+        self._cache.put(key, out, ttl * (1 + STALE_TTLS))   # kept past ``ttl`` for a stale_ok ask (#858)
+        return out
 
     async def _fill(self, key: tuple[str, str], out: dict, slot) -> None:
         import asyncio

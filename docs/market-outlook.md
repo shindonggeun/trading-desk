@@ -126,8 +126,52 @@ cd backend
 python -m pytest -q tests/test_market_outlook_observations.py tests/test_market_outlook.py tests/test_market_outlook_api.py
 ```
 
-로컬에서 승인 파일을 시험할 때는 `ObservationArchive.load(Path(...))`로 읽고
-`MarketOutlook(observations=archive, ...)`에 주입한다. 파일 스키마 검증은 데이터 사용·게시
-승인을 대신하지 않는다. 운영 API의 승인 파일 경로가 확정되기 전까지 해당 지표는
-`disabled/source_unconfigured`로 유지한다.
+### 원천 표본과 대조하기
+
+승인 원천에서 같은 날짜의 수치와 업체가 정의한 개선·악화 방향, 최초 공표·정정 시각, 실제 확보
+시각을 대조표에 기록한다. 시장 폭은 기준 유니버스와 산식, 신용 스프레드는 시계열 식별자와 단위
+변환 근거도 함께 보관한다. 대조표는 정규화 파일과 독립적으로 작성한다. 각 `as_of`에 두 지표의
+기대 상태를 넣고 최초 수집 전후, 정정 공표와 수집 사이, 명시 결측 또는 지연 표본을 포함한다.
+시각에는 UTC 오프셋을 적는다. 단위는 API 응답과 같은 `%`, `bps`다.
+
+```sh
+cd backend
+python -m desk.market_outlook_acceptance --archive observations.json --reference checkpoints.json
+```
+
+위 합성 시장 폭 파일을 검사하는 `checkpoints.json` 예시는 다음과 같다. 이 파일에는 신용
+스프레드 시리즈가 없어 해당 상태를 `disabled`로 기대한다.
+
+```json
+{
+  "checkpoints": [
+    {
+      "as_of": "2026-11-30T09:05:00-05:00",
+      "breadth": {
+        "source": "synthetic", "unit": "%", "value": 58, "direction": "positive",
+        "status": "available", "reason": null,
+        "release": {
+          "session": "2026-11-27",
+          "observed_at": "2026-11-27T13:00:00-05:00",
+          "published_at": "2026-11-27T13:10:00-05:00",
+          "revised_at": "2026-11-30T09:00:00-05:00",
+          "fetched_at": "2026-11-30T09:05:00-05:00"
+        }
+      },
+      "credit_spread": {
+        "source": null, "unit": "bps", "value": null, "direction": null,
+        "status": "disabled", "reason": "source_unconfigured", "release": null
+      }
+    }
+  ]
+}
+```
+
+`source`는 파일에 선언된 시리즈 이름이다. `release`가 `null`이면 해당 시각까지 선택된 관측
+버전이 없다. 명시 결측은 `value: null`이면서 `release`에 거래일과 공표·수집 시각이 남는다.
+명령은 로컬 파일만 읽고, API가 사용하는 서비스로 두 지표를 재생해 JSON으로 실제값과 차이를
+출력한다. 종료 코드 0은 표본 일치, 1은 차이 발견, 2는 파일 또는 형식 오류다.
+
+표본 일치는 지정 시점에 대한 대조 결과다. 자료 이용·게시 승인과 운영 연결은 별도로 확인한다.
+운영 API의 승인 파일 경로가 확정되기 전까지 해당 지표는 `disabled/source_unconfigured`로 유지한다.
 발언·13F와 장세 판정은 서로 다른 데이터 흐름이며 시장 상태는 지표 기반의 관찰 구분이다.

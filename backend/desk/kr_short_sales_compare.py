@@ -133,7 +133,10 @@ async def compare(sample: dict) -> dict:
     async def fixed_source(_ticker: str, _start: date, _end: date) -> Publication:
         return Publication(trades, balances)
 
-    adapter = await KrxShortSales(fixed_source, balances=bool(balances), name="kis").get(ticker, now)
+    async def read_adapter() -> dict:
+        return await KrxShortSales(fixed_source, balances=bool(balances), name="kis").get(ticker, now)
+
+    adapter = await read_adapter()
     trade_ref = sample.get("krx_trade")
     trade = _compare_point(adapter["trade"], trade_ref)
     if trade["comparison"] == "ready" and trades is not None:
@@ -151,6 +154,31 @@ async def compare(sample: dict) -> dict:
             earliest = datetime.combine(_day(balance_ref["as_of"]), datetime.min.time(), market_calendar.KST)
             issue = _publication_issue(now, earliest, balance.get("published_at"), balance_ref.get("published_at"))
             net = {**net, "comparison": issue} if issue else _compare_ratio(net, balance_ref)
+
+    # A reference-side timestamp failure makes the comparison inconclusive.
+    # An input-side failure also invalidates the adapter's observation of that row.
+    hide_trade = False
+    if trade_ref is not None and trades:
+        trade_day = _day(trade_ref["as_of"])
+        trade_start = market_calendar.session_close("kr", trade_day)
+        if issue := _publication_issue(now, trade_start, sample.get("kis_published_at")):
+            hide_trade = True
+            trades = [TradeRow(row.as_of, None, None, issue != "publication_after_observation")
+                      if row.as_of == trade_day else row for row in trades]
+    hide_balance = False
+    if balances and balance["published"]:
+        balance_day = balances[0].as_of
+        balance_start = datetime.combine(balance_day, datetime.min.time(), market_calendar.KST)
+        if issue := _publication_issue(now, balance_start, balance.get("published_at")):
+            hide_balance = True
+            balances = [BalanceRow(balance_day, None, issue != "publication_after_observation")]
+    if hide_trade or hide_balance:
+        adapter = await read_adapter()
+        for series, result, hidden in (("trade", trade, hide_trade), ("balance", net, hide_balance)):
+            if hidden:
+                revised = adapter[series]
+                result.update(adapter_status=revised["status"], adapter_stale=revised["stale"],
+                              adapter_latest=revised["latest"])
     return {"ticker": ticker, "market": adapter["market"], "observed_at": now.isoformat(),
             "trade": trade, "balance": net}
 

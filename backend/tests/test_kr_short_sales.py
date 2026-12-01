@@ -164,6 +164,40 @@ def test_partial_and_total_source_error_keep_only_last_good_dates():
     asyncio.run(run())
 
 
+def test_partial_snapshots_hold_previous_good_rows_and_retry_each_series():
+    async def run():
+        clock = 0
+        captures = iter((
+            Publication([TradeRow(THURSDAY, 5, 50)], [BalanceRow(WEDNESDAY, 0.15)]),
+            Publication([], []),
+            Publication([TradeRow(MONDAY, 0, 100)], [BalanceRow(THURSDAY, 0.2, published=False)]),
+            Publication([TradeRow(MONDAY, 0, 100)], [BalanceRow(THURSDAY, 0.2)]),
+        ))
+
+        async def source(*_args):
+            return next(captures)
+
+        service = KrxShortSales(source, clock=lambda: clock, name="approved-fixture")
+        original = await service.get("005930.KS", at(THURSDAY))
+        missing = await service.get("005930.KS", at(MONDAY))
+        for name in ("trade", "balance"):
+            assert missing[name]["status"] == "no_data" and missing[name]["stale"]
+            assert missing[name]["latest"] == original[name]["latest"]
+        assert missing["source"] == "approved-fixture"
+        clock = 61
+        provisional = await service.get("005930.KS", at(MONDAY))
+        assert provisional["trade"]["latest"]["as_of"] == str(MONDAY)
+        assert provisional["balance"]["status"] == "not_published"
+        assert provisional["balance"]["latest"] == original["balance"]["latest"]
+        clock = 122
+        final = await service.get("005930.KS", at(MONDAY))
+        assert final["trade"]["latest"] == provisional["trade"]["latest"]
+        assert final["balance"]["latest"]["as_of"] == str(THURSDAY)
+        assert final["balance"]["latest"]["ratio_pct"] == 0.2
+
+    asyncio.run(run())
+
+
 def test_no_authorized_source_and_unsupported_symbol_are_separate():
     async def run():
         async def source(ticker, start, end):

@@ -90,6 +90,10 @@ def test_trade_checks_publication_of_each_row_version(sample, section, field, pu
     result = asyncio.run(compare(sample))
     assert result["trade"]["comparison"] == expected
     assert result["balance"]["comparison"] == "match"
+    if section == "sample" and expected != "match":
+        assert result["trade"]["adapter_latest"] is None
+    else:
+        assert result["trade"]["adapter_latest"]["as_of"] == "2026-11-24"
 
 
 def test_older_file_without_trade_publication_evidence_remains_readable(tmp_path, sample, capsys):
@@ -168,6 +172,17 @@ def test_balance_correction_uses_its_own_publication_time(sample):
     after = asyncio.run(compare(sample))
     assert after["balance"]["comparison"] == "match"
     assert after["balance"]["adapter_latest"]["as_of"] == "2026-11-20"
+
+
+def test_late_input_corrections_do_not_replace_observed_trade_or_balance(sample):
+    kis_row = sample["kis_response"]["output2"][0]
+    sample["kis_response"]["output2"].append({**kis_row, "stck_bsop_date": "20261123"})
+    sample["kis_published_at"] = sample["balance_input"]["published_at"] = "2026-11-25T16:00:00+09:00"
+    result = asyncio.run(compare(sample))
+    assert result["trade"]["comparison"] == result["balance"]["comparison"] == "publication_after_observation"
+    assert result["trade"]["adapter_latest"]["as_of"] == "2026-11-23"
+    assert result["balance"]["adapter_latest"] is None
+    assert result["trade"]["adapter_status"] == result["balance"]["adapter_status"] == "not_published"
 
 
 def test_older_files_without_balance_publication_evidence_remain_readable(tmp_path, sample, capsys):

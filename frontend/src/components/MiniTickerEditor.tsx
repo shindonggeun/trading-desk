@@ -80,7 +80,7 @@ export default function MiniTickerEditor({ items, onChange, search = true }: {
       )}
       {!full && (search ? (
         <form className="mini-editor-add" onSubmit={(e) => { e.preventDefault(); if (pick.ticker) { add({ ticker: pick.ticker, name: pick.name ?? "" }); setPick({ ticker: "" }); } }}>
-          <InstrumentSearch value={pick} onChange={setPick} placeholder="종목 이름 · 티커로 더하기 (예: 삼성전자, SOXL)" />
+          <InstrumentSearch value={pick} onChange={setPick} placeholder="종목 이름 · 티커로 더하기" />
           <button type="submit" disabled={!pick.ticker}>더하기</button>
         </form>
       ) : (

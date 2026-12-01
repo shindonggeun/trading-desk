@@ -267,3 +267,30 @@ def test_the_default_model_is_the_chat_tiers_own_when_offered():
     assert chat.model_options(["gpt-6-luna", "gpt-6-sol"], "", "gpt-6-sol")["default"] == "gpt-6-sol"
     assert chat.model_options(["gpt-6-luna", "gpt-6-sol"], "", "gpt-6-astra")["default"] == "gpt-6-luna"
     assert chat.model_options(["gpt-6-luna", "gpt-6-sol"], "gpt-6-luna", "gpt-6-sol")["default"] == "gpt-6-luna"
+
+
+def test_the_scripted_answer_reads_like_sentences_and_follows_the_question():
+    """#1216 FAKE answers: no raw JSON, one line per part, lookup chosen by the question."""
+    calls: list[tuple[str, dict]] = []
+
+    def tool(name, result):
+        async def run(a):
+            calls.append((name, a))
+            return result
+        return chat.Tool(name, "", chat.TICKER_ARG if name == "quote" else chat.NO_ARGS, run)
+
+    tools = {
+        "macro_brief": tool("macro_brief", {"status": "warming", "note": "첫 수집 중", "themes": []}),
+        "calendar_week": tool("calendar_week", {"days": [{"date": "2026-12-02"}]}),
+        "quote": tool("quote", {"ticker": "005930.KS", "price": 71000, "source": "yahoo"}),
+    }
+
+    def ask(question):
+        text, _used = asyncio.run(chat.FakeChatter()(chat.build_messages([], question, None, False), tools,
+                                                     lambda _e: None))
+        return text
+
+    macro = ask("거시 어때?")
+    assert macro.startswith("데스크 숫자: 첫 수집 중\n") and "{" not in macro and "\n내 의견:" in macro
+    assert "calendar_week" in ask("이번 주 일정 알려줘") and calls[-1][0] == "calendar_week"
+    assert "71000" in ask("삼성전자 지금 어때?") and calls[-1] == ("quote", {"ticker": "005930.KS"})

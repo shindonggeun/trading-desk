@@ -100,11 +100,15 @@ def bars(points: list[dict], market: str, minutes: int) -> list[dict]:
 
 
 def turns(points: list[dict], market: str, who: str = "foreign", band: float | None = None,
-          hold: int = TURN_HOLD) -> list[dict]:
+          hold: int = TURN_HOLD, *, distinct_minutes: bool = False) -> list[dict]:
     """The buy/sell turns of one market's ``who`` (the foreign by default), oldest first."""
     band, out = TURN_BAND[market] if band is None else band, []
     side, pending, run = 0, 0, 0            # side: +1 net buying, -1 net selling, 0 not set yet
-    for at, vals in series(points, market, need=(who,)):
+    samples = series(points, market, need=(who,))
+    if distinct_minutes:
+        # A correction replaces the last value in that minute, never another hold sample.
+        samples = list({at.replace(second=0, microsecond=0): (at, vals) for at, vals in samples}.values())
+    for at, vals in samples:
         v = vals.get(who)
         if v is None:
             continue

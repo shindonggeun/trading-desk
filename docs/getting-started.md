@@ -8,82 +8,101 @@ so every screen of the analysis flow works end to end.
 
 ## 1. Requirements
 
-| Tool | Version | Notes |
-| --- | --- | --- |
-| Python | 3.11+ (CI uses 3.12) | The backend installs TradingAgents from GitHub, so `git` must be on `PATH` |
-| Node.js | 22 (what CI uses) | For the frontend (Vite) |
-| Git | any recent | |
-| Docker | optional | Only to try the PostgreSQL path locally (section 6) |
+Install **Python 3.12**, **Node.js 22** (with npm), and Git. These are the versions used for this guide.
+The first install needs access to GitHub for the pinned TradingAgents dependency and to the package registries.
+Docker is optional for the [PostgreSQL exercise](#6-optional-postgresql-locally).
 
-Windows, Linux and macOS all work. Commands below show the Windows virtual-env path (`.venv/Scripts/...`);
-on Linux and macOS use `.venv/bin/...` instead.
+## 2. Start the backend
 
-## 2. Configure
+Start in a parent folder where you can create a fresh `trading-desk` clone. Use a terminal without
+exported Trading Desk or provider settings, since environment variables take priority over `.env`.
+The demo uses `backend/data/first-run.db` and ports 8000 and 5173.
+
+### Windows PowerShell
+
+```powershell
+py -3.12 --version
+node --version
+git --version
+git clone --branch develop https://github.com/shindonggeun/trading-desk.git
+if ($LASTEXITCODE -ne 0) { throw 'Clone failed. Check Git and use a fresh parent folder.' }
+Set-Location trading-desk -ErrorAction Stop
+if (Test-Path .env) { throw 'Use a fresh checkout so its configuration is preserved.' }
+@(
+    'DESK_DATABASE_URL=sqlite:///data/first-run.db'
+    'DESK_BROKER=mock'
+    'DESK_COOKIE_SECURE=true'
+    'DESK_FAKE_RUNS=true'
+) | Set-Content -LiteralPath .env -Encoding ascii -ErrorAction Stop
+Set-Location backend -ErrorAction Stop
+py -3.12 -m venv .venv
+if ($LASTEXITCODE -ne 0) { throw 'Install Python 3.12 and rerun virtual environment creation.' }
+./.venv/Scripts/python.exe -m pip install -e '.[dev]'
+if ($LASTEXITCODE -ne 0) { throw 'Backend install failed. See Troubleshooting below.' }
+./.venv/Scripts/python.exe -m desk.cli create-user demo@example.test
+if ($LASTEXITCODE -ne 0) { throw 'Account setup failed. See Troubleshooting below.' }
+./.venv/Scripts/python.exe -m uvicorn desk.api:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+### Bash
+
+On Linux or macOS, install `python3.12` on your PATH. Git Bash on Windows uses the `py` launcher.
 
 ```bash
-git clone https://github.com/shindonggeun/trading-desk.git
-cd trading-desk
-cp .env.example .env
+node --version
+git --version
+case "$(uname -s)" in
+  MINGW*|MSYS*) python312=(py -3.12); desk_python=./.venv/Scripts/python.exe ;;
+  *) python312=(python3.12); desk_python=./.venv/bin/python ;;
+esac
+"${python312[@]}" --version &&
+git clone --branch develop https://github.com/shindonggeun/trading-desk.git &&
+cd trading-desk &&
+( set -o noclobber
+  printf '%s\n' 'DESK_DATABASE_URL=sqlite:///data/first-run.db' 'DESK_BROKER=mock' \
+    'DESK_COOKIE_SECURE=true' 'DESK_FAKE_RUNS=true' > .env
+) &&
+cd backend &&
+"${python312[@]}" -m venv .venv &&
+"$desk_python" -m pip install -e '.[dev]' &&
+"$desk_python" -m desk.cli create-user demo@example.test &&
+"$desk_python" -m uvicorn desk.api:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-Open `.env` and set:
+When prompted, enter a new local password of at least 12 characters twice. Keep this terminal open after
+the server starts. Open http://127.0.0.1:8000/api/health and check that it returns `{"ok":true}`.
 
-```dotenv
-DESK_FAKE_RUNS=true          # scripted debate, no LLM calls
+## 3. Start the frontend
+
+Open a second terminal at the root of the same clone.
+
+**PowerShell**
+
+```powershell
+Set-Location frontend -ErrorAction Stop
+npm.cmd ci
+if ($LASTEXITCODE -ne 0) { throw 'Frontend install failed. See Troubleshooting below.' }
+npm.cmd run dev -- --host localhost --strictPort
 ```
 
-Leave everything else as it is for now. In particular:
-
-- `DESK_COOKIE_SECURE=true` must **stay true**. The session cookie uses the `__Host-` prefix, which browsers only accept with `Secure`.
-  Browsers treat `http://localhost` as secure, so open the app as **`http://localhost:5173`**, not a LAN IP.
-- `DESK_DATABASE_URL=sqlite:///data/desk.db` creates `backend/data/desk.db` on first start. Migrations run automatically.
-- `DESK_BROKER=mock` means no broker account is read.
-
-The backend reads `.env` from the repository root (it searches upward from the backend package), and real environment variables win over it.
-
-## 3. Run the backend
+**Bash**
 
 ```bash
-cd backend
-python -m venv .venv
-.venv/Scripts/pip install -e ".[dev]"
-
-# create the sign-in account (there is no sign-up API). Password: at least 12 characters.
-.venv/Scripts/python -m desk.cli create-user demo
-
-.venv/Scripts/uvicorn desk.api:create_app --factory --reload --port 8000
+cd frontend &&
+npm ci &&
+npm run dev -- --host localhost --strictPort
 ```
 
-`create-user` asks for the password twice. For scripts, put it in `DESK_NEW_PASSWORD` instead.
-The app is only built through its factory (`--factory`).
+## 4. Complete one fake analysis
 
-Check it is up:
+Open **http://localhost:5173**. Use `localhost` so the browser accepts the secure `__Host-` session cookie on
+loopback. Sign in as `demo@example.test`, enter `NVDA`, and start an analysis. The scripted debate streams into the analysis view.
+When the run completes, look for the plan's rating, bias, entry, stop, and target. Reload the completed run to verify
+that its messages are replayed from SQLite.
 
-```bash
-curl http://localhost:8000/api/health        # {"ok":true}
-```
-
-Every other route needs the session cookie, so a `401 login required` from them is expected until you sign in.
-
-## 4. Run the frontend
-
-In another terminal:
-
-```bash
-cd frontend
-npm install
-npm run dev          # http://localhost:5173 — /api is proxied to 127.0.0.1:8000
-```
-
-Open `http://localhost:5173`, sign in with the account from step 3, enter a ticker (for example `NVDA`) and start an analysis.
-The scripted analysts, debaters, trader and portfolio manager speak in turn, and the run ends with a plan (rating, bias, entry, stop, target).
-Reload the page mid-run: the debate is replayed from the database.
-
-`DESK_FAKE_DELAY` (seconds between scripted turns, default `0.6`) makes the fake run faster or slower.
-
-The AI chat answers with a scripted reply in fake mode too. Screens that need keyed market sources (live quotes from KIS / Toss,
-KOSPI 200 futures and investor flows, broker holdings, web push, Telegram) stay empty or show placeholders until you add those keys
-(section 7). Fake mode also switches off the background jobs that would call an LLM (generated reports, the morning brief).
+Optional integrations are listed in [`.env.example`](../.env.example). Broker-backed screens can show placeholders
+without provider credentials. Fake mode also uses a scripted AI chat reply and disables background LLM reports and
+the morning brief. Stop both local servers with Ctrl+C when you are finished.
 
 ## 5. Checks before a pull request
 
@@ -159,7 +178,10 @@ A generic self-hosting compose is on the [roadmap](../ROADMAP.md).
 | Symptom | Cause and fix |
 | --- | --- |
 | Sign-in succeeds but the next request is `401` | The browser dropped the `__Host-` cookie. Keep `DESK_COOKIE_SECURE=true` and open the app from a browser on the same machine as `http://localhost:5173` — not through a LAN IP or another device |
-| `pip install` fails on `tradingagents @ git+https://...` | `git` is not on `PATH`, or GitHub is unreachable |
+| `pip install` fails on `tradingagents @ git+https://...` | Check Git and registry access, then rerun the install with the virtual environment interpreter from step 2 before starting the backend |
+| `npm ci` fails | Check `node --version` is 22, that npm can reach its registry, and that the terminal is in `frontend`. Rerun `npm ci` using the committed lockfile |
+| A local port is occupied | Stop the previous demo if you started it. Vite uses 5173 and its proxy expects the backend on 8000 |
+| The demo account already exists | Verify the checkout and SQLite path first, then sign in with the existing local demo account |
 | Analyses stay `queued` | Another run of the same instrument is still running, or `DESK_MAX_CONCURRENT_RUNS` runs are busy. In fake mode a run takes well under a minute |
 | A real run fails at once | Not signed in to the LLM provider (`tradingagents login chatgpt`), or a model ID your plan does not list |
 | Toss returns `403` | The calling public IP is not the one registered with Toss |

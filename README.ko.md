@@ -124,23 +124,9 @@ frontend/src/
 
 ## 로컬 개발
 
-```bash
-cp .env.example .env            # 먼저 DESK_FAKE_RUNS=true 로 두고 UI부터 — 대본 러너가 같은 StateDiffer 를 거친다
-
-# backend
-cd backend
-python -m venv .venv && .venv/Scripts/activate      # Linux: source .venv/bin/activate
-pip install -e ".[dev]"
-ruff check desk tests && pytest -q
-uvicorn desk.api:create_app --factory --reload --port 8000
-python -m desk.cli create-user <아이디>             # 로그인 계정 (가입 API 없음)
-
-# frontend (다른 터미널)
-cd frontend
-npm install
-npm run dev                     # http://localhost:5173 (/api 는 8000으로 프록시)
-npm run build                   # tsc --noEmit + vite build
-```
+**Python 3.12**, **Node.js 22**, Git이 필요합니다. 설치 가이드의
+[PowerShell](docs/getting-started.md#windows-powershell) 또는 [Bash](docs/getting-started.md#bash)
+명령으로 두 서버를 띄우고 새 로컬 SQLite DB에서 API 키 없이 분석 한 건을 완료할 수 있습니다.
 
 <details>
 <summary><b>ChatGPT 플랜으로 실제 실행 · 속도 옵션</b></summary>

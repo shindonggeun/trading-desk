@@ -64,9 +64,8 @@ def _compare_ratio(result: dict, reference: dict) -> dict:
             "comparison": "match" if abs(delta) <= _RATIO_TOLERANCE_PP else "ratio_mismatch"}
 
 
-def _balance_publication_issue(observed_at: datetime, balance: dict, reference: dict) -> str | None:
-    for sample in (balance, reference):
-        raw = sample.get("published_at")
+def _publication_issue(observed_at: datetime, earliest: datetime, *timestamps: object) -> str | None:
+    for raw in timestamps:
         if not isinstance(raw, str):
             return "publication_unconfirmed"
         try:
@@ -75,15 +74,15 @@ def _balance_publication_issue(observed_at: datetime, balance: dict, reference: 
             return "publication_unconfirmed"
         if published_at.utcoffset() is None:
             return "publication_unconfirmed"
-        if published_at.astimezone(market_calendar.KST).date() < _day(sample["as_of"]):
+        if published_at < earliest:
             return "publication_before_as_of"
         if published_at > observed_at:
             return "publication_after_observation"
     return None
 
 
-def _compare_trade(result: dict, ticker: str, scope: str | None, reference: dict, trades: list[TradeRow]) -> dict:
-    reason = _basis(ticker, scope, reference, _TRADE_SCOPES)
+def _compare_trade(result: dict, sample: dict, reference: dict, trades: list[TradeRow], observed_at: datetime) -> dict:
+    reason = _basis(sample["ticker"], sample.get("kis_scope"), reference, _TRADE_SCOPES)
     unit = _WON.get(reference["unit"])
     if reason or unit is None:
         return {**result, "comparison": reason or "unit_unconfirmed"}
@@ -92,6 +91,9 @@ def _compare_trade(result: dict, ticker: str, scope: str | None, reference: dict
         raise ValueError("invalid reference turnover")
     if total == 0:
         return {**result, "comparison": "reference_zero_denominator"}
+    earliest = market_calendar.session_close("kr", _day(reference["as_of"]))
+    if issue := _publication_issue(observed_at, earliest, sample.get("kis_published_at"), reference.get("published_at")):
+        return {**result, "comparison": issue}
     row = next(row for row in trades if row.as_of.isoformat() == result["reference_as_of"])
     amounts = {"adapter_won": {"short": row.short_value_krw, "total": row.total_value_krw},
                "reference_won": {"short": short * unit, "total": total * unit}}
@@ -135,7 +137,7 @@ async def compare(sample: dict) -> dict:
     trade_ref = sample.get("krx_trade")
     trade = _compare_point(adapter["trade"], trade_ref)
     if trade["comparison"] == "ready" and trades is not None:
-        trade = _compare_trade(trade, ticker, sample.get("kis_scope"), trade_ref, trades)
+        trade = _compare_trade(trade, sample, trade_ref, trades, now)
 
     balance_ref = sample.get("krx_balance")
     net = _compare_point(adapter["balance"], balance_ref)
@@ -145,10 +147,10 @@ async def compare(sample: dict) -> dict:
         reason = _basis(ticker, balance.get("scope"), balance_ref, _BALANCE_SCOPES)
         if reason or balance_ref["unit"] != "percent":
             net["comparison"] = reason or "unit_unconfirmed"
-        elif publication_issue := _balance_publication_issue(now, balance, balance_ref):
-            net["comparison"] = publication_issue
         else:
-            net = _compare_ratio(net, balance_ref)
+            earliest = datetime.combine(_day(balance_ref["as_of"]), datetime.min.time(), market_calendar.KST)
+            issue = _publication_issue(now, earliest, balance.get("published_at"), balance_ref.get("published_at"))
+            net = {**net, "comparison": issue} if issue else _compare_ratio(net, balance_ref)
     return {"ticker": ticker, "market": adapter["market"], "observed_at": now.isoformat(),
             "trade": trade, "balance": net}
 

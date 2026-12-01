@@ -2,6 +2,7 @@
   "ticker": "005930.KS",
   "observed_at": "2026-11-24T21:00:00+09:00",
   "kis_scope": "krx_all",
+  "kis_published_at": "2026-11-24T20:10:00+09:00",
   "kis_response": {
     "output2": [
       {
@@ -15,6 +16,7 @@
   "krx_trade": {
     "ticker": "005930.KS",
     "as_of": "2026-11-24",
+    "published_at": "2026-11-24T11:00:00+00:00",
     "scope": "krx_all",
     "unit": "thousand_KRW",
     "short_value": 1176,

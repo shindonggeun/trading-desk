@@ -31,8 +31,8 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from . import market_calendar, shared_cache
-from .live import calendar_market
+from . import shared_cache
+from .estimate import current_estimate
 
 log = logging.getLogger(__name__)
 
@@ -62,23 +62,9 @@ def _slot(event: dict) -> str:
 
 def _current_estimate(event: dict, now: datetime, max_age: float) -> bool:
     """A retained estimate must still belong to the same side of the exchange session boundaries."""
-    try:
-        # Relay time can be later than calculation time. A legacy event has only observation time.
-        calculated = datetime.fromisoformat(event["payload"].get("fetched_at", event["observed_at"]))
-    except (TypeError, ValueError):
-        return False
-    if calculated.tzinfo is None or not now - timedelta(seconds=max_age) <= calculated <= now:
-        return False
-    market = calendar_market(event["key"])
-    if market is None:
-        return True
-    market = market.lower()
-    days = {market_calendar.local_today(market, at) for at in (calculated, now)}
-    return not any(
-        calculated < boundary <= now
-        for day in days if market_calendar.is_open(market, day)
-        for boundary in market_calendar.session_bounds(market, day)
-    )
+    # Relay time can be later than calculation time. A legacy event has only observation time.
+    fetched_at = event["payload"].get("fetched_at", event["observed_at"])
+    return current_estimate(event["key"], fetched_at, now, max_age)
 
 
 class Subscription:

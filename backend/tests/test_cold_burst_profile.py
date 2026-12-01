@@ -2,6 +2,7 @@ import asyncio
 from datetime import timedelta
 
 import httpx
+from fastapi import routing
 
 from desk import api
 from desk.auth import Auth
@@ -60,5 +61,52 @@ def test_short_toss_daily_batch_does_not_hold_the_yahoo_slot(db_url, monkeypatch
                 release.set()
                 finished = await short
             assert finished.json()["items"]["NVDA"]["source"] == "toss"
+
+    asyncio.run(check())
+
+
+def test_candles_batch_keeps_plain_json_items_and_partial_errors(db_url, monkeypatch):
+    origin = _Origin(0)
+    encoded_batches = []
+    encode = routing.jsonable_encoder
+
+    def record_encoding(value, *args, **kwargs):
+        if isinstance(value, dict) and value.get("kind") == "candles":
+            encoded_batches.append(value)
+        return encode(value, *args, **kwargs)
+
+    monkeypatch.setattr(routing, "jsonable_encoder", record_encoding)
+
+    async def check():
+        def yahoo_candles(ticker, interval, count):
+            if ticker == "FAIL":
+                raise RuntimeError("fake Yahoo failure")
+            return origin.yahoo_candles(ticker, interval, count)
+
+        prices = PriceSource(_Broker(origin), yahoo_quote=origin.yahoo_quote, yahoo_candles=yahoo_candles)
+        app = api.create_app(Settings(database_url=db_url, fake_runs=True), prices=prices)
+        engine = make_engine(db_url)
+        try:
+            Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+        finally:
+            engine.dispose()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://testserver") as client:
+            assert (await client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})).status_code == 204
+            good = await client.get("/api/candles", params={"ticker": "NVDA", "count": 240})
+            bad = await client.get("/api/candles", params={"ticker": "!", "count": 240})
+            unavailable = await client.get("/api/candles", params={"ticker": "FAIL", "count": 240})
+            batch = await client.get("/api/batch/candles", params={"tickers": "NVDA,!,FAIL", "count": 240})
+            assert good.status_code == batch.status_code == 200
+            assert bad.status_code == 422
+            assert unavailable.status_code == 503
+            assert batch.headers["content-type"] == "application/json"
+            assert batch.headers["server-timing"].startswith("app;dur=")
+            assert batch.json() == {"kind": "candles", "items": {
+                "NVDA": good.json(),
+                "!": {"error": 422, "detail": bad.json()["detail"]},
+                "FAIL": {"error": 503, "detail": unavailable.json()["detail"]},
+            }}
+            assert not encoded_batches
 
     asyncio.run(check())

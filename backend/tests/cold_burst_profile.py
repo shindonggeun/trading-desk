@@ -38,7 +38,7 @@ import time
 import zlib
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AsyncExitStack, ExitStack
+from contextlib import AsyncExitStack, ExitStack, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -87,6 +87,12 @@ BUNDLES = {   # name -> path -> (route, params)
         for i in range(3)
     },
 }
+for size in (12, 24):
+    BUNDLES[f"off-hours-mixed-{size}"] = {
+        **{name: route for name, route in BUNDLES["stress"].items() if name != "estimates"},
+        **BUNDLES[f"off-hours-{size}"],
+    }
+
 STATES = ("cold", "expired", "warm")
 TARGETS = (("#858", 1000), ("#874", 1500))     # p95 of the batch paths and of the quote board, ms
 # the batch candles' gate: its own since #874, the bars kinds' before
@@ -116,6 +122,7 @@ class _Origin:
         self.yahoo_peak = 0                 # the most at once since the last reset
         self.binance_now = self.binance_peak = 0
         self.broker_now = self.broker_peak = 0
+        self.broker_candles_now = self.broker_candles_peak = 0
 
     def _yahoo(self, kind: str) -> None:
         """One blocking Yahoo read: counted, timed, and how many were under way at once."""
@@ -160,7 +167,10 @@ class _Origin:
         return self.bars(ticker, "1d", 1)[-1].close, "USD"
 
     def yahoo_closes(self, ticker: str, session) -> list[tuple[date, float]]:
-        self._yahoo("yahoo_closes")
+        # This fake replaces estimate._yahoo_rows, which normally takes the process permit.
+        pools = getattr(api, "pools", None)
+        with pools.yahoo_slot() if pools is not None else nullcontext():
+            self._yahoo("yahoo_closes")
         days = []
         day = NOW.date()
         while len(days) < 10:
@@ -216,7 +226,12 @@ class _Broker(MockBroker):
 
     async def candles(self, symbol: str, interval: str, count: int) -> list[Bar]:
         self.origin.hit("broker_candles")
-        await asyncio.sleep(self.origin.delay)
+        self.origin.broker_candles_now += 1
+        self.origin.broker_candles_peak = max(self.origin.broker_candles_peak, self.origin.broker_candles_now)
+        try:
+            await asyncio.sleep(self.origin.delay)
+        finally:
+            self.origin.broker_candles_now -= 1
         return self.origin.bars(symbol, interval, count)
 
 
@@ -240,6 +255,12 @@ def _check(paths: dict, name: str, response: httpx.Response) -> None:
     else:
         count = paths[name][1]["count"]
         bad = [t for t, i in body["items"].items() if "error" in i or len(i.get("bars") or []) != count]
+        if "off_hours_estimates" in paths and name.startswith("favs_"):
+            params = paths[name][1]
+            expected_source = "toss" if count == 120 else "yahoo"
+            assert list(body["items"]) == params["tickers"].split(",")
+            assert all(row.get("source") == expected_source and row.get("interval") == params["interval"]
+                       for row in body["items"].values())
     if bad:
         raise RuntimeError(f"{name}: unexpected answers for {', '.join(bad[:5])}")
 
@@ -368,7 +389,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                 threads: Counter[str] = Counter()
                 walls: list[float] = []
                 waits: list[float] = []
-                peak = binance_peak = broker_peak = 0
+                peak = binance_peak = broker_peak = broker_candles_peak = 0
                 for _ in range(samples):
                     reset()
                     if state != "cold":
@@ -377,7 +398,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                     if state == "expired":
                         clock.offset += late_sec
                     before, before_threads = origin.calls.copy(), origin.threads.copy()
-                    origin.yahoo_peak = origin.binance_peak = origin.broker_peak = 0
+                    origin.yahoo_peak = origin.binance_peak = origin.broker_peak = origin.broker_candles_peak = 0
                     stop = asyncio.Event()
                     probe = asyncio.ensure_future(_probe(stop, waits))
                     start = time.perf_counter()
@@ -390,6 +411,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                     peak = max(peak, origin.yahoo_peak)
                     binance_peak = max(binance_peak, origin.binance_peak)
                     broker_peak = max(broker_peak, origin.broker_peak)
+                    broker_candles_peak = max(broker_candles_peak, origin.broker_candles_peak)
                     threads += origin.threads - before_threads
                     for name, ms in got.items():
                         took[name].append(ms)
@@ -403,6 +425,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                     "yahoo_at_once_max": peak,
                     "binance_at_once_max": binance_peak,
                     "broker_quote_at_once_max": broker_peak,
+                    "broker_candles_at_once_max": broker_candles_peak,
                     "default_pool_wait_ms": {"p95": round(_p(waits, 0.95), 1), "max": round(max(waits), 1)},
                 }
         finally:

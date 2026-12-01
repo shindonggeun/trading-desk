@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { rate } from "../dayCall";
 import type { DayCallMarket } from "../types";
 import "./dayCallSectors.css";
@@ -52,21 +52,35 @@ function Picks({ sectors, weak = false }: { sectors: Sector[]; weak?: boolean })
 }
 
 /** #705 카드가 같이 받아 둔 섹터: "wait" 받는 중(아직 묻지 않는다) · 응답(그대로 쓴다) · "failed"(묶음에서 실패 —
- *  다시 묻지 않고 다시 불러오기만) · null(직접 묻는다: 받는 중이었거나 다른 시장 탭) */
-export type SectorsPreset = DayCallSectorsResponse | "failed" | "wait" | null;
+ *  다시 묻지 않고 다시 불러오기만) · { unavailable }(#1219 503 — 서버 사유, 다시 불러와도 같다)
+ *  · null(직접 묻는다: 받는 중이었거나 다른 시장 탭) */
+export type SectorsPreset = DayCallSectorsResponse | "failed" | { unavailable: string } | "wait" | null;
+
+const unavailableReason = (p: SectorsPreset): string | null =>
+  p !== null && typeof p === "object" && "unavailable" in p ? p.unavailable : null;
 
 export default function DayCallSectors({ market, preset = null }: { market: DayCallMarket; preset?: SectorsPreset }) {
   const [fetched, setData] = useState<DayCallSectorsResponse | "failed">();
   const [attempt, setAttempt] = useState(0);
+  // #1219 503(시세 미연결 등)은 서버가 사유를 준다 — 그 사유를 보여 주고, 다시 불러와도 같으므로 버튼을 숨긴다
+  const [fetchedReason, setUnavailable] = useState<string | null>(null);
   // 받아 둔 값은 첫 그리기부터 그대로(불러오는 중 한 프레임 없이) — 다시 불러오기를 누르면 직접 묻는다
   const fromCard = attempt === 0 && preset !== null && preset !== "wait";
-  const data = fromCard ? preset : fetched;
+  const presetReason = unavailableReason(preset);
+  const data: DayCallSectorsResponse | "failed" | undefined = fromCard
+    ? (presetReason !== null ? "failed" : preset as DayCallSectorsResponse | "failed")
+    : fetched;
+  const unavailable = fromCard ? presetReason : fetchedReason;
   useEffect(() => {
     if (preset === "wait" || (attempt === 0 && preset !== null)) return;
     let active = true;
     api.dayCallSectors(market)
-      .then((response) => { if (active) setData(response); })
-      .catch(() => { if (active) setData("failed"); });
+      .then((response) => { if (active) { setUnavailable(null); setData(response); } })
+      .catch((e: unknown) => {
+        if (!active) return;
+        setUnavailable(e instanceof ApiError && e.status === 503 && e.message ? e.message : null);
+        setData("failed");
+      });
     return () => { active = false; };
   }, [market, attempt, preset]);
 
@@ -99,9 +113,9 @@ export default function DayCallSectors({ market, preset = null }: { market: DayC
         <div className="daycall-sector-status">
           <p className="muted" role="status">
             {data === undefined ? "섹터 전망을 불러오는 중…"
-              : data === "failed" ? "섹터 전망을 불러오지 못했어요." : data.note}
+              : data === "failed" ? (unavailable ?? "섹터 전망을 불러오지 못했어요.") : data.note}
           </p>
-          {data !== undefined && (
+          {data !== undefined && !(data === "failed" && unavailable) && (
             <button type="button" className="btn ghost" onClick={() => { setData(undefined); setAttempt(attempt + 1); }}>
               다시 불러오기
             </button>

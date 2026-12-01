@@ -166,7 +166,9 @@ export default function DayCallCard() {
       }
       // 섹터: 받는 중(loading)이면 섹터 칸이 섹터 경로로 묻고(같은 작업을 기다린다), 실패면 다시 묻지 않는다
       const s = b?.sectors;
-      setSectors(s === undefined ? null : isPartError(s) ? "failed"
+      // #1219 503 은 서버 사유(예: 시세 연결 필요)를 그대로 보여 준다
+      setSectors(s === undefined ? null : isPartError(s)
+        ? (s.error === 503 && typeof s.detail === "string" && s.detail ? { unavailable: s.detail } : "failed")
         : (s as DayCallSectorsResponse).ready || !(s as { loading?: boolean }).loading ? (s as DayCallSectorsResponse) : null);
     }).catch(() => {
       // 묶음 경로가 없는 서버(배포 사이 404) · 실패 · 뜻밖의 응답: 예전처럼 시장마다

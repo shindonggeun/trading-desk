@@ -328,7 +328,11 @@ export default function MarketFlowPanel() {
   }, [spotMarket, prefs.interval]);
   // #764 실시간 스트림의 키는 "KOSPI:1d"(최근 20개 = COUNT) — 장 전 칸(premarket)은 스트림에 없어 받은 값을 둔다
   const flowKeys = spotMarket ? [`${spotMarket}:${prefs.interval}`] : [];
-  const flowPoll = useLivePoll<MarketFlowWithExpected>(spotMarket ? `market-flow:${spotMarket}:${prefs.interval}:${COUNT}` : null, () => api.marketFlow(spotMarket!, prefs.interval, COUNT), refreshMs, {
+  // #1219 장중 탭으로 바꾸면 spotMarket 이 null 이 되는데, 떠나는 key 의 구독이 정리되기 전에 새 fetch 를 한 번 부를 수 있다
+  // (usePoll 은 렌더 때 fetchRef 를 갈아 끼운다) — 마지막 현물 시장으로 묻게 해 market=null 422 를 보내지 않는다
+  const lastSpot = useRef<FlowMarket>(spotMarket ?? "KOSPI");
+  if (spotMarket) lastSpot.current = spotMarket;
+  const flowPoll = useLivePoll<MarketFlowWithExpected>(spotMarket ? `market-flow:${spotMarket}:${prefs.interval}:${COUNT}` : null, () => api.marketFlow(lastSpot.current, prefs.interval, COUNT), refreshMs, {
     onData: (d) => {
       // 서버가 실패를 error 로 주면 마지막 값을 그대로 두고 알림만
       if (d.error && d.records.length === 0) setFailed(d.error);

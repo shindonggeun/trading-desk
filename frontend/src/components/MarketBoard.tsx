@@ -120,7 +120,11 @@ function useTiles(all: MarketSymbol[], mode: BoardMode, enabled: boolean, seen: 
   // 결과는 훅이 살아 있는 동안 받는다 — 새 타일이 보여 effect 가 다시 돌아도 앞서 보낸 요청의 답을 버리지 않게(#644)
   const mounted = useRef(true);
   const load = useRef<(onlyNew?: boolean) => Promise<unknown>>(() => Promise.resolve());
-  useEffect(() => () => { mounted.current = false; }, []);
+  // #1219 StrictMode(dev)는 마운트 → 정리 → 다시 마운트한다 — 다시 마운트할 때 true 로 되돌려야 받은 시세를 버리지 않는다
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   useEffect(() => {
     if (!enabled) return;
     const asOf = mode;          // 모드를 바꾼 뒤 늦게 온 옛 모드의 봉은 버린다

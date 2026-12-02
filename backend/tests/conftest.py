@@ -121,6 +121,10 @@ def no_yahoo_network(monkeypatch):
     monkeypatch.setattr(filings, "FILINGS", Offline())
     monkeypatch.setattr(positioning, "POSITIONING", Offline())
     sr._CACHE.clear()
+    # #1218 the live playbooks remember a failure for FAIL_TTL_SEC per (ticker, horizon): one test's failing
+    # source (test_all_horizons' MissingFrames) answered the next test on the same worker with its ValueError
+    from desk import playbook_live
+    playbook_live._CACHE.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -35,7 +35,13 @@ export default function MorningBriefCard({ date: wanted, open = false, onDateCha
     let alive = true;
     setState("loading");
     api.morningBrief(date)
-      .then((b) => { if (alive) { setBrief(b); setState("ok"); } })
+      .then((b) => {
+        if (!alive) return;
+        // #1219 없음은 200 + empty — dev 는 예전 404 때처럼 예시 브리핑을 보여 준다
+        if ("empty" in b) {
+          if (import.meta.env.DEV) { setBrief(fakeMorningBrief(date)); setState("ok"); } else setState("none");
+        } else { setBrief(b); setState("ok"); }
+      })
       .catch((e: unknown) => {
         if (!alive) return;
         if (dev404(e)) { setBrief(fakeMorningBrief(date)); setState("ok"); }

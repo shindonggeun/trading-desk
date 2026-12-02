@@ -233,7 +233,15 @@ export default function UsOptionsDistribution({ loadOptions }: { loadOptions: Lo
       </div>
       {!current && <p className="muted small" role="status">옵션 데이터를 불러오는 중…</p>}
       {current && !data && <p className="error small" role="alert">옵션 데이터를 불러오지 못했습니다.</p>}
-      {status && <p className="muted small" role="status">{status}</p>}
+      {/* #1219 원천이 없으면 다시 해도 같다 — 한 줄 문구 대신 빈 상태 상자로 무엇이 빠졌는지 알린다 */}
+      {status && (data?.status === "unavailable" && data.reason === "no_provider"
+        ? (
+          <div className="empty-state us-opt-empty" role="status">
+            <p>{status}</p>
+            <p className="small">옵션 원천이 연결되면 만기별 미결제약정 · 거래량 분포가 여기에 나타납니다.</p>
+          </div>
+        )
+        : <p className="muted small" role="status">{status}</p>)}
       {canRetry && <button className="link us-opt-retry" type="button" onClick={() => setSelection({ ...selection })}>다시 시도</button>}
       {data && totals && hasSnapshot && (
         <>

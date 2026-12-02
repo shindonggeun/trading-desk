@@ -13,6 +13,8 @@ const MARKET_NAMES = { kospi: "코스피", kosdaq: "코스닥" } as const;
 const METRICS = ["participation", "imbalance", "ownership"] as const;
 const SOURCE_NAMES: Record<string, string> = {
   krx_open_api: "KRX OPEN API", kis: "한국투자증권", toss: "토스증권",
+  // #1219 DESK_BROKER=mock(FAKE 모드 기본)의 예시 수급 — 실제 원천이 아니라고 밝힌다
+  mock: "예시 값(mock)",
 };
 const KST_TIME = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -55,10 +57,15 @@ function MarketSummary({ data }: { data: KrFlowBoardResponse }) {
   const { index, flow, status } = data.market_summary;
   const foreign = flow?.investors.foreigner;
   const change = index?.change_pct ?? null;
+  // #1219 머리말 상태와 카드 값을 맞춘다 — 예시(mock) 값이면 '예시 값', 받은 것이 없으면 카드 대신 빈 상태 한 줄
+  const sample = flow?.source === "mock" || index?.source === "mock";
+  const empty = !flow && !index;
+  const chip = sample ? "예시 값" : status !== "available" ? KR_FLOW_STATE[status] : null;
   return (
     <section className="kr-flow-section card">
-      <div className="kr-flow-heading"><h2>{MARKET_NAMES[data.market]} 시장 전체</h2>{status !== "available" && <span className="kr-flow-state small">{KR_FLOW_STATE[status]}</span>}</div>
-      <div className="kr-flow-summary-grid">
+      <div className="kr-flow-heading"><h2>{MARKET_NAMES[data.market]} 시장 전체</h2>{chip && <span className="kr-flow-state small">{chip}</span>}</div>
+      {sample && <p className="muted small">실제 원천이 아닌 예시 값입니다(mock 브로커).</p>}
+      {empty ? <p className="kr-flow-empty">시장 전체 지수 종가와 수급을 아직 받지 못했습니다.</p> : <div className="kr-flow-summary-grid">
         <article className="kr-flow-metric">
           <h3>지수 종가</h3>
           <strong className="kr-flow-value">{index ? `${index.value.toLocaleString("ko-KR", { maximumFractionDigits: 2 })} 포인트` : "자료 없음"}</strong>
@@ -71,7 +78,7 @@ function MarketSummary({ data }: { data: KrFlowBoardResponse }) {
           <p className="small">매수 <Quote value={foreign?.buy} /> · 매도 <Quote value={foreign?.sell} /></p>
           <Basis date={flow?.as_of} source={flow?.source} publishedAt={flow?.published_at} />
         </article>
-      </div>
+      </div>}
     </section>
   );
 }
@@ -307,6 +314,9 @@ export default function KrFlowBoardPanel({ market, onMarketChange, data, loading
   links: KrFlowBoardLinks;
 }) {
   const board = data?.market === market ? data : null;
+  // #1219 종목별 원천이 하나도 연결되지 않았으면 '최근 확정 거래일'은 달력으로 센 날일 뿐 — 그렇게 밝히고, 빈 순위 · 관심종목 칸은 접는다
+  const unwired = !!board && Object.values(board.sources).every(({ status }) => status === "source_unavailable");
+  const nothingToList = !!board && board.ranking.items.length === 0 && board.favorites.items.length === 0;
   return (
     <main className="page kr-flow-board">
       <header className="kr-flow-board-header">
@@ -325,14 +335,21 @@ export default function KrFlowBoardPanel({ market, onMarketChange, data, loading
         <div className="card" role="alert"><p>{error}</p><button type="button" onClick={onRetry}>다시 시도</button></div>
       ) : board ? (
         <>
-          <div className="kr-flow-overview">
-            <p>최근 확정 거래일 <strong><time dateTime={board.latest_session}>{board.latest_session}</time></strong></p>
-            <p className="muted small">
-              거래대금 {KR_FLOW_STATE[board.sources.turnover.status]} · 외국인 매매 {KR_FLOW_STATE[board.sources.foreign_flow.status]} · 지분율 {KR_FLOW_STATE[board.sources.ownership.status]}
-            </p>
-          </div>
+          {unwired ? (
+            <div className="empty-state kr-flow-unwired" role="status">
+              <p><strong>종목별 원천 미연결</strong> — 거래대금 · 외국인 매매 · 지분율 원천(KRX OPEN API · 한국투자증권)이 없어 거래대금 순위와 관심종목 수급을 채울 수 없습니다.</p>
+              <p className="small">거래소 달력 기준 최근 확정 거래일은 <time dateTime={board.latest_session}>{board.latest_session}</time> 입니다.</p>
+            </div>
+          ) : (
+            <div className="kr-flow-overview">
+              <p>최근 확정 거래일 <strong><time dateTime={board.latest_session}>{board.latest_session}</time></strong></p>
+              <p className="muted small">
+                거래대금 {KR_FLOW_STATE[board.sources.turnover.status]} · 외국인 매매 {KR_FLOW_STATE[board.sources.foreign_flow.status]} · 지분율 {KR_FLOW_STATE[board.sources.ownership.status]}
+              </p>
+            </div>
+          )}
           <MarketSummary data={board} />
-          <StockSections key={market} board={board} links={links} />
+          {!(unwired && nothingToList) && <StockSections key={market} board={board} links={links} />}
         </>
       ) : null}
     </main>

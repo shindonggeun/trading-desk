@@ -2368,6 +2368,8 @@ export interface MorningBrief {
   generating: boolean;
   next_due: string | null;
 }
+/** #1219 아직 브리핑이 없을 때 서버 답(200) — 예전 서버는 404 를 준다 */
+export interface MorningBriefEmpty { empty: true; date: string | null; generating: boolean; next_due: string | null }
 export interface MorningBriefItem { id: string; date: string; created_at: string; title: string; source: BriefSource; trigger: BriefTrigger }
 export interface MorningBriefList { items: MorningBriefItem[]; generating: boolean }
 

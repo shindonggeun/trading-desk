@@ -242,3 +242,7 @@
     align-items: start;
   }
 }
+
+/* #1219 원천 없음 안내 상자 */
+.us-opt-empty { display: grid; gap: 4px; }
+.us-opt-empty p { margin: 0; }

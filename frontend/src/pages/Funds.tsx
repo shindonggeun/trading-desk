@@ -117,7 +117,7 @@ function FundCard({ f, onOpen }: { f: FundBrief; onOpen: () => void }) {
   const l = f.latest;
   return (
     <button type="button" className="card fund-card" onClick={onOpen} disabled={!l}>
-      <span className="fund-card-name"><strong>{f.name}</strong>{f.manager && <span className="muted small"> {f.manager}</span>}</span>
+      <span className="fund-card-name"><strong title={f.name}>{f.name}</strong>{f.manager && <span className="muted small"> {f.manager}</span>}</span>
       {l ? (
         <>
           {l.summary && <span className="fund-card-sum">{l.summary}</span>}

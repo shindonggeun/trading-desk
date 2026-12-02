@@ -105,6 +105,44 @@ export default function ChatWidget() {
     };
   }, [open, show]);
 
+  // #1220 휴대폰: 아래로 읽어 내려가는 동안은 떠 있는 버튼을 내려 본문 끝(카드 머리 · 표 오른쪽 열)을 가리지 않는다.
+  // 위로 스크롤하거나 페이지 끝(버튼 높이만큼 여백이 있다)에 닿으면 다시 보인다
+  // 이벤트 한 번의 차이가 아니라 방향이 바뀐 자리(anchor)부터 쌓인 거리로 판단한다 — 천천히 끌어도 동작한다.
+  // 화면을 옮기거나(스크롤 위치가 그대로일 수 있다) 넓은 창으로 돌리면 다시 보인다
+  const [tucked, setTucked] = useState(false);
+  useEffect(() => {
+    setTucked(false);
+    if (open) return;
+    const narrow = window.matchMedia("(max-width: 760px)");
+    const TRIP = 24;
+    let hidden = false;
+    let anchor = window.scrollY;
+    const set = (next: boolean) => {
+      if (hidden !== next) setTucked((hidden = next));
+    };
+    const onScroll = () => {
+      if (!narrow.matches) return set(false);
+      const y = window.scrollY;
+      const room = document.documentElement.scrollHeight - window.innerHeight;
+      if (room < 240 || y < 80 || y >= room - 8) {
+        anchor = y;
+        return set(false);
+      }
+      if (hidden ? y > anchor : y < anchor) anchor = y;
+      else if (Math.abs(y - anchor) > TRIP) {
+        anchor = y;
+        set(!hidden);
+      }
+    };
+    const onWidth = () => { if (!narrow.matches) set(false); };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    narrow.addEventListener("change", onWidth);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      narrow.removeEventListener("change", onWidth);
+    };
+  }, [open, hash]);
+
   // 화면을 옮기면 openChat 으로 받은 문맥은 내려놓고, 그 화면의 종목을 다시 쓴다
   const seenHash = useRef(hash);
   useEffect(() => {
@@ -159,7 +197,7 @@ export default function ChatWidget() {
           </SectionBoundary>
         </section>
       )}
-      <button ref={launcher} type="button" className={`cw-launcher${open ? " cw-on" : ""}`} hidden={onChatPage}
+      <button ref={launcher} type="button" className={`cw-launcher${open ? " cw-on" : ""}${tucked ? " cw-tucked" : ""}`} hidden={onChatPage}
         aria-label={open ? "AI 채팅 닫기" : unread ? "AI 채팅 열기 — 새 답 있음" : "AI 채팅 열기"}
         aria-expanded={open} onClick={() => show(!open)}>
         {open ? <span aria-hidden>×</span> : (

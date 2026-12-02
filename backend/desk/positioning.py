@@ -38,7 +38,7 @@ from statistics import fmean
 
 import httpx
 
-from . import net
+from . import market_calendar, net
 
 log = logging.getLogger(__name__)
 
@@ -370,7 +370,8 @@ class ShortVolume:
         """[{date, ratio, short, total}] oldest first, up to FINRA_DAYS trading days."""
         symbol = ticker.upper().replace("-", ".")
         days = [today - timedelta(days=i) for i in range(FINRA_LOOKBACK)]
-        days = [d for d in days if d.weekday() < 5]
+        # #1218 a US market holiday has no file: asked anyway, FINRA's 403 came back every MISS_TTL as a warning
+        days = [d for d in days if market_calendar.is_open("us", d)]
         self._forget_before(days[-1])
         files = await asyncio.gather(*(self._day(d, today) for d in days), return_exceptions=True)
         failed = [f for f in files if isinstance(f, BaseException)]

@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api, ApiError, isPartError } from "../api";
 import { fakeDayCall } from "../briefsFake";
+import { ChartMemoAccount } from "../chartMemoAccount";
+import { readDayCallSnapshot, saveDayCallSnapshot, type DayCallSnapshot } from "../dayCallSnapshot";
 import { DAY_CALL_KINDS, DAY_CALL_STAGES, KIND_KO, kstStamp, LIVE_RECORD_MIN, MARKET_KO, percent, rate, scoredOutcome, STAGE_KO, STAGE_MARK, verdictText } from "../dayCall";
 import type { DayCallEntry, DayCallMarket, DayCallProbs, DayCallReason, DayCallRecord, DayCallStage, DayCallToday } from "../types";
 
@@ -132,7 +134,10 @@ function CallBlock({ c, kind }: { c: DayCallEntry | null | undefined; kind: "pre
 
 /** #573 오늘 방향(#572) — 국장 · 미장 탭, 시장마다 두 판정(전일 종가 대비 · 시가 대비)을 나란히. 적중률은 기준선 · 표본 수와 같이 */
 export default function DayCallCard() {
-  const [today, setToday] = useState<Partial<Record<DayCallMarket, DayCallToday | "failed" | "pending">>>({});
+  // #1254 같은 계정 · 같은 거래일의 직전 응답을 먼저 그린다 — 새 응답이 오면 시장마다 바꾼다
+  const account = useContext(ChartMemoAccount);
+  const [snapshot] = useState(() => readDayCallSnapshot(account));
+  const [today, setToday] = useState<Partial<Record<DayCallMarket, DayCallToday | "failed" | "pending">>>(() => snapshot ?? {});
   const [market, setMarket] = useState<DayCallMarket>(() => {
     const kstHour = (new Date().getUTCHours() + 9) % 24;
     return kstHour >= 16 || kstHour < 6 ? "us" : "kr";      // 국장이 끝난 뒤 · 새벽은 미장부터
@@ -158,12 +163,17 @@ export default function DayCallCard() {
     api.dayCallBoard(firstMarket).then((b) => {
       if (!alive) return;
       const calls = b?.calls ?? {};
+      const fresh: DayCallSnapshot = {};
       for (const m of MARKETS) {
         const got = calls[m];
         if (got === undefined) void one(m);
         else if (isPartError(got)) missing(m, got.error === 404);
-        else setToday((cur) => ({ ...cur, [m]: got }));
+        else {
+          fresh[m] = got;
+          setToday((cur) => ({ ...cur, [m]: got }));
+        }
       }
+      saveDayCallSnapshot(account, fresh);
       // 섹터: 받는 중(loading)이면 섹터 칸이 섹터 경로로 묻고(같은 작업을 기다린다), 실패면 다시 묻지 않는다
       const s = b?.sectors;
       // #1219 503 은 서버 사유(예: 시세 연결 필요)를 그대로 보여 준다
@@ -177,7 +187,7 @@ export default function DayCallCard() {
       for (const m of MARKETS) void one(m);
     });
     return () => { alive = false; };
-  }, [firstMarket]);
+  }, [firstMarket, account]);
 
   const onKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -193,6 +203,8 @@ export default function DayCallCard() {
   const calls = ok?.calls ?? {};
   const none = ok && DAY_CALL_KINDS.every((k) => !calls[k]);
   const note = ok?.note?.[0];
+  // 아직 직전 값 그대로인 시장 — 새 응답(성공 · 실패 · 준비 중 모두 새 값)이 오면 다른 값이 된다
+  const stale = !!ok && ok === snapshot?.[market];
   return (
     <div className="daycall">
       <div className="seg seg-small" role="tablist" aria-label="시장">
@@ -203,7 +215,7 @@ export default function DayCallCard() {
           </button>
         ))}
       </div>
-      <div id="daycall-panel" role="tabpanel" aria-labelledby={`daycall-tab-${market}`}>
+      <div id="daycall-panel" role="tabpanel" aria-labelledby={`daycall-tab-${market}`} aria-busy={stale || undefined}>
         {t === undefined ? <p className="muted small">불러오는 중…</p>
           : t === "failed" ? <p className="muted small">{MARKET_KO[market]} 방향을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.</p>
           : t === "pending" ? <p className="muted small">{PENDING_TEXT}</p>
@@ -217,6 +229,7 @@ export default function DayCallCard() {
             <p className="daycall-session small">
               <span className="muted">{ok?.date ? `${Number(ok.date.slice(5, 7))}/${Number(ok.date.slice(8, 10))} 세션` : ""}</span>
               {ok?.today === false && <span className="daycall-past"> · 지난 세션 판정</span>}
+              {stale && <span className="muted"> · 직전 값 · 갱신 중…</span>}
             </p>
             <div className="daycall-calls">
               {DAY_CALL_KINDS.map((k) => <CallBlock key={k} kind={k} c={calls[k]} />)}

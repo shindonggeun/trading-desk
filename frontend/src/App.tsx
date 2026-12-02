@@ -4,6 +4,7 @@ import type { DeskConfig } from "./types";
 import LoginForm from "./components/LoginForm";
 import { createLineWatchScope, LineWatchScopeContext } from "./lineSignals";
 import { ChartMemoAccount } from "./chartMemoAccount";
+import { clearDayCallSnapshot } from "./dayCallSnapshot";
 import Dashboard from "./pages/Dashboard";
 import SectionBoundary from "./components/SectionBoundary";
 import ChunkFailed from "./components/ChunkFailed";
@@ -164,6 +165,7 @@ export default function App() {
     window.addEventListener("online", onOnline);
     setUnauthorizedHandler(() => {
       if (stale) return;
+      clearDayCallSnapshot();  // #1254 세션이 끝나면 오늘 방향 직전 값도 지운다
       sessionCheck = "settled";
       setOffline(false);
       setUser(null);
@@ -180,7 +182,11 @@ export default function App() {
   // 로그아웃 · 세션 만료면 즐겨찾기를 비운다 — 다음 로그인(다른 계정이어도)이 처음부터 읽는다(#135).
   // 로그인 쪽에서 비우면 이미 읽기 시작한 화면(자식 효과가 먼저 돈다)의 읽기를 버리게 된다.
   useEffect(() => {
-    if (user === null) resetFavorites();
+    if (user === null) {
+      resetFavorites();
+      // #1254 로그아웃 요청 중에 도착한 오늘 방향 응답이 다시 써 둔 값까지 — 카드가 내려간(정리 끝난) 뒤 한 번 더 지운다
+      clearDayCallSnapshot();
+    }
   }, [user]);
 
   useEffect(() => {
@@ -189,6 +195,7 @@ export default function App() {
   }, [user]);
 
   const logout = useCallback(async () => {
+    clearDayCallSnapshot();  // #1254 오늘 방향 직전 값(계정 값)은 로그아웃 요청 결과와 상관없이 지운다
     await api.logout().then(announceSessionChange).catch(() => {});
     setUser(null);
     window.location.hash = "#/";

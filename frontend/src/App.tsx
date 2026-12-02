@@ -140,6 +140,12 @@ export default function App() {
     window.location.hash = "#/";
   }, []);
 
+  // #1217 티커 없는 큰 차트 주소(#/chart, #/chart/)는 차트 화면(#/charts)으로 — 내비만 켜지고 본문이 대시보드가 되지 않게
+  useEffect(() => {
+    const bare = route.match(/^#\/chart\/?(?:\?(.*))?$/);
+    if (bare) window.location.replace(bare[1] ? `#/charts?${bare[1]}` : "#/charts");
+  }, [route]);
+
   // #362 알림 · 토스트의 "#/market" → 대시보드 시장 수급 카드의 "오늘 장중" 탭
   useEffect(() => {
     if (route === FLOW_ROUTE) window.location.replace("#/?flow=intraday");

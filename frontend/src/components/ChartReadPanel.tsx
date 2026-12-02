@@ -14,6 +14,8 @@ const OWN_TERMS: Record<string, { term: string; desc: string }> = {
   fib: { term: "피보나치 되돌림", desc: "최근 큰 움직임의 0.382 · 0.5 · 0.618 만큼 되돌린 자리예요. 쉬어 가는 곳으로 자주 봐요." },
   pattern: { term: "삼각수렴 · 쐐기", desc: "고점은 낮아지고 저점은 높아지며(또는 한쪽으로 기울며) 좁혀지는 모양이에요. 벗어나는 쪽으로 크게 움직이기 쉬워요." },
 };
+/** 설명이 없는 주기도 이름은 한국어로("1w은 …" 이 아니라 "주봉은 …") */
+const OTHER_TF_KO: Record<string, string> = { "10m": "10분봉", "30m": "30분봉", "120m": "2시간봉", "1w": "주봉", "1M": "월봉", "1y": "년봉" };
 const glossaryDesc = (id: string) => GLOSSARY.find((g) => g.id === id);
 
 function Level({ m, idPrefix, picked, onPick }: { m: ReadMark; idPrefix: string; picked: number | null; onPick: (n: number | null) => void }) {
@@ -64,7 +66,7 @@ export default function ChartReadPanel({ read, failed, frame, interval, onInterv
   open: boolean;
   onToggle: (open: boolean) => void;
 }) {
-  const tfKo = TF_KO[interval] ?? interval;
+  const tfKo = TF_KO[interval] ?? OTHER_TF_KO[interval] ?? interval;
   const above = marks.filter((m) => m.side === "above");
   const below = marks.filter((m) => m.side === "below");
   const watch = frame ? watchOf(frame, tfKo) : null;
@@ -86,7 +88,8 @@ export default function ChartReadPanel({ read, failed, frame, interval, onInterv
     }}>
       <summary>
         <span className="chart-read-title">지금 이 차트 읽기</span>
-        {frame && <span className="muted small"> · {tfKo}</span>}
+        {/* #1217 무엇을 기준으로 읽었는지 제목에서 — 이 탭 주기, 아니면 일봉 판정만 */}
+        {frame ? <span className="muted small"> · {tfKo} 기준</span> : trendFollow ? <span className="muted small"> · 일봉 판정</span> : null}
         {trendLine && !open && <span className="chart-read-trend">{trendLine}</span>}
       </summary>
       <div className="chart-read-body">
@@ -106,7 +109,7 @@ export default function ChartReadPanel({ read, failed, frame, interval, onInterv
         {!read && !failed && <p className="muted small">차트를 읽는 중…</p>}
         {failed && !read && <p className="muted small">차트를 읽지 못했어요. 잠시 뒤 다시 시도해요.</p>}
         {read && !weeklyDrawdown && !LINE_TFS.includes(interval as LineTf) && (
-          <p className="muted small">이 주기는 설명이 없어요 — 5분 · 15분 · 1시간 · 4시간 · 일봉 중에서 골라 주세요.</p>
+          <p className="muted small">{tfKo}은 선 설명이 없어요{trendFollow ? " — 아래는 일봉으로 낸 판정이에요" : ""}. 선 설명은 5분 · 15분 · 1시간 · 4시간 · 일봉 탭에서 볼 수 있어요.</p>
         )}
         {read && LINE_TFS.includes(interval as LineTf) && !frame && <p className="muted small">이 시간봉은 지금 읽지 못했어요.</p>}
         {trendFollow}
@@ -123,6 +126,12 @@ export default function ChartReadPanel({ read, failed, frame, interval, onInterv
         {frame && (
           <>
             <p className="chart-read-head">{headline(frame)}</p>
+            {frame.price != null && (
+              <p className="muted small read-basis">
+                {tfKo} 기준가 {price(frame.price)}({frame.live_bar ? "진행 중인 봉" : "최근 확정 종가"}) — 아래 거리(%)는 이 가격으로 쟀어요.
+                {!frame.live_bar && " 차트 머리 · 축의 지금가와 다를 수 있어요."}
+              </p>
+            )}
             {read?.bubble?.caution && (
               <p className="chart-read-caution" role="note">
                 <strong>주봉 '{read.bubble.label}' — 진입 조심</strong> {read.bubble.explain}

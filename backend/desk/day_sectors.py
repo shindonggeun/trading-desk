@@ -552,16 +552,6 @@ def _view(m: Market, data: Data, day: date, now: datetime, base: dict) -> dict:
     return base
 
 
-def brief_line(v: dict) -> tuple[str, str] | None:
-    """The morning brief's two phrases (strong, weak) - None when the picks are not ready."""
-    if not v or not v.get("ready") or not v["top"]:
-        return None
-    strong = " · ".join(f"{r['name']} {round(r['prob'] * 100)}%" for r in v["top"])
-    weak = " · ".join(f"{r['name']} {round(r['prob'] * 100)}%" for r in v["bottom"])
-    return (f"오늘 {v['name']}에서 시장보다 강할 확률이 높은 섹터: {strong}",
-            f"오늘 {v['name']}에서 시장보다 약할 확률이 높은 섹터(강할 확률): {weak}")
-
-
 # ---------------------------------------------------------------- the cache
 
 @dataclass

@@ -37,10 +37,6 @@ ADD_SHARE = 0.5
 BIG_R = 3.0                       # a "big win" (#239: 한 번에 크게)
 
 
-def _favourable(direction: int, bar: dict) -> float:
-    return bar["high"] if direction > 0 else bar["low"]
-
-
 def _hit(direction: int, bar: dict, stop: float) -> bool:
     return bar["low"] <= stop if direction > 0 else bar["high"] >= stop
 

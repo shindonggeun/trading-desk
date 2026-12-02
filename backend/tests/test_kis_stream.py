@@ -886,3 +886,32 @@ def test_yesterdays_expected_values_are_not_served():
         task.cancel()
 
     asyncio.run(go())
+
+
+def test_a_guests_request_neither_wants_nor_reads_the_feed():
+    """#1230 a request that is not the owner's (desk.view) takes no seat (MAX_WANTED, MAX_SUBS) and never learns
+    which tickers trade here - another screen's subscriptions, the owner's among them. The owner's request and the
+    desk's own work do as before."""
+    from desk import view
+
+    async def go():
+        h = Harness()
+        task = asyncio.create_task(h.stream.run())
+        h.stream.want("005930.KS")
+        await _until(lambda: h.sockets and h.sockets[0].subs())
+        await h.sockets[0].inbox.put(_frame(KR, _kr()))
+        await _until(lambda: h.stream.latest("005930.KS") is not None)
+
+        async def guest():
+            view.GUEST.set(True)
+            h.stream.want("SOXL")
+            return h.stream.latest("005930.KS"), h.stream.subscribed("005930.KS"), dict(h.stream._wanted)
+
+        seen = await asyncio.create_task(guest())
+        owner = h.stream.latest("005930.KS") is not None, h.stream.subscribed("005930.KS")
+        task.cancel()
+        return seen, owner
+
+    (latest, subscribed, wanted), owner = asyncio.run(go())
+    assert (latest, subscribed) == (None, False) and list(wanted) == ["005930.KS"]
+    assert owner == (True, True)

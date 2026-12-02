@@ -8,7 +8,8 @@ read lately, so with no screen open neither of them calls Toss or KIS.
   while the collector keeps a value fresh the api never misses, and a "want on miss" would stop the collection
   it relies on. Only reads inside an HTTP request mark (``ScreenReads`` sets ``SCREEN`` per request): the api's
   own background reads (prewarm's playbooks every few minutes) must not keep the collector calling with no
-  screen open. ``flush`` (the ``demand_wants`` job, every few seconds) writes the keys read in the last
+  screen open. #1230 and only the owner's requests (desk.view): another account's reads go to a source of its
+  own and mark nothing. ``flush`` (the ``demand_wants`` job, every few seconds) writes the keys read in the last
   ``KEEP_SEC`` as one sealed value under one name (``td:want:<HMAC>``, desk.shared_cache): the name carries no
   ticker (its length, and the ``quote`` keys' count, still tell roughly how many - docs/security.md §5.2).
   When the wanted set becomes empty, write that once. After a failure or shutdown the old value runs out in ``WANT_TTL``.
@@ -36,7 +37,7 @@ from collections.abc import Awaitable, Callable, Hashable
 from contextvars import ContextVar
 from typing import TypeVar
 
-from . import shared_cache
+from . import shared_cache, view
 
 log = logging.getLogger(__name__)
 
@@ -100,8 +101,11 @@ def serving() -> bool:
 
 
 def want(namespace: str, key: str) -> None:
-    """Mark ``key`` of ``namespace`` as read now (no I/O - the ``demand_wants`` job writes the set)."""
-    if not enabled() or not SCREEN.get() or namespace not in EVERY or not isinstance(key, str)             or not 0 < len(key) <= MAX_KEY_CHARS:
+    """Mark ``key`` of ``namespace`` as read now (no I/O - the ``demand_wants`` job writes the set). #1230 never for
+    a request that is not the owner's (desk.view): which keys the collector keeps, and how fast an api read of them
+    answers, would tell another account what it read - and its marks would crowd the owner's out of MAX_KEYS."""
+    if (not enabled() or not SCREEN.get() or view.guest() or namespace not in EVERY or not isinstance(key, str)
+            or not 0 < len(key) <= MAX_KEY_CHARS):
         return
     with _lock:
         if (namespace, key) not in _seen and (len(_seen) >= MAX_KEYS or (

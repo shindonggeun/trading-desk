@@ -13,11 +13,11 @@ the latest values (``snapshot``) and the REST alert timeline.
   their own: their own limit and latest value, so a live tick never swallows or replaces an estimate (nor the
   other way round) and a reconnecting stream gets the latest of both (each only while fresh: #1012 · #999).
 - #1221 a quote a screen read (``prices`` - the owner's "내 투자" and holding watch among them) exists because
-  someone read that ticker: only a stream that ``reads`` (the account's owner) gets it. Every other stream gets
-  the quote channel's ``feed`` events only - KIS trades and off-hours estimates, which its own subscription asks
-  for (``kis_feed.want`` · ``want_estimates``) - observed after it opened, never replayed, through a gate of their
-  own (an owner's reads never swallow or delay them) and with a staleness of their own (``degraded``): what it
-  sees is what its own request makes, whoever else reads or holds the ticker (docs/security.md §3).
+  someone read that ticker: only a stream that ``reads`` (the account's owner) gets it. #1230 every other stream
+  gets no quote event at all - not the ``feed`` events (KIS trades, off-hours estimates) either: its request
+  subscribes and marks nothing (desk.view), so a feed event for its ticker would be another screen's. Its
+  ``degraded`` names ``quote`` (its own staleness, ``seen``, stays empty) and the page reads quotes over REST
+  (docs/security.md §3). The feed lane - its own gate, ``since``, ``estimates``, FEED_GRACE_SEC - is kept for now.
 - A stream's queue is bounded; one that falls behind is told ``reset`` and closed, never slows the others.
 - ``degraded()`` names the channels a page should poll again: the subscription is down (``bus_down``), or a
   channel expected to move (a session is open) has been quiet for ``STALE_SEC`` (``stale``).
@@ -106,9 +106,11 @@ class Subscription:
         if kind not in self.channels:
             return False
         if kind == "quote":
-            return event["key"] in self.tickers and (self.reads or (
-                event.get(FEED) is True and event["observed_at"] >= self.since
-                and (event.get("source") != ESTIMATE_SOURCE or event["key"] in self.estimates)))
+            # #1230 no quote at all to a stream that does not see reads: its own request subscribes and marks
+            # nothing (desk.view - its wants would take the owner's KIS seats and demand keys), so a feed event for
+            # its ticker would exist only because another screen subscribed or collected it. It reads its quotes
+            # over REST (``degraded``); the feed lane (since, estimates, seen, FEED_GRACE_SEC) stays for a cleanup
+            return self.reads and event["key"] in self.tickers
         if kind == "flow" and not self.reads:
             # #1221 a 1w/1mo/1y flow moves only while some screen has that tab open
             return event["key"].rpartition(":")[2] in FLOW_ALWAYS

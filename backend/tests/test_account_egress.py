@@ -1,9 +1,11 @@
 """#775 every exit of the broker account in one table: the owner's holdings, fills, the runs that read them and
 what is derived from those reach the owner and no other account - legacy (the deployed mode) and protected."""
 
+import asyncio
+import itertools
 import json
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from secrets import randbits
 
 import pytest
@@ -11,11 +13,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, insert, select
 
 from desk import api as api_module
-from desk import market_bus, privacy_admin, run_queue
+from desk import live, market_bus, privacy_admin, run_queue, sessions
+from desk import prices as prices_module
 from desk.account_owner import AccountOwnerStore
 from desk.api import create_app
 from desk.auth import Auth
-from desk.broker.base import Fill, Holding
+from desk.broker import kis_stream
+from desk.broker.base import Bar, Fill, Holding
+from desk.broker.kis_stream import Tick
 from desk.broker.mock import MockBroker
 from desk.db import events, make_engine, market_alerts, migrate, now, runs, users
 from desk.futures_flow import KST
@@ -32,6 +37,7 @@ from desk.privacy import (
 from desk.runner import make_fake_runner
 from desk.settings import Settings
 from tests.test_api import PASSWORD, _wait_done
+from tests.test_playbook import _crash
 
 OWNER, OTHER = "egress-owner", "egress-other"
 HELD, QUANTITY, AVERAGE, FILL = "ZQXJ", 7919.25, 31337.42, "canary-fill"
@@ -273,21 +279,22 @@ def _frames(lines, last, beats=100):
     return out
 
 
-def _market_frames(client, until, last="quote"):
-    """The market stream's frames for the held ticker up to ``ready``, then (``until`` called in between) to
-    ``last``."""
-    with client.stream("GET", f"/api/stream/market?channels=quote&tickers={HELD}") as response:
+def _market_frames(client, until, last="quote", beats=100, ticker=HELD):
+    """The market stream's frames for ``ticker`` up to ``ready``, then (``until`` called in between) to ``last``
+    (or ``beats`` heartbeats)."""
+    with client.stream("GET", f"/api/stream/market?channels=quote&tickers={ticker}") as response:
         assert response.status_code == 200
         lines = response.iter_lines()
         first = _frames(lines, "ready")
         until()
-        return first, _frames(lines, last)
+        return first, _frames(lines, last, beats)
 
 
 def test_a_second_accounts_market_stream_never_gets_a_quote_the_owner_read(fresh_bus, desk):
     """#1221 "내 투자" reads the held ticker's quote and the desk publishes it to the market stream: a second
-    account asking for that ticker gets neither its replay nor the live event - only the trades its own
-    subscription makes - so it cannot tell which tickers the owner holds. The owner's stream gets them."""
+    account asking for that ticker gets neither its replay nor the live event, so it cannot tell which tickers
+    the owner holds. #1230 nor a trade: its request subscribes nothing, so a trade for that ticker would be
+    another screen's subscription - it reads its quotes over REST (``degraded``). The owner's stream gets them."""
     mode, client, _engine = desk
     _login(client, OWNER)
     assert client.get("/api/portfolio").status_code == 200        # reads HELD's quote: published as a read
@@ -298,10 +305,12 @@ def test_a_second_accounts_market_stream_never_gets_a_quote_the_owner_read(fresh
         market_bus.publish("quote", HELD, {"price": AVERAGE, "read": "trade"}, "kis", feed=True)
 
     _login(client, OTHER)
-    replay, live = _market_frames(client, owner_reads_then_a_trade)
+    replay, live = _market_frames(client, owner_reads_then_a_trade, beats=5)
     assert [event for event, _ in replay] == ["ready"], mode
-    assert replay[-1][1]["degraded"] == ["quote"], mode           # nothing of its own yet: it reads over REST
-    assert [data["payload"]["read"] for event, data in live if event == "quote"] == ["trade"], mode
+    assert replay[-1][1]["degraded"] == ["quote"], mode           # it reads its quotes over REST
+    assert [event for event, _ in live if event == "quote"] == [], mode
+    assert [event for event, _ in live if event == "heartbeat"] and all(
+        data["degraded"] == ["quote"] for event, data in live if event == "heartbeat"), mode
 
     _login(client, OWNER)
     replay, live = _market_frames(client, owner_reads_then_a_trade)
@@ -324,6 +333,221 @@ def test_an_owner_who_is_no_longer_one_has_the_market_stream_closed(fresh_bus, d
 
     _, rest = _market_frames(client, no_longer_owner, last=None)
     assert sum(1 for event, _ in rest if event == "heartbeat") < 100, mode     # ended, not cut off by the test
+
+
+# --- #1230 the desk's shared market state: the KIS feed's trades, the cached quotes, the feed's seats ----------------
+
+CANARY, FREE = "ZQXK", "ZQXF"     # a ticker some screen of the owner's keeps on the KIS feed (trading); one nobody does
+TRADE, P1, P2 = 82.75, 81.25, 80.5
+
+
+class _Feed:
+    """The KIS feed as the desk sees it: CANARY subscribed (some screen asked for it) and trading."""
+
+    def __init__(self):
+        self.connected, self.on_tick, self.wanted = True, None, []
+
+    def want(self, ticker):
+        self.wanted.append(ticker)
+
+    def subscribed(self, ticker):
+        return ticker == CANARY
+
+    def latest(self, ticker, max_age=60.0):
+        return Tick(TRADE, None, datetime.now(UTC).isoformat(timespec="seconds")) if ticker == CANARY else None
+
+    def expected(self, market):
+        return None
+
+    def status(self):
+        return {}
+
+    async def keep_approval(self, ahead):
+        return False
+
+    async def run(self):
+        await asyncio.Event().wait()
+
+    async def aclose(self):
+        pass
+
+
+class _MarketBroker(CanaryBroker):
+    """Quotes at a price the test moves, each read counted (one ticker's and a batch's), and bars the playbooks
+    can be built on."""
+
+    def __init__(self):
+        super().__init__()
+        self.price, self.reads, self.batches = P1, [], []
+
+    async def quote(self, symbol):
+        self.reads.append(symbol)
+        return self.price, "USD"
+
+    async def quotes(self, symbols):
+        self.batches.append(list(symbols))
+        return {symbol: (self.price, "USD") for symbol in symbols}
+
+    async def candles(self, symbol, interval, count):
+        return [Bar(**b) for b in _crash()[-count:]]
+
+
+class _NoEstimates:
+    """No contract for anything: the board, the chart and the playbooks take the live quote."""
+
+    async def estimate(self, ticker, stages=None):
+        return None
+
+    async def last_close(self, ticker):
+        return None
+
+    async def resolve(self, ticker):
+        return None
+
+    async def aclose(self):
+        pass
+
+
+async def _regular(_calendar, _ticker, now=None):
+    return "regular"
+
+
+async def _open(_calendar, _ticker, now=None):
+    return True
+
+
+@pytest.fixture(params=[LEGACY, PROTECTED])
+def market(request, db_url, egress_db, monkeypatch):
+    """The app in either mode with a KIS feed, a broker whose reads are counted, every session regular and no
+    Yahoo but the playbooks' weekly bars: (mode, client, broker, feed)."""
+    mode = request.param
+    engine, owner_id = egress_db
+    broker, feed = _MarketBroker(), _Feed()
+    weekly = [Bar(**b) for b in _crash()[::5]]
+    monkeypatch.setattr(api_module, "make_broker", lambda *_args, **_kwargs: broker)
+    monkeypatch.setattr(kis_stream, "make", lambda _settings, _tokens: feed)
+    monkeypatch.setattr(kis_stream, "us_session", lambda now=None: "regular")
+    monkeypatch.setattr(sessions, "session", _regular)
+    monkeypatch.setattr(live, "is_open", _open)
+    monkeypatch.setattr(live, "TICK_SEC", 0.2)
+    monkeypatch.setattr(live, "FAST_TICK_SEC", 0.02)
+    monkeypatch.setattr(prices_module, "yahoo_candles", lambda _ticker, _interval, count: weekly[-count:])
+    resources = None
+    if mode == PROTECTED:
+        resources = _owner_resources(engine, owner_id)
+        policy = PrivacyPolicyStore(engine)
+        isolated = policy.transition(PolicyEpoch(LEGACY, 0), ISOLATED)
+        assert isolated is not None and policy.transition(isolated, PROTECTED) is not None
+    app = create_app(Settings(database_url=db_url, fake_runs=True, fake_delay=0), runner=make_fake_runner(0),
+                     estimator=_NoEstimates(), protect_run_reads=mode == PROTECTED, owner_resources=resources)
+    with TestClient(app, base_url="https://testserver") as client:
+        yield mode, client, broker, feed
+
+
+def _live_frames(client, ticker):
+    """The live chart stream's data frames, read as they come (the stream ends when the server ends it)."""
+    with client.stream("GET", f"/api/live/stream?ticker={ticker}") as response:
+        assert response.status_code == 200
+        yield from (json.loads(line[6:]) for line in response.iter_lines() if line.startswith("data: "))
+
+
+def _market_reads(client) -> dict:
+    """Where each market read of CANARY took its price: the quote, the board (with FREE), the live chart's bar,
+    the live playbooks and the live stream's first frame."""
+    board = client.get(f"/api/estimates?tickers={CANARY},{FREE}").json()["items"]
+    frames = _live_frames(client, CANARY)
+    first = next(frames)
+    frames.close()
+    return {"quote": client.get(f"/api/quote?ticker={CANARY}").json()["source"],
+            "board": {row["ticker"]: row["quote_source"] for row in board},
+            "chart": client.get(f"/api/candles/live?ticker={CANARY}&interval=1d").json()["source"],
+            "playbooks": client.get(f"/api/playbooks?ticker={CANARY}").json()["live"]["source"],
+            "stream": first["quote"]["source"]}
+
+
+def test_a_second_account_never_reads_the_kis_feed_nor_takes_a_seat_on_it(fresh_bus, market):
+    """#1230 HIGH: a ticker on the KIS feed answers with its trade (``kis``) because some screen subscribed it -
+    the owner's holdings among them. The owner's market reads take the trade; a second account's never do, on
+    any of them, and its requests want nothing of the feed (MEDIUM 2: no seat to take, no subscription to probe).
+    Its market stream gets no quote, the feed's trade included, and reads quotes over REST."""
+    mode, client, broker, feed = market
+    _login(client, OWNER)
+    assert _market_reads(client) == {"quote": "kis", "board": {CANARY: "kis", FREE: broker.name}, "chart": "kis",
+                                     "playbooks": "kis", "stream": "kis"}, mode
+    assert CANARY in feed.wanted, mode               # the owner's board, chart and stream ride the feed
+
+    def a_trade():
+        market_bus.publish("quote", CANARY, {"price": TRADE, "read": "trade"}, "kis", feed=True)
+
+    feed.wanted.clear()
+    _login(client, OTHER)
+    reads = _market_reads(client)
+    replay, rest = _market_frames(client, a_trade, beats=5, ticker=CANARY)
+    assert reads == {"quote": broker.name, "board": {CANARY: broker.name, FREE: broker.name},
+                     "chart": broker.name, "playbooks": broker.name, "stream": broker.name}, mode
+    assert feed.wanted == [], mode
+    assert [event for event, _ in replay] == ["ready"] and replay[-1][1]["degraded"] == ["quote"], mode
+    assert [event for event, _ in rest if event == "quote"] == [], mode
+
+    _login(client, OWNER)
+    replay, rest = _market_frames(client, a_trade, ticker=CANARY)
+    assert [data["payload"]["read"] for event, data in rest if event == "quote"] == ["trade"], mode
+    assert feed.wanted == [CANARY], mode             # the owner's stream subscribes it
+
+
+def test_a_second_account_reads_its_own_quotes_never_the_ones_the_owner_read(market):
+    """#1230 the owner's read of a ticker is kept QUOTE_TTL_SEC (its price and read time): a second account asking
+    within that time reads the broker itself, so it cannot tell that someone read that ticker lately; the owner's
+    read stays the owner's. Its board reads its broker quotes in one call."""
+    mode, client, broker, _feed = market
+    _login(client, OWNER)
+    first = client.get(f"/api/quote?ticker={FREE}").json()
+    reads = len(broker.reads)
+    broker.price = P2
+    _login(client, OTHER)
+    second = client.get(f"/api/quote?ticker={FREE}").json()
+    assert len(broker.reads) == reads + 1, mode
+    board = client.get(f"/api/estimates?tickers={CANARY},{FREE},ZQXA").json()["items"]
+    _login(client, OWNER)
+    third = client.get(f"/api/quote?ticker={FREE}").json()
+    assert (first["price"], second["price"], third["price"]) == (P1, P2, P1), mode
+    assert third["fetched_at"] == first["fetched_at"] and len(broker.reads) == reads + 1, mode
+    assert broker.batches == [[CANARY, "ZQXA"]], mode         # FREE: its own read a moment ago
+    assert {row["ticker"]: (row["quote_source"], row["price"]) for row in board} == {
+        CANARY: (broker.name, P2), FREE: (broker.name, P2), "ZQXA": (broker.name, P2)}, mode
+
+
+def test_an_owner_check_that_fails_leaves_the_owner_off_the_feed_too(market, monkeypatch):
+    """#1230 fails closed: a request whose owner check raises reads as a guest - even the owner's."""
+    mode, client, broker, feed = market
+    _login(client, OWNER)
+
+    def broken(*_args):
+        raise RuntimeError("the owner check failed")
+
+    if mode == PROTECTED:
+        monkeypatch.setattr(OwnerResources, "current", broken)
+    else:
+        monkeypatch.setattr(Auth, "owner_id", broken)
+    assert client.get(f"/api/quote?ticker={CANARY}").json()["source"] == broker.name, mode
+    assert client.get(f"/api/estimates?tickers={CANARY}").json()["items"][0]["quote_source"] == broker.name, mode
+    assert feed.wanted == [], mode
+
+
+def test_the_owners_live_stream_ends_once_it_is_no_longer_the_owners(market, monkeypatch):
+    """#1230 the live chart opened in the owner's view (the KIS trade, 1 s rounds) ends at its next session check
+    once the binding moved or the approval lapsed (protected) or another account is the owner (legacy) - a
+    reconnect is judged again."""
+    mode, client, _broker, _feed = market
+    _login(client, OWNER)
+    frames = _live_frames(client, CANARY)
+    assert next(frames)["quote"]["source"] == "kis", mode
+    if mode == PROTECTED:
+        monkeypatch.setattr(OwnerResources, "current", lambda self, owners: False)
+    else:
+        monkeypatch.setattr(Auth, "owner_id", lambda self: -1)
+    rest = list(itertools.islice(frames, 500))
+    assert len(rest) < 500, mode                     # ended, not cut off by the test
 
 
 def _assert_isolated(client, run_id, second_session):

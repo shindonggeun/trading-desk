@@ -360,14 +360,15 @@ export default function Dashboard() {
   // 격자 폭 — 감싸개를 늘 그려 두고 직접 잰다(라이브러리 훅을 첫 화면 번들에 넣지 않으려고)
   const areaRef = useRef<HTMLDivElement>(null);
   const [areaWidth, setAreaWidth] = useState(0);
+  // #1252 폭은 격자(band)에서만 쓴다 — 휴대폰 · 좁은 화면에서 재면 그리기 전에 대시보드 전체를 한 번 더 렌더한다
   useLayoutEffect(() => {
     const el = areaRef.current;
-    if (!el) return;
+    if (!el || !band) return;
     setAreaWidth(Math.round(el.getBoundingClientRect().width)); // 그리기 전에 한 번 — 첫 화면에 빈칸이 남지 않게
     const ro = new ResizeObserver(([e]) => setAreaWidth(Math.round(e.contentRect.width)));
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [band]);
   // 폭 구간이 바뀔 때만 다시 읽는다(첫 렌더는 위에서 읽었다). 편집 중이었으면 그 편집은 버리고 알린다.
   const bandSeen = useRef(band);
   useEffect(() => {

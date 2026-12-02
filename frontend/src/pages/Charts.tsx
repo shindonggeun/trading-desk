@@ -283,8 +283,9 @@ export default function Charts({ query }: { query: URLSearchParams }) {
         </Suspense>
       ) : (
         <section className="card charts-empty">
-          <p className="muted">종목을 검색하거나 위 칩을 누르면 분석 없이 차트가 열립니다. 지지 · 저항 · 추세선 · 매물대 ·
-            RSI · 스토캐스틱 · 과열/침체 표시가 함께 나옵니다.</p>
+          {/* #1217 최근 · 즐겨찾기 칩이 없을 때는 칩을 말하지 않는다 */}
+          <p className="muted">종목을 검색{recent.length > 0 || favorites.length > 0 ? "하거나 위 칩을 누르" : "하"}면 분석 없이 차트가 열립니다.
+            지지 · 저항 · 추세선 · 매물대 · RSI · 스토캐스틱 · 과열/침체 표시가 함께 나옵니다.</p>
         </section>
       )}
     </div>

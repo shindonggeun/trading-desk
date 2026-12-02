@@ -320,7 +320,9 @@ def test_the_api_writes_lists_and_pushes_a_brief_and_guards_the_quota(db_url):
                 pushed.append((kinds, payload))
                 return 1
         client.app.state.pusher = Pusher()
-        assert client.get("/api/briefs/morning").status_code == 404
+        none = client.get("/api/briefs/morning")               # #1219 none yet: 200, not a 404 in the console
+        assert none.status_code == 200 and none.json() == {"empty": True, "date": None, "generating": False, "next_due": None}
+        assert client.get("/api/briefs/morning?date=2026-01-02").json()["empty"] is True
         assert client.get("/api/briefs/morning?date=2026-13-01").status_code == 422
         for n in range(mb.MANUAL_PER_DAY):
             assert client.post("/api/briefs/morning/run").status_code == 202
@@ -330,7 +332,7 @@ def test_the_api_writes_lists_and_pushes_a_brief_and_guards_the_quota(db_url):
                 time.sleep(0.05)
         assert client.post("/api/briefs/morning/run").status_code == 429
         got = client.get("/api/briefs/morning").json()
-        assert got["trigger"] == "manual" and got["source"] == "rules" and got["generating"] is False
+        assert "empty" not in got and got["trigger"] == "manual" and got["source"] == "rules" and got["generating"] is False
         assert got["next_due"] is None                       # scripted runs: no automatic brief
         for k in mb.FIELDS:
             assert k in got

@@ -2241,7 +2241,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     # #571 the morning market brief
     @app.get("/api/briefs/morning")
     def morning_brief_of(date: str | None = None):
-        """The newest brief (of ``date`` YYYY-MM-DD, Korean day, when given); ``generating`` while one is written."""
+        """The newest brief (of ``date`` YYYY-MM-DD, Korean day, when given); ``generating`` while one is written.
+
+        None yet is a normal answer, not an error (#1219): ``{"empty": true, "date", "generating", "next_due"}``
+        with 200, so the dashboard does not log a 404 on every load before 07:00."""
         day = None
         if date is not None:
             try:
@@ -2249,10 +2252,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             except ValueError:
                 raise HTTPException(422, "date must be YYYY-MM-DD") from None
         got = brief_desk.latest(day)
+        state = {"generating": brief_desk.generating, "next_due": morning_brief._iso(brief_desk.next_due())}
         if got is None:
-            raise HTTPException(404, "아직 아침 시황이 없어요")
-        due = brief_desk.next_due()
-        return {**got, "generating": brief_desk.generating, "next_due": morning_brief._iso(due)}
+            return {"empty": True, "date": date, **state}
+        return {**got, **state}
 
     @app.get("/api/briefs/morning/list")
     def morning_brief_list(limit: int = 20):

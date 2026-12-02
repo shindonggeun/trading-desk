@@ -464,7 +464,8 @@ export default function Dashboard() {
   };
 
   return (
-    <main className="dashboard dashboard-v2">
+    <div className="dashboard dashboard-v2">
+      <h1 className="sr-only">대시보드</h1>
       <div className="dash-search" data-tour="dash-search">
         <NewRunForm />
       </div>
@@ -532,7 +533,7 @@ export default function Dashboard() {
         <div className="dash-sections" ref={flowRef}>{prefs.order.map(renderSection)}</div>
       )}
       </div>
-    </main>
+    </div>
   );
 
   // #644 넓은 화면 3열의 자리표시 높이: 이 브라우저에서 잰 높이(없으면 운영 보통 높이)에서 머리글을 뺀 만큼

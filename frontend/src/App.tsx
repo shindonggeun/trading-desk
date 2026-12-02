@@ -56,6 +56,61 @@ function announceSessionChange() {
   }
 }
 
+/**
+ * 스크립트로만 포커스를 준다. tabindex=-1 은 포커스를 가진 동안만 붙인다 — 계속 두면 본문 아무 곳이나
+ * 마우스로 눌러도 main 이 포커스를 받아, 다음 Tab 이 누른 자리가 아니라 본문 맨 앞에서 시작한다.
+ */
+function focusByScript(el: HTMLElement, preventScroll: boolean) {
+  if (!el.hasAttribute("tabindex")) {
+    el.tabIndex = -1;
+    el.addEventListener("blur", () => el.removeAttribute("tabindex"), { once: true });
+  }
+  el.focus({ preventScroll });
+}
+
+// 화면 코드 · 데이터를 받는 동안(불러오는 중 화면 → 본 화면) 제목이 늦게 그려지거나 새 요소로 바뀌면 포커스가 따라간다.
+// 사람이 그 사이 포커스를 다른 곳으로 옮기면 바로 그만둔다.
+const TITLE_WAIT_MS = 5000;
+let stopTitleWait: (() => void) | null = null;
+
+/**
+ * 화면이 바뀌면 키보드 · 스크린리더 포커스를 새 화면 제목(h1)으로 옮긴다(#1215).
+ * 제목이 아직 없으면 main 에 둔다. 건너뛰기 링크는 main 으로만.
+ */
+function focusScreen(main: HTMLElement | null, preferTitle: boolean) {
+  stopTitleWait?.();
+  if (!main) return;
+  if (!preferTitle) return focusByScript(main, false);
+  let target: HTMLElement = main.querySelector<HTMLElement>("h1") ?? main;
+  // 스크롤은 건드리지 않는다 — 딥링크(#/settings?notify 등)가 스스로 옮긴 자리를 지킨다
+  const place = () => focusByScript(target, true);
+  place();
+  const observer = new MutationObserver(() => {
+    const now = document.activeElement;
+    const lost = !target.isConnected && (now === null || now === document.body);
+    if (now !== target && !lost) return stop();
+    const title = main.querySelector<HTMLElement>("h1");
+    if (title && title !== target) target = title;
+    else if (lost) target = main;
+    else return;
+    place();
+  });
+  const timer = window.setTimeout(() => stop(), TITLE_WAIT_MS);
+  const stop = () => {
+    observer.disconnect();
+    window.clearTimeout(timer);
+    if (stopTitleWait === stop) stopTitleWait = null;
+  };
+  stopTitleWait = stop;
+  observer.observe(main, { childList: true, subtree: true });
+}
+
+/** 같은 화면 안의 이동(쿼리 · 분석 탭)은 포커스를 옮기지 않도록 화면 단위로만 비교한다. */
+function screenKey(route: string): string {
+  const path = route.split("?")[0] || "#/";
+  return path.match(/^#\/runs\/[\w-]+/)?.[0] ?? path;
+}
+
 export default function App() {
   const route = useHashRoute();
   // undefined = still asking the server; null = signed out.
@@ -64,6 +119,7 @@ export default function App() {
   const [config, setConfig] = useState<DeskConfig | null>(null);
   const [offline, setOffline] = useState(false);
   const retrySession = useRef<(() => void) | null>(null);
+  const mainRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     let stale = false;
@@ -170,6 +226,19 @@ export default function App() {
   // 큰 차트(#97): #/chart/<티커>?run=…&interval=…
   const chartMatch = route.match(/^#\/chart\/([^?]+)(?:\?(.*))?$/);
 
+  // #1215 화면 전환(메뉴 · 분석 제출 → #/runs/<id>) · 로그인 · 로그아웃 뒤 포커스를 새 화면으로. 첫 진입은 그대로 둔다
+  const focusKey = user ? screenKey(route) : user === null ? "login" : "pending";
+  const lastFocusKey = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = lastFocusKey.current;
+    lastFocusKey.current = focusKey;
+    if (prev === null || prev === "pending" || prev === focusKey) return;
+    // 새 화면이 마운트하며 스스로 포커스를 정했으면(로그인 이메일 칸 autoFocus 등) 그대로 둔다
+    const main = mainRef.current, now = document.activeElement;
+    if (main && now && now !== main && main.contains(now)) return;
+    focusScreen(main, true);
+  }, [focusKey]);
+
   const here = activeNav(route);
   // #561 휴대폰 하위 메뉴: 고른 항목을 보이는 곳으로 옮기고, 줄 밖에 더 있으면 그 끝을 흐린다
   const subNav = useRef<HTMLElement>(null);
@@ -199,6 +268,8 @@ export default function App() {
 
   return (
     <div className="shell">
+      {/* #1215 첫 Tab — 메뉴 약 20개를 건너뛴다. 해시 라우터라 기본 이동(#main)은 막고 포커스만 옮긴다 */}
+      <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); focusScreen(mainRef.current, false); }}>본문으로 건너뛰기</a>
       <header className="topbar">
         <a className="brand" href="#/">
           <span className="brand-mark">TD</span> Trading Desk
@@ -254,14 +325,16 @@ export default function App() {
       {/* 배포 뒤 오래 열어 둔 탭은 옛 화면 조각이 없어 받기에 실패한다 — 앱 전체가 내려가지 않게 이 자리만 안내(화면을 바꾸면 다시 시도) */}
       <LineWatchScopeContext.Provider value={lineWatchScope}>
       <ChartMemoAccount.Provider value={user ?? null}>
-      <SectionBoundary key={JSON.stringify([user, route.split("?")[0]])} fallback={<main className="page-loading"><ChunkFailed /></main>}>
-      <Suspense fallback={<main className="page-loading"><p className="empty-state">화면 불러오는 중…</p></main>}>
+      {/* #1215 본문 영역은 여기 main 하나 — 화면 컴포넌트는 main 을 만들지 않는다 */}
+      <main id="main" ref={mainRef} className="app-main">
+      <SectionBoundary key={JSON.stringify([user, route.split("?")[0]])} fallback={<div className="page-loading"><ChunkFailed /></div>}>
+      <Suspense fallback={<div className="page-loading"><p className="empty-state">화면 불러오는 중…</p></div>}>
       {user === undefined ? offline && (
-        <main className="card login-card">
-          <h2>연결을 확인해 주세요</h2>
+        <div className="card login-card">
+          <h1 className="screen-title">연결을 확인해 주세요</h1>
           <p className="muted small">서버에 연결하면 로그인 상태를 다시 확인할 수 있습니다.</p>
           <button type="button" onClick={() => retrySession.current?.()}>다시 시도</button>
-        </main>
+        </div>
       ) : user === null ? (
         <LoginForm onLoggedIn={(name) => {
           setOffline(false);
@@ -319,6 +392,7 @@ export default function App() {
       )}
       </Suspense>
       </SectionBoundary>
+      </main>
       </ChartMemoAccount.Provider>
       </LineWatchScopeContext.Provider>
       {/* #340 어디서든 오른쪽 아래에서 여는 AI 채팅(채팅 크게 보기 화면에선 숨김) */}

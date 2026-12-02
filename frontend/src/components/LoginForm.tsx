@@ -106,7 +106,7 @@ export default function LoginForm({ onLoggedIn }: { onLoggedIn: (username: strin
     const codeOk = useRecovery ? code.replace(/[\s-]/g, "").length >= 10 : /^\d{6}$/.test(code);
     return (
       <form className="card login-card" onSubmit={submitCode}>
-        <h2>2단계 인증</h2>
+        <h1 className="screen-title">2단계 인증</h1>
         <p className="muted small">
           {useRecovery
             ? "복구 코드 하나를 입력하세요. 한 번 쓴 코드는 다시 쓸 수 없습니다."
@@ -147,7 +147,7 @@ export default function LoginForm({ onLoggedIn }: { onLoggedIn: (username: strin
 
   return (
     <form className="card login-card" onSubmit={submitPassword}>
-      <h2>로그인</h2>
+      <h1 className="screen-title">로그인</h1>
       <label>
         <span className="muted">이메일</span>
         <input

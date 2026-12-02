@@ -111,10 +111,10 @@ export default function RunView({ runId }: { runId: string }) {
   const { response, error, epoch, read, canRead } = useRunRead(runId, true);
   const canReadBody = useCallback(() => canRead(epoch), [canRead, epoch]);
 
-  if (error) return <main className="run"><p className="error">{error}</p></main>;
-  if (!response) return <main className="run"><p className="muted">불러오는 중…</p></main>;
+  if (error) return <div className="run"><h1 className="sr-only">분석</h1><p className="error">{error}</p></div>;
+  if (!response) return <div className="run"><h1 className="sr-only">분석</h1><p className="muted">불러오는 중…</p></div>;
   if (!isFullRun(response)) {
-    return <main className="run"><p role="status">{statusOnlyNotice(response)}</p></main>;
+    return <div className="run"><h1 className="sr-only">분석</h1><p role="status">{statusOnlyNotice(response)}</p></div>;
   }
   return <FullRunView key={epoch} run={response} read={read} canReadBody={canReadBody} />;
 }
@@ -251,7 +251,7 @@ function FullRunView({ run, read, canReadBody }: {
   const ticker = run.options.name ? `${run.options.name} (${run.ticker})` : run.ticker;
 
   return (
-    <main className="run run-wide run-tabbed">
+    <div className="run run-wide run-tabbed">
       <div className="run-head">
         {/* #435 분석 기록에서 왔으면 그 목록(쪽 · 거름 그대로)으로 */}
         {cameFrom?.startsWith("#/history")
@@ -398,6 +398,6 @@ function FullRunView({ run, read, canReadBody }: {
           )}
         </section>
       </GlossaryProvider>
-    </main>
+    </div>
   );
 }

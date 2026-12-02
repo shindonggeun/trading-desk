@@ -226,9 +226,9 @@ export default function Backtest() {
   const groups = report ? groupsOf(report, view) : undefined;
   const base = report?.baseline;
   return (
-    <main className="page backtest">
+    <div className="page backtest">
       <section className="card">
-        <h2>백테스트 <span className="muted small">바스켓 리포트 — 규칙을 바꿀 때 로컬에서 다시 만든 스냅샷</span></h2>
+        <h1 className="screen-title">백테스트 <span className="muted small">바스켓 리포트 — 규칙을 바꿀 때 로컬에서 다시 만든 스냅샷</span></h1>
         {failed && <p className="error small">{failed}</p>}
         {list && list.length === 0 && <p className="muted small">아직 커밋된 리포트가 없습니다.</p>}
         {list && list.length > 0 && (
@@ -302,6 +302,6 @@ export default function Backtest() {
           <ul className="small bt-notes">{report.notes.map((n) => <li key={n}>{n}</li>)}</ul>
         </section>
       )}
-    </main>
+    </div>
   );
 }

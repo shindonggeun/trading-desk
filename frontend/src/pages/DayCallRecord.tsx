@@ -88,7 +88,7 @@ export default function DayCallRecord() {
     <div className="paper-page daycall-page">
       <section className="card">
         <div className="daycall-page-head">
-          <h2>오늘 방향 적중 기록</h2>
+          <h1 className="screen-title">오늘 방향 적중 기록</h1>
           <div className="daycall-page-tabs">
             <div className="seg seg-small" role="group" aria-label="시장">
               {(["kr", "us"] as const).map((m) => (

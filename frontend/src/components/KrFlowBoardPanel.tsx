@@ -318,7 +318,7 @@ export default function KrFlowBoardPanel({ market, onMarketChange, data, loading
   const unwired = !!board && Object.values(board.sources).every(({ status }) => status === "source_unavailable");
   const nothingToList = !!board && board.ranking.items.length === 0 && board.favorites.items.length === 0;
   return (
-    <main className="page kr-flow-board">
+    <div className="page kr-flow-board">
       <header className="kr-flow-board-header">
         <div>
           <h1>국장 수급 현황판</h1>
@@ -352,6 +352,6 @@ export default function KrFlowBoardPanel({ market, onMarketChange, data, loading
           {!(unwired && nothingToList) && <StockSections key={market} board={board} links={links} />}
         </>
       ) : null}
-    </main>
+    </div>
   );
 }

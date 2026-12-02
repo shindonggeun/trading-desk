@@ -20,7 +20,7 @@ type Step =
 
 function explain(err: unknown): string {
   if (err instanceof ApiError) {
-    if (err.status === 403) return err.message.includes("password") ? "비밀번호가 맞지 않습니다." : "코드가 맞지 않습니다. 앱에 새로 뜬 코드를 넣어 보세요.";
+    if (err.status === 403) return err.detail.includes("password") ? "비밀번호가 맞지 않습니다." : "코드가 맞지 않습니다. 앱에 새로 뜬 코드를 넣어 보세요.";
     if (err.status === 409) return "이미 사용 중입니다.";
     if (err.status === 429) return `시도가 많아 잠시 막혔습니다. 약 ${Math.max(1, Math.ceil((err.retryAfter ?? 60) / 60))}분 뒤에 다시 하세요.`;
     if (err.status === 503) return "서버에 OTP 키(DESK_OTP_KEY)가 없어 지금은 쓸 수 없습니다.";
@@ -114,12 +114,12 @@ export default function Settings() {
     });
   };
 
-  if (!me) return <div className="settings"><p className="muted">불러오는 중…</p></div>;
+  if (!me) return <div className="settings"><h1 className="sr-only">설정</h1><p className="muted">불러오는 중…</p></div>;
 
   return (
     <div className="settings">
       <section className="card settings-card">
-        <h2>설정</h2>
+        <h1 className="screen-title">설정</h1>
         <div className="settings-row">
           <div>
             <strong>2단계 인증 (OTP)</strong>

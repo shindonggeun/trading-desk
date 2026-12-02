@@ -52,7 +52,7 @@
     --muted: #5f6b7a;
     --accent: #333d4b;
     --focus: #191f28;
-    --up: #e42939;
+    --up: #d42030;          /* #1215 흰 바탕 5.2:1 · 바탕(--bg) 4.75:1 — 4.5:1 이상 */
     --down: #2563c9;
     --ok: #18825c;
     --warn: #9a6416;
@@ -96,7 +96,8 @@ input, select {
   border-radius: var(--radius-s); padding: 8px 10px; font: inherit;
 }
 input:hover, select:hover { border-color: var(--border); }
-input:not([type=checkbox]):not([type=radio]):focus, select:focus { border-color: var(--muted); outline: none; }
+/* #1215 입력도 버튼 · 링크와 같은 2px 포커스 표시(위 :focus-visible) — 테두리만 바꾸던 outline: none 을 뺐다 */
+input:not([type=checkbox]):not([type=radio]):focus, select:focus { border-color: var(--muted); }
 input[type=checkbox], input[type=radio] { width: auto; accent-color: var(--text); }
 
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
@@ -108,6 +109,14 @@ input[type=checkbox], input[type=radio] { width: auto; accent-color: var(--text)
 
 /* shell */
 .shell { min-height: 100vh; }
+/* #1215 첫 Tab 의 본문 건너뛰기 — 포커스를 받을 때만 왼쪽 위에 보인다 */
+.skip-link { position: absolute; left: 8px; top: 8px; z-index: 100; padding: 8px 14px; border-radius: var(--radius-s);
+  background: var(--text); color: var(--bg); font-weight: 600; transform: translateY(calc(-100% - 16px)); }
+.skip-link:focus { transform: none; }
+/* 본문 영역(App 의 main 하나). 스크립트로 받는 포커스라 상자 테두리는 그리지 않는다 */
+.app-main:focus { outline: none; }
+/* 화면 제목(h1) — 예전 h2 제목과 같은 크기 */
+.screen-title { font-size: var(--fs-l); }
 .topbar {
   position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 20px;
   padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
@@ -333,7 +342,7 @@ button.secondary { background: none; color: var(--text); border: 1px solid var(-
 .review, .backtest, .weekly-map, .charts-page, .tips-page, .cal-page, .chat-page { padding: 20px; display: grid; gap: 16px; }
 .review-head { display: grid; gap: 8px; }
 .review-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.review-title h2 { margin: 0; }
+.review-title h1 { margin: 0; }
 .review-periods { display: flex; gap: 6px; }
 .review-periods button { padding: 5px 12px; font-size: 13px; }
 .review-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 10px; margin-top: 4px; }
@@ -1404,7 +1413,7 @@ h1 .fav-star { font-size: var(--fs-xl); }
 .spark-flat path { stroke: var(--accent); }
 
 /* #150 백테스트 화면(#185 스냅샷) */
-.backtest h2 { margin: 0 0 8px; }
+.backtest h1 { margin: 0 0 8px; }
 .backtest .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 10px; }
 .bt-meta { margin: 0 0 10px; }
 .bt-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; }
@@ -1447,7 +1456,7 @@ h1 .fav-star { font-size: var(--fs-xl); }
 .pb-vs-release { margin: 4px 0 0; }
 
 /* #205 주간 시장 지도 */
-.weekly-map h2 { margin: 0 0 6px; }
+.weekly-map h1 { margin: 0 0 6px; }
 .wm-intro p { margin: 0; }
 .wm-card { display: grid; gap: 8px; scroll-margin-top: 72px; }
 .wm-focused { box-shadow: inset 0 0 0 1px var(--accent); }
@@ -2529,7 +2538,7 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .paper-head { display: grid; gap: 6px; }
 .paper-head p { margin: 0; }
 .paper-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.paper-title h2 { margin: 0; }
+.paper-title h1 { margin: 0; }
 .paper-settings-link { margin-left: auto; }
 .paper-badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: var(--fs-xs); font-weight: 700;
   color: var(--warn); border: 1px dashed var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); vertical-align: middle; }
@@ -2664,7 +2673,7 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .daycall-reasons li { overflow-wrap: anywhere; }
 .daycall-note { margin: 0; }
 .daycall-page-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.daycall-page-head h2 { margin: 0; }
+.daycall-page-head h1 { margin: 0; }
 .daycall-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(7.5em, 1fr)); gap: 8px; margin: 8px 0 0; }
 .daycall-stats div { background: var(--surface-2); border-radius: var(--radius-s); padding: 6px 10px; }
 .daycall-stats dt { font-size: var(--fs-s); color: var(--muted); }

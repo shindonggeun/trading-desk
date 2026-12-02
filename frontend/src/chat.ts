@@ -40,10 +40,11 @@ export function chatError(e: unknown): string {
   if (e instanceof DOMException && e.name === "AbortError") return "보내기를 멈췄습니다.";
   if (e instanceof Unauthorized) return "로그인이 끝났습니다. 다시 로그인하세요.";
   if (e instanceof ApiError) {
-    if (e.status === 429) return e.message && /[가-힣]/.test(e.message) ? e.message : "모델 속도 제한 중입니다 — 잠시 뒤 다시 보내세요.";
-    if (e.status === 409) return /[가-힣]/.test(e.message) ? e.message : "이미 답을 쓰는 중이거나 대화가 너무 깁니다. 새 대화를 여세요.";
+    // #1215 e.message 는 상태 코드별 한국어 문구라 서버 원문(detail)으로 가른다
+    if (e.status === 429) return /[가-힣]/.test(e.detail) ? e.detail : "모델 속도 제한 중입니다 — 잠시 뒤 다시 보내세요.";
+    if (e.status === 409) return /[가-힣]/.test(e.detail) ? e.detail : "이미 답을 쓰는 중이거나 대화가 너무 깁니다. 새 대화를 여세요.";
     if (e.status === 404) return "대화를 찾을 수 없습니다(지워졌을 수 있음).";
-    if (e.status === 422) return /model/.test(e.message) ? "고른 모델을 지금은 쓸 수 없습니다 — 기본 모델로 바꿨으니 다시 보내세요." : "질문은 1~2000자로 보내세요.";
+    if (e.status === 422) return /model/.test(e.detail) ? "고른 모델을 지금은 쓸 수 없습니다 — 기본 모델로 바꿨으니 다시 보내세요." : "질문은 1~2000자로 보내세요.";
     return `서버가 요청을 처리하지 못했습니다(${e.status}).`;
   }
   return "연결이 끊겼습니다. 대화를 다시 불러오면 저장된 데까지 보입니다.";
@@ -59,7 +60,7 @@ export async function sendChat(thread: string, text: string, ticker: string | nu
     body: JSON.stringify({ text, ...(ticker ? { ticker } : {}), ...(model ? { model } : {}) }),
     signal,
   });
-  if (res.status === 401) throw new Unauthorized("login required");
+  if (res.status === 401) throw new Unauthorized();
   if (!res.ok || !res.body) {
     const body = await res.json().catch(() => ({}));
     const retry = Number(res.headers.get("Retry-After"));

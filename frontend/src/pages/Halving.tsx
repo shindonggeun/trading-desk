@@ -41,13 +41,13 @@ export default function Halving() {
   const { data, fake, error } = useHalving();
   const [mode, setModeState] = useState<HalvingMode>(savedMode);
   const setMode = (m: HalvingMode) => { setModeState(m); try { localStorage.setItem(MODE_KEY, m); } catch { /* 이번 화면에서만 */ } };
-  if (error) return <main className="halving-page"><h1>비트코인 반감기 사이클</h1><p className="error">불러오지 못했습니다: {error}</p></main>;
-  if (!data) return <main className="halving-page"><h1>비트코인 반감기 사이클</h1><p className="muted">불러오는 중…</p></main>;
+  if (error) return <div className="halving-page"><h1>비트코인 반감기 사이클</h1><p className="error">불러오지 못했습니다: {error}</p></div>;
+  if (!data) return <div className="halving-page"><h1>비트코인 반감기 사이클</h1><p className="muted">불러오는 중…</p></div>;
   const c = data.current;
   const next = data.halvings.find((h) => h.estimated);
   const cycles = [...data.cycles].sort((a, b) => b.halving.localeCompare(a.halving));
   return (
-    <main className="halving-page">
+    <div className="halving-page">
       <header className="hv-head">
         <h1>비트코인 반감기 사이클</h1>
         <span className="muted small">{data.as_of} 종가 기준 · {data.source}</span>
@@ -109,6 +109,6 @@ export default function Halving() {
           {next ? ` · 다음 ${next.date} 쯤(추정, 블록 ${next.block.toLocaleString("en-US")})` : ""}
         </p>
       </section>
-    </main>
+    </div>
   );
 }

@@ -91,12 +91,12 @@ function FuturesViewInner({ query }: { query: URLSearchParams }) {
   }, [asked, iv]);
 
   return (
-    <main className="futures-view">
+    <div className="futures-view">
       <section className="card fv-card">
         <header className="fv-head">
-          <h2 className="fv-title">코스피200 선물
+          <h1 className="fv-title">코스피200 선물
             {quote?.contract && <span className="muted small"> {quote.contract.name ?? quote.contract.code} · 만기 {quote.contract.expiry} (D-{quote.contract.days_left})</span>}
-          </h2>
+          </h1>
           <div className="chips" role="group" aria-label="세션">
             {(["day", "night"] as const).map((s) => (
               <button key={s} type="button" className={`chip ${session === s ? "chip-on" : ""}`} aria-pressed={session === s}
@@ -135,7 +135,7 @@ function FuturesViewInner({ query }: { query: URLSearchParams }) {
           </>
         )}
       </section>
-    </main>
+    </div>
   );
 }
 

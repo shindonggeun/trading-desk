@@ -160,7 +160,7 @@ export default function Funds({ query }: { query: URLSearchParams }) {
     window.location.hash = `#/funds${p.toString() ? `?${p}` : ""}`;
   };
   return (
-    <main className="funds-page">
+    <div className="funds-page">
       <header className="funds-head">
         <h1>기관 포트폴리오 <span className="muted small">13F 보유 공시</span></h1>
         {id && <button type="button" className="link" onClick={() => go(null)}>← 기관 목록</button>}
@@ -176,6 +176,6 @@ export default function Funds({ query }: { query: URLSearchParams }) {
           <div className="fund-cards" data-tour="fund-cards">{(funds ?? []).map((f) => <FundCard key={f.id} f={f} onOpen={() => go(f.id)} />)}</div>
         </>
       )}
-    </main>
+    </div>
   );
 }

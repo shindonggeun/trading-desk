@@ -101,7 +101,7 @@ export default function PortfolioPanel() {
         setFailure(null);
         setNotOwner(true);
       },
-      (e) => setFailure(String(e)),
+      (e) => setFailure(e instanceof Error ? e.message : String(e)),
     );
     return stop;
   }, []);

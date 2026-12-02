@@ -314,10 +314,11 @@ export default function Sectors() {
   };
 
   const closeSheet = useCallback(() => setSheet(null), []);
-  if (sectors === null) return <main className="sectors"><p className="empty-state">불러오는 중…</p></main>;
+  if (sectors === null) return <div className="sectors"><h1 className="sr-only">섹터</h1><p className="empty-state">불러오는 중…</p></div>;
   const sheetRow = rows.find((r) => r.ticker === sheet);
   return (
-    <main className="sectors">
+    <div className="sectors">
+      <h1 className="sr-only">섹터</h1>
       <div className="sector-chips">
         <span className="sector-chip-list" role="group" aria-label="섹터">
           {sectors.map((s) => (
@@ -419,6 +420,6 @@ export default function Sectors() {
           p={US.test(sheetRow.ticker) ? sheetRow.p : { ticker: sheetRow.ticker, supported: false, reason: "국내 · 지수 · 선물은 아직 공매도 · 옵션 요약을 지원하지 않습니다(미국 상장 종목만)", short: null, options: null, verdict: null, errors: null, sources: [], fetched_at: "" }}
           onClose={closeSheet} />
       )}
-    </main>
+    </div>
   );
 }

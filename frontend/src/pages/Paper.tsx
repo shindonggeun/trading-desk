@@ -199,7 +199,7 @@ export default function Paper() {
     <div className="paper-page">
       <section className="card paper-head">
         <div className="paper-title">
-          <h2>모의 투자</h2>
+          <h1 className="screen-title">모의 투자</h1>
           <span className="paper-badge" title="실제 주문은 나가지 않아요">모의 · 실제 주문 없음</span>
           <a className="paper-settings-link small" href="#/settings?paper">자금 · 규칙 설정</a>
         </div>

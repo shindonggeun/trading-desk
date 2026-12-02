@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { followRun } from "../api";
 import AgentRail from "../components/AgentRail";
 import { RelatedTable, ResultChart, type Related } from "../components/AnalysisResult";
-import { ChatMessage, SystemLine, ToolRow } from "../components/ChatMessage";
 import ConsensusCard from "../components/ConsensusCard";
 import EasyView from "../components/EasyView";
 import PlaybookCard from "../components/PlaybookCard";
@@ -34,23 +33,8 @@ import type { HorizonId } from "../types";
 // 백엔드 desk/profile.py 의 label 과 같다. 옛 분석(성향 없음)은 표시하지 않는다
 const PROFILE_LABEL: Record<string, string> = { aggressive_leverage: "공격형 · 레버리지", balanced: "균형형" };
 
-type Item = { kind: "event"; event: DeskEvent } | { kind: "tools"; events: DeskEvent[] };
-
-/** Fold runs of consecutive tool calls into one row so the chat stays readable. */
-function toItems(events: DeskEvent[]): Item[] {
-  const items: Item[] = [];
-  for (const e of events) {
-    if (e.type === "plan" || e.type === "done") continue;
-    const prev = items[items.length - 1];
-    if (e.type === "tool") {
-      if (prev?.kind === "tools") prev.events.push(e);
-      else items.push({ kind: "tools", events: [e] });
-    } else {
-      items.push({ kind: "event", event: e });
-    }
-  }
-  return items;
-}
+// #1236 토론 대화는 마크다운 청크와 함께 토론 탭을 열 때만 받는다
+const DebateChat = lazy(() => import("../components/DebateChat"));
 
 // 계획의 보유 기간은 길어야 몇 주다. 그보다 오래된 · 과거 날짜 분석은 지금 시세로 판단하지 않는다.
 const LIVE_DAYS = 21;
@@ -370,15 +354,9 @@ function FullRunView({ run, read, canReadBody }: {
             <div className="run-body has-glossary">
               <AgentRail events={events} status={status} analysts={run.options.analysts} />
               <div className="chat">
-                {toItems(events).map((item) =>
-                  item.kind === "tools" ? (
-                    <ToolRow key={`t${item.events[0].seq}`} events={item.events} />
-                  ) : item.event.type === "message" ? (
-                    <ChatMessage key={item.event.seq} event={item.event} />
-                  ) : (
-                    <SystemLine key={item.event.seq} event={item.event} />
-                  ),
-                )}
+                <Suspense fallback={<p className="muted small" role="status">대화를 불러오는 중…</p>}>
+                  <DebateChat events={events} />
+                </Suspense>
                 {status === "running" && <div className="typing"><span /><span /><span /></div>}
                 <div ref={bottom} />
               </div>

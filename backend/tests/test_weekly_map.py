@@ -113,6 +113,24 @@ def test_maps_fall_back_cache_and_keep_the_others_when_one_fails():
     assert [h["week"] for h in hist] == sorted([h["week"] for h in hist], reverse=True) and len(hist) == 3
 
 
+def test_a_warm_map_is_not_rebuilt_until_new_bars_arrive(monkeypatch):
+    # #1218 every warm /api/market/weekly rebuilt the lines, bands and record (124~168ms)
+    built, clock = [], [0.0]
+    real = wm.build
+
+    def counting(symbol, bars, *a, **kw):
+        built.append(symbol)
+        return real(symbol, bars, *a, **kw)
+    monkeypatch.setattr(wm, "build", counting)
+    maps = wm.Maps(candles=lambda s, i, c: _bars_obj(_rise(90)) if s != "NQ=F" else [], clock=lambda: clock[0])
+    first = maps.all()["maps"]
+    n = len(built)
+    assert maps.all()["maps"] == first and len(built) == n          # warm: the maps built for these bars
+    assert maps.one("NQ=F")["source_symbol"] == "^NDX" and len(built) == n
+    clock[0] += maps.ttl + 1                                         # the bars expire: refetched, rebuilt
+    assert maps.all()["maps"] == first and len(built) == 2 * n
+
+
 def test_the_note_names_the_index_behind_a_ticker():
     maps = wm.Maps(candles=lambda s, i, c: _bars_obj(_rise(80) + [170]))
     note = maps.note_for("soxl")

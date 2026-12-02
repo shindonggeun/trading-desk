@@ -328,17 +328,22 @@ def fake(ticker: str, plan: dict, main: str) -> dict:
 async def _accumulation_inputs(prices, ticker: str):
     errors: dict[str, str] = {}
 
+    async def candles(tf: str, count: int):
+        # #1218 inside a coroutine: a source that fails before awaiting (no candles at all) is this piece's
+        # error, not a raise while the gather's arguments are built that strands the coroutines made so far
+        return await prices.candles(ticker, tf, count)
+
     async def short():
         for tf in ("240m", "60m"):
-            result = await _bounded(prices.candles(ticker, tf, channels.BARS[tf]), tf, errors)
+            result = await _bounded(candles(tf, channels.BARS[tf]), tf, errors)
             if result and result.get("bars"):
                 return tf, result
         return "240m", None
 
     short_result, daily, weekly = await asyncio.gather(
         _bounded(short(), "short accumulation", errors),
-        _bounded(prices.candles(ticker, "1d", accumulation_live.DAILY_BARS), "mid accumulation", errors),
-        _bounded(prices.candles(ticker, "1w", accumulation_live.WEEKLY_BARS), "long accumulation", errors),
+        _bounded(candles("1d", accumulation_live.DAILY_BARS), "mid accumulation", errors),
+        _bounded(candles("1w", accumulation_live.WEEKLY_BARS), "long accumulation", errors),
     )
     tf, hourly = short_result or ("240m", None)
     return (tf, "1d"), (hourly, daily), weekly.get("bars") if weekly else None

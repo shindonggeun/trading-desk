@@ -19,6 +19,7 @@ assert.ok(existsSync(`${root}dist/index.html`), "build first: npm run build");
 
 const TESTS = [
   ["chart-switch", "dev"],
+  ["chart-older-bars", "build"],
   ["chart-tail", "build"],
   ["chat-model-fallback", "loopback"],
   ["daily-resistance-context", "dev"],

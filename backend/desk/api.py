@@ -349,7 +349,8 @@ async def collect_estimate(estimator, session_of, ticker: str) -> None:
     session = await session_of(ticker)
     if session != "regular":           # the broker's calendar has it open (a late open): the live quote is the price
         row = await with_change_split(estimator, estimate_row(ticker, session, est))
-        market_bus.publish("quote", ticker, {**row, "close_at": est.close_at}, ESTIMATE_SOURCE, mark_at)
+        # #1221 a feed event: collected because a stream (want_estimates) or a board asked for the ticker
+        market_bus.publish("quote", ticker, {**row, "close_at": est.close_at}, ESTIMATE_SOURCE, mark_at, feed=True)
 
 
 def estimate_row(ticker: str, session: str, est) -> dict:
@@ -976,8 +977,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if kis_feed is not None:
             # The quote SSE keeps source_at unset. received_at is the desk's own clock and would show up
             # as a fake source lag in /api/status (#690). Chart execution timestamps stay internal.
+            # #1221 a feed event: every stream asking for the ticker subscribes it (kis_feed.want)
             kis_feed.on_tick = lambda ticker, tick: market_bus.publish(
-                "quote", ticker, kis_quote(ticker, tick).to_dict(), "kis")
+                "quote", ticker, kis_quote(ticker, tick).to_dict(), "kis", feed=True)
         # #688 only a process that runs the runs it is handed (all) fails what its predecessor left; the analyst
         # does it in desk.run_queue once it holds the queue, the api and the collector never. all holds the
         # queue's lock too (PostgreSQL), so an analyst started beside it by mistake claims none of its runs.
@@ -1795,6 +1797,12 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             return True
         approved = current_resources()
         return approved is not None and approved.binding.user_id == request.state.user.id
+
+    def sees_market_reads(request: Request) -> bool:
+        """#1221 which tickers the desk reads - the quotes screens read (the owner's "내 투자" and holding watch
+        among them) and the KIS feed's subscriptions: the owner only (protected: the approved owner whose
+        resources are current, as #995's diagnostics). Fails closed."""
+        return sees_diagnostics(request) if protected else owns(request)
 
     def must_own_account(request: Request) -> None:
         if not owns(request):
@@ -2834,14 +2842,17 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
     market_streams: dict[str, int] = {}
 
-    def want_estimates(names: frozenset[str]) -> None:
+    def want_estimates(names: frozenset[str]) -> frozenset[str]:
         """#999 a stream's quote tickers that are off hours (by the clock) and have a contract to follow are read
         as estimates - the collector keeps computing them while the stream is open, with no REST poll. From what
         the estimator has already read (no Binance call: the loop checks the session every HEARTBEAT_SEC); a
-        contract list not read yet is left to the board's own read, which marks them too."""
+        contract list not read yet is left to the board's own read, which marks them too. #1221 the tickers marked:
+        a stream that does not see reads gets only their estimates (one marked by another screen alone - a
+        holiday the clock calls open - would tell it that screen reads that ticker)."""
         known = getattr(estimator, "known_contract", None)      # an estimator without it (a fake) marks nothing
         if not demand.enabled() or known is None:
-            return
+            return frozenset()
+        marked = set()
         now = datetime.now(UTC)
         kr_trades = sessions.kr_clock(now) in ("pre", "post")    # NXT (and the after-hours auction): a real price
         for ticker in names:
@@ -2849,6 +2860,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 continue
             if known(ticker):
                 demand.want(ESTIMATE_NS, ticker)
+                marked.add(ticker)
+        return frozenset(marked)
 
     @app.get("/api/stream/market")
     async def market_stream(request: Request, channels: str = "", tickers: str = ""):
@@ -2871,9 +2884,12 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         key = hash_token(token or "")
         # Existing holding alerts have no verified owner generation, including Redis snapshots.
         owner = owners is None and await asyncio.to_thread(app.state.market_alerts.owner) == request.state.user.id
+        # #1221 only the owner's stream gets the quotes screens read (and the flows of a tab only a screen reads);
+        # any other gets its own subscription's feed
+        reads = await _admit(sees_market_reads, request)
         if market_streams.get(key, 0) >= MARKET_STREAMS_PER_SESSION:
             raise HTTPException(429, f"at most {MARKET_STREAMS_PER_SESSION} market streams at once")
-        sub = bus.subscribe(wanted, names, owner)
+        sub = bus.subscribe(wanted, names, owner, reads=reads)
         market_streams[key] = market_streams.get(key, 0) + 1
 
         def frame(event: str, data: dict, event_id: str | None = None) -> str:
@@ -2886,7 +2902,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 for ticker in watched_quotes:
                     kis_feed.want(ticker)
                 if "quote" in wanted:
-                    want_estimates(names)
+                    sub.estimates = want_estimates(names)
                 yield "retry: 3000" + NL2
                 for event in bus.snapshot(sub):
                     yield frame(event["kind"], event, event["event_id"])
@@ -2905,10 +2921,13 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                         # Logout, revocation, or expiry takes effect before sending more market data.
                         if await asyncio.to_thread(auth.resolve, token, touch=False) is None:
                             return
+                        # #1221 an owner who is no longer one (binding moved, approval lapsed) reconnects as any other
+                        if reads and not await _admit(sees_market_reads, request):
+                            return
                         for ticker in watched_quotes:
                             kis_feed.want(ticker)
                         if "quote" in wanted:
-                            want_estimates(names)
+                            sub.estimates = want_estimates(names)
                         next_check = loop.time() + market_bus.HEARTBEAT_SEC
                     if sub.overflowed or not bus.on:
                         yield frame("reset", {"v": market_bus.VERSION, "reason": "overflow" if bus.on else "shutdown"})
@@ -2933,9 +2952,13 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.get("/api/live/kis")
-    async def kis_status():   # on the loop thread: status() reads dicts the stream mutates there
+    async def kis_status(request: Request, response: Response):   # loop thread: the stream mutates status() dicts
         """#143: is the KIS realtime feed (#125) connected, what it streams and when the last trade
-        came per market. No keys: counts, symbols, times and error type names only."""
+        came per market. No keys: counts, symbols, times and error type names only. #1221 the owner's only:
+        the subscribed symbols are every screen's reads, the owner's holdings among them."""
+        if not await _admit(sees_market_reads, request):
+            raise HTTPException(403, "only the desk's owner sees the live feed", headers=_RUN_READ_CACHE)
+        response.headers.update(_RUN_READ_CACHE)
         if kis_feed is None:
             return {"enabled": False}
         return {"enabled": True, **kis_feed.status()}

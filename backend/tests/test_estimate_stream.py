@@ -179,7 +179,7 @@ def test_the_collected_estimate_goes_out_as_a_quote_with_the_boards_row(redis, m
     async def go():
         bus = _local_bus()
         monkeypatch.setattr(market_bus, "BUS", bus)
-        sub = bus.subscribe(("quote",), frozenset({"NVDA"}), owner=False)
+        sub = bus.subscribe(("quote",), frozenset({"NVDA"}), owner=False, reads=True)
         await collect_estimate(est, session_of, "NVDA")
         got = _drain(sub)
         await bus.aclose()
@@ -259,7 +259,7 @@ def test_a_session_the_brokers_calendar_has_open_pushes_no_estimate(redis, monke
     async def go():
         bus = _local_bus()
         monkeypatch.setattr(market_bus, "BUS", bus)
-        sub = bus.subscribe(("quote",), frozenset({"NVDA"}), owner=False)
+        sub = bus.subscribe(("quote",), frozenset({"NVDA"}), owner=False, reads=True)
         await collect_estimate(est, regular, "NVDA")
         got = _drain(sub)
         await bus.aclose()
@@ -271,7 +271,7 @@ def test_a_session_the_brokers_calendar_has_open_pushes_no_estimate(redis, monke
 def test_an_estimate_and_a_live_quote_of_one_ticker_keep_their_own_slots():
     async def go():
         bus = _local_bus()
-        sub = bus.subscribe(("quote",), frozenset({"AAPL"}), owner=False)
+        sub = bus.subscribe(("quote",), frozenset({"AAPL"}), owner=False, reads=True)
         bus.publish("quote", "AAPL", {"price": 1.0}, "kis")
         bus.publish("quote", "AAPL", {"price": 2.0, "state": "estimate"}, STREAM_SOURCE)   # the same second
         sent = [(e["source"], e["payload"]["price"]) for e in _drain(sub)]
@@ -288,7 +288,7 @@ def test_an_estimate_and_a_live_quote_of_one_ticker_keep_their_own_slots():
 def test_a_reconnecting_stream_gets_only_a_fresh_estimate(monkeypatch):
     async def go():
         bus = _local_bus()
-        sub = bus.subscribe(("quote",), frozenset({"AAPL", "NVDA"}), owner=False)
+        sub = bus.subscribe(("quote",), frozenset({"AAPL", "NVDA"}), owner=False, reads=True)
         bus.publish("quote", "AAPL", {"price": 2.0}, STREAM_SOURCE)
         bus.publish("quote", "NVDA", {"price": 4.0}, "kis")
         bus.publish("quote", "NVDA", {"price": 3.0}, STREAM_SOURCE)
@@ -308,7 +308,7 @@ def test_off_hours_estimates_keep_a_ticker_off_the_stale_list():
         clock = [0.0]
         bus = Bus(clock=lambda: clock[0])
         bus.configure(Settings(database_url="sqlite://"), "all")
-        sub = bus.subscribe(("quote",), frozenset({"AAPL"}), owner=False)
+        sub = bus.subscribe(("quote",), frozenset({"AAPL"}), owner=False, reads=True)
         before = bus.degraded(sub)
         bus.publish("quote", "AAPL", {"price": 2.0}, STREAM_SOURCE)
         after = bus.degraded(sub)
@@ -416,7 +416,7 @@ def test_the_stream_and_the_collector_agree_on_the_estimates_source_and_life():
 def test_an_estimate_older_than_the_tickers_live_quote_is_not_replayed():
     async def go():
         bus = _local_bus()
-        sub = bus.subscribe(("quote",), frozenset({"AAPL", "NVDA"}), owner=False)
+        sub = bus.subscribe(("quote",), frozenset({"AAPL", "NVDA"}), owner=False, reads=True)
         bus.publish("quote", "AAPL", {"price": 1.0}, "kis")                # yesterday's session: first in
         bus.publish("quote", "AAPL", {"price": 2.0}, STREAM_SOURCE)        # off hours
         bus.publish("quote", "NVDA", {"price": 3.0}, STREAM_SOURCE)

@@ -35,9 +35,9 @@ def test_owner_only_kinds_match_the_alerts():
 def test_events_reach_the_streams_that_asked_for_them():
     async def go():
         bus = _local()
-        flows = bus.subscribe(("flow",), frozenset(), owner=False)
-        quotes = bus.subscribe(("quote", "alert"), frozenset({"AAPL"}), owner=False)
-        owner = bus.subscribe(("alert",), frozenset(), owner=True)
+        flows = bus.subscribe(("flow",), frozenset(), owner=False, reads=True)
+        quotes = bus.subscribe(("quote", "alert"), frozenset({"AAPL"}), owner=False, reads=True)
+        owner = bus.subscribe(("alert",), frozenset(), owner=True, reads=True)
         bus.publish("flow", "KOSPI:1d", {"records": []}, "toss_investors")
         bus.publish("quote", "AAPL", {"price": 1.0}, "toss")
         bus.publish("quote", "MSFT", {"price": 2.0}, "toss")              # not asked for
@@ -65,7 +65,7 @@ def test_a_reconnect_replays_a_live_quote_only_while_it_is_shared_anyway():
         wall = [datetime.now(UTC)]
         bus = Bus(wall=lambda: wall[0])
         bus.configure(_settings(), "all")
-        sub = bus.subscribe(("quote", "flow", "futures"), frozenset({"AAPL"}), owner=False)
+        sub = bus.subscribe(("quote", "flow", "futures"), frozenset({"AAPL"}), owner=False, reads=True)
         bus.publish("quote", "AAPL", {"price": 1.0}, "toss")
         bus.publish("flow", "KOSPI:1d", {"records": []}, "toss_investors")
         bus.publish("futures", "view", {"price": 2.0}, "kis_futures")
@@ -82,6 +82,131 @@ def test_a_reconnect_replays_a_live_quote_only_while_it_is_shared_anyway():
     assert stale == ["KOSPI:1d", "view"]
 
 
+def test_a_stream_that_does_not_see_reads_gets_only_its_own_feed_after_it_opened(monkeypatch):
+    """#1221 a quote a screen read (the owner's "내 투자", a holding watch) would tell another account that some
+    screen reads - holds - that ticker: a stream that does not see reads gets only the feed events its own
+    subscription makes (KIS trades, estimates), observed after it opened, through a gate of their own, and no
+    replay. The owner's stream gets everything as before."""
+    monkeypatch.setattr(market_bus, "FEED_GRACE_SEC", 0.0)
+
+    async def go():
+        bus = _local()
+        bus.publish("quote", "HELD", {"price": 1.0}, "kis", feed=True)          # a trade before it opened
+        owner = bus.subscribe(("quote",), frozenset({"HELD", "FREE"}), owner=False, reads=True)
+        other = bus.subscribe(("quote",), frozenset({"HELD", "FREE"}), owner=False, reads=False)
+        replays = [e["key"] for e in bus.snapshot(owner)], bus.snapshot(other)
+        await asyncio.sleep(market_bus.QUOTE_GAP_SEC + 0.1)
+        bus.publish("quote", "HELD", {"price": 2.0}, "toss")                    # the owner's portfolio read it
+        bus.publish("quote", "HELD", {"price": 3.0}, "kis", feed=True)          # a trade in the same second
+        bus.publish("quote", "FREE", {"price": 4.0}, "kis", feed=True)
+        mine, theirs = _drain(owner), _drain(other)
+        at_once = [e["payload"]["price"] for e in mine], [e["payload"]["price"] for e in theirs]
+        flags = [e.get("feed") for e in mine], [e.get("feed") for e in theirs]
+        await asyncio.sleep(market_bus.QUOTE_GAP_SEC + 0.2)
+        later = ([e["payload"]["price"] for e in _drain(owner)], [e["payload"]["price"] for e in _drain(other)])
+        await bus.aclose()
+        return replays, at_once, flags, later
+
+    replays, at_once, flags, later = _run(go())
+    assert replays == (["HELD"], [])
+    # the owner's read went out at once and held the trade a second; the other stream got the trade at once
+    assert at_once == ([2.0, 4.0], [3.0, 4.0])
+    assert later == ([3.0], [])
+    assert flags == ([None, True], [True, True])        # the field marks a feed event, a read has none
+
+
+def test_a_feed_event_observed_before_a_stream_opened_never_reaches_it(monkeypatch):
+    """#1221 a trade held in the feed gate from before a stream opened is what some other stream's subscription
+    made (a ticker already subscribed - held): the stream gets only what was observed after it opened."""
+    monkeypatch.setattr(market_bus, "FEED_GRACE_SEC", 0.0)
+
+    async def go():
+        bus = _local()
+        bus.publish("quote", "HELD", {"price": 1.0}, "kis", feed=True)
+        bus.publish("quote", "HELD", {"price": 2.0}, "kis", feed=True)        # held in the gate
+        await asyncio.sleep(0.01)
+        other = bus.subscribe(("quote",), frozenset({"HELD"}), owner=False, reads=False)
+        await asyncio.sleep(market_bus.QUOTE_GAP_SEC + 0.2)                  # the gate lets it out
+        held = _drain(other)
+        bus.publish("quote", "HELD", {"price": 3.0}, "kis", feed=True)
+        await asyncio.sleep(market_bus.QUOTE_GAP_SEC + 0.2)                  # behind the one the gate let out
+        after = [e["payload"]["price"] for e in _drain(other)]
+        await bus.aclose()
+        return held, after
+
+    assert _run(go()) == ([], [3.0])
+
+
+def test_a_stream_that_does_not_see_reads_goes_stale_by_what_it_got_itself(monkeypatch):
+    """#1221 the bus's own staleness moves with the quotes screens read: a ticker fresh there would tell a stream
+    that does not see reads that someone else reads it. Its staleness is its own events'."""
+    monkeypatch.setattr(market_bus, "FEED_GRACE_SEC", 0.0)
+
+    async def go():
+        bus = _local()
+        owner = bus.subscribe(("quote",), frozenset({"HELD"}), owner=False, reads=True)
+        other = bus.subscribe(("quote",), frozenset({"HELD"}), owner=False, reads=False)
+        bus.publish("quote", "HELD", {"price": 2.0}, "toss")                    # a read: the owner's only
+        read = bus.degraded(owner)[0], bus.degraded(other)[0]
+        bus.publish("quote", "HELD", {"price": 3.0}, "kis", feed=True)
+        fed = bus.degraded(other)[0]
+        await bus.aclose()
+        return read, fed
+
+    (owner_after_read, other_after_read), other_after_feed = _run(go())
+    assert owner_after_read == [] and other_after_read == ["quote"]
+    assert other_after_feed == []
+
+
+def test_a_flow_key_collected_only_while_a_screen_reads_it_is_the_owners_and_replayed_only_while_fresh():
+    """#1221 a 1w/1mo/1y flow is read only while some screen has that tab open: it would tell any account that
+    someone opened it, and when - a stream that does not see reads gets the 1d flow (always collected) only, and
+    the owner's a replay of the others within FLOW_REPLAY_SEC."""
+    async def go():
+        wall = [datetime.now(UTC)]
+        bus = Bus(wall=lambda: wall[0])
+        bus.configure(_settings(), "all")
+        owner = bus.subscribe(("flow",), frozenset(), owner=False, reads=True)
+        other = bus.subscribe(("flow",), frozenset(), owner=False)
+        for interval in ("1d", "1w", "1mo", "1y"):
+            bus.publish("flow", f"KOSPI:{interval}", {"records": []}, "toss_investors")
+        live = [e["key"] for e in _drain(other)]
+        observed = datetime.fromisoformat(bus.snapshot(owner)[0]["observed_at"])
+        wall[0] = observed + timedelta(seconds=market_bus.FLOW_REPLAY_SEC - 1)
+        fresh = sorted(e["key"] for e in bus.snapshot(owner)), sorted(e["key"] for e in bus.snapshot(other))
+        wall[0] = observed + timedelta(seconds=market_bus.FLOW_REPLAY_SEC + 1)
+        stale = sorted(e["key"] for e in bus.snapshot(owner))
+        await bus.aclose()
+        return live, fresh, stale
+
+    live, fresh, stale = _run(go())
+    assert live == ["KOSPI:1d"]
+    assert fresh == (["KOSPI:1d", "KOSPI:1mo", "KOSPI:1w", "KOSPI:1y"], ["KOSPI:1d"])
+    assert stale == ["KOSPI:1d"]
+
+
+def test_a_stream_that_does_not_see_reads_waits_out_the_feed_grace_and_gets_its_own_estimates_only():
+    """#1221 a ticker another screen subscribed already trades at once, a new one after its subscription: the
+    first FEED_GRACE_SEC is dropped so both look the same. An estimate comes only for a ticker its own stream
+    marked (a holiday the clock calls open: only another screen's read would have it collected)."""
+    async def go():
+        bus = _local()
+        other = bus.subscribe(("quote",), frozenset({"HELD", "FREE"}), owner=False)
+        bus.publish("quote", "HELD", {"price": 1.0}, "kis", feed=True)        # within the grace
+        early = _drain(other)
+        other.since = "1970-01-01T00:00:00.000+00:00"                          # the grace is over
+        bus.publish("quote", "HELD", {"price": 2.0}, market_bus.ESTIMATE_SOURCE, feed=True)
+        unmarked = _drain(other)
+        other.estimates = frozenset({"FREE"})
+        bus.publish("quote", "FREE", {"price": 3.0}, market_bus.ESTIMATE_SOURCE, feed=True)
+        marked = [e["payload"]["price"] for e in _drain(other)]
+        await bus.aclose()
+        return early, unmarked, marked
+
+    assert market_bus.FEED_GRACE_SEC >= 3.0
+    assert _run(go()) == ([], [], [3.0])
+
+
 def _drain(sub):
     out = []
     while not sub.queue.empty():
@@ -92,7 +217,7 @@ def _drain(sub):
 def test_one_tickers_quote_goes_out_at_most_once_a_second_newest_first():
     async def go():
         bus = _local()
-        sub = bus.subscribe(("quote",), frozenset({"AAPL"}), owner=False)
+        sub = bus.subscribe(("quote",), frozenset({"AAPL"}), owner=False, reads=True)
         for price in (1.0, 2.0, 3.0):
             bus.publish("quote", "AAPL", {"price": price}, "kis")
         first = [e["payload"]["price"] for e in _drain(sub)]
@@ -116,7 +241,7 @@ def test_distinct_alerts_observed_in_the_same_millisecond_have_distinct_ids(monk
 
     async def go():
         bus = _local()
-        sub = bus.subscribe(("alert",), frozenset(), owner=False)
+        sub = bus.subscribe(("alert",), frozenset(), owner=False, reads=True)
         bus.publish("alert", "flow_shift", {"market": "KOSPI"}, "desk")
         bus.publish("alert", "flow_shift", {"market": "KOSDAQ"}, "desk")
         first, second = _drain(sub)
@@ -131,7 +256,7 @@ def test_quote_fallback_depends_on_the_tickers_the_stream_requested():
     async def go():
         clock = [0.0]
         bus = _local(lambda: clock[0])
-        sub = bus.subscribe(("quote",), frozenset({"AAPL", "NVDA"}), owner=False)
+        sub = bus.subscribe(("quote",), frozenset({"AAPL", "NVDA"}), owner=False, reads=True)
         bus.publish("quote", "AAPL", {"price": 1}, "kis")
         assert bus.degraded(sub) == (["quote"], "stale")
         bus.publish("quote", "NVDA", {"price": 2}, "kis")
@@ -149,7 +274,7 @@ def test_a_stream_that_falls_behind_is_marked_for_reset(monkeypatch):
 
     async def go():
         bus = _local()
-        slow = bus.subscribe(("flow",), frozenset(), owner=False)
+        slow = bus.subscribe(("flow",), frozenset(), owner=False, reads=True)
         for i in range(5):
             bus.publish("flow", f"K{i}:1d", {}, "toss_investors")
         stats = bus.stats()
@@ -203,7 +328,7 @@ def test_off_publishes_nothing():
     async def go():
         bus = Bus()
         bus.configure(_settings(market_stream=False), "all")
-        sub = bus.subscribe(("flow",), frozenset(), owner=False)
+        sub = bus.subscribe(("flow",), frozenset(), owner=False, reads=True)
         bus.publish("flow", "KOSPI:1d", {}, "toss_investors")
         return bus.on, sub.queue.qsize()
 
@@ -214,7 +339,7 @@ def test_off_publishes_nothing():
 def test_a_publish_from_a_worker_thread_reaches_the_loop():
     async def go():
         bus = _local()
-        sub = bus.subscribe(("alert",), frozenset(), owner=False)
+        sub = bus.subscribe(("alert",), frozenset(), owner=False, reads=True)
         await asyncio.to_thread(bus.publish, "alert", "flow_shift", {"text": "x"}, "desk")
         event = await asyncio.wait_for(sub.queue.get(), 1)
         await bus.aclose()
@@ -252,7 +377,7 @@ def test_the_collectors_events_reach_the_api_over_redis_sealed(redis_pair):
         collector.configure(_settings(), "collector")
         assert (api.mode, api.subscribe_remote, collector.mode, collector.subscribe_remote) == \
             ("redis", True, "redis", False)
-        sub = api.subscribe(("flow", "alert"), frozenset(), owner=True)
+        sub = api.subscribe(("flow", "alert"), frozenset(), owner=True, reads=True)
         await _wait(lambda: api.stats()["subscribed"])
         await asyncio.sleep(0.1)
         spy = fakeredis.FakeAsyncRedis(server=redis_pair, decode_responses=True).pubsub()
@@ -290,7 +415,7 @@ def test_the_api_ignores_its_own_echo_and_anything_not_sealed_by_this_app(redis_
     async def go():
         api = Bus()
         api.configure(_settings(), "api")
-        sub = api.subscribe(("flow", "quote"), frozenset({"AAPL"}), owner=False)
+        sub = api.subscribe(("flow", "quote"), frozenset({"AAPL"}), owner=False, reads=True)
         await _wait(lambda: api.stats()["subscribed"])
         await asyncio.sleep(0.1)
         api.publish("quote", "AAPL", {"price": 1.0}, "kis")            # local delivery once, echo dropped
@@ -314,7 +439,7 @@ def test_redis_and_local_quotes_share_the_same_limit_without_relaying_received_q
         api, collector = Bus(clock=lambda: clock[0]), Bus()
         api.configure(_settings(), "api")
         collector.configure(_settings(), "collector")
-        sub = api.subscribe(("quote",), frozenset({"AAPL"}), owner=False)
+        sub = api.subscribe(("quote",), frozenset({"AAPL"}), owner=False, reads=True)
         try:
             assert await _wait(lambda: api.stats()["subscribed"])
             api.publish("quote", "AAPL", {"price": 1}, "kis")
@@ -335,6 +460,35 @@ def test_redis_and_local_quotes_share_the_same_limit_without_relaying_received_q
             await collector.aclose()
 
     _run(go())
+
+
+def test_a_feed_event_keeps_its_mark_over_redis_and_a_malformed_mark_is_dropped(redis_pair, monkeypatch):
+    """#1221 the collector's feed events (estimates) reach a stream that does not see reads in the api; a mark
+    that is not exactly true, or on anything but a quote, is not this app's event."""
+    monkeypatch.setattr(market_bus, "FEED_GRACE_SEC", 0.0)
+
+    async def go():
+        api, collector = Bus(), Bus()
+        api.configure(_settings(), "api")
+        collector.configure(_settings(), "collector")
+        other = api.subscribe(("quote", "flow"), frozenset({"NVDA"}), owner=False, reads=False)
+        try:
+            assert await _wait(lambda: api.stats()["subscribed"])
+            collector.publish("quote", "NVDA", {"price": 1}, "kis", feed=True)
+            event = await asyncio.wait_for(other.queue.get(), 3)
+            dropped = api.stats()["dropped"]
+            for bad in ({**event, "event_id": "a", "feed": "yes"},
+                        {**event, "event_id": "b", "kind": "flow", "key": "KOSPI:1d"}):
+                await sc.publisher().publish(sc.channel("market"), sc.seal(bad))
+            assert await _wait(lambda: api.stats()["dropped"] == dropped + 2)
+            assert other.queue.empty()
+            return event
+        finally:
+            await api.aclose()
+            await collector.aclose()
+
+    event = _run(go())
+    assert event["feed"] is True and event["payload"] == {"price": 1}
 
 
 def test_a_split_api_without_redis_keeps_the_remote_channels_in_fallback():
@@ -508,7 +662,7 @@ def test_a_market_alert_is_pushed_after_it_is_recorded(db_url):
     async def go():
         bus = market_bus.BUS
         bus.configure(_settings(), "all")
-        sub = bus.subscribe(("alert",), frozenset(), owner=False)
+        sub = bus.subscribe(("alert",), frozenset(), owner=False, reads=True)
         alerts = market_alerts.MarketAlerts(engine, None)
         alert = {"kind": "nq_alert", "rule": "nq_drop", "market": "nq", "who": "all", "severity": "caution",
                  "t": datetime(2026, 11, 20, 1, 0, tzinfo=UTC).isoformat(), "value": -0.5, "prev": -0.3}
@@ -542,7 +696,7 @@ def test_nq_alerts_keep_source_and_observation_times_across_split_redis(db_url, 
         api.configure(_settings(), "api")
         collector.configure(_settings(), "collector")
         monkeypatch.setattr(market_alerts, "publish_market_event", collector.publish)
-        sub = api.subscribe(("alert",), frozenset(), owner=False)
+        sub = api.subscribe(("alert",), frozenset(), owner=False, reads=True)
         try:
             assert await _wait(lambda: api.stats()["subscribed"])
             before = datetime.now(UTC)
@@ -589,7 +743,7 @@ def test_a_fresh_flow_futures_and_quote_read_are_published_a_failed_one_is_not(m
     async def go():
         bus = _local()
         monkeypatch.setattr(market_bus, "BUS", bus)
-        sub = bus.subscribe(("flow", "futures", "quote"), frozenset({"AAPL"}), owner=False)
+        sub = bus.subscribe(("flow", "futures", "quote"), frozenset({"AAPL"}), owner=False, reads=True)
         await MarketFlow(CountingBroker(), now=lambda: NOW).get("KOSPI", "1d", 1, fresh=True)
         await MarketFlow(CountingBroker(fail=True), now=lambda: NOW).get("KOSDAQ", "1d", 1, fresh=True)
         now = lambda: datetime(2026, 11, 6, 2, 0, tzinfo=UTC)
@@ -648,8 +802,8 @@ def test_a_holding_alert_goes_to_the_owner_only_without_its_figures(db_url):
     async def go():
         bus = market_bus.BUS
         bus.configure(_settings(), "all")
-        owner = bus.subscribe(("alert",), frozenset(), owner=True)
-        other = bus.subscribe(("alert",), frozenset(), owner=False)
+        owner = bus.subscribe(("alert",), frozenset(), owner=True, reads=True)
+        other = bus.subscribe(("alert",), frozenset(), owner=False, reads=True)
         alerts = market_alerts.MarketAlerts(engine, None)
         await asyncio.to_thread(alerts.dispatch, candidates)
         await asyncio.sleep(0.05)

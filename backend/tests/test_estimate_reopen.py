@@ -48,10 +48,10 @@ def test_redis_estimate_does_not_keep_the_quote_channel_fresh_after_open(monkeyp
         api.configure(settings, "all")
         collector.mode = "redis"
         names = frozenset({ticker})
-        original = api.subscribe(("quote",), names, owner=False)
+        original = api.subscribe(("quote",), names, owner=False, reads=True)
         api.unsubscribe(original)
         try:
-            waiting = api.subscribe(("quote",), names, owner=False) if observed_offset >= 0 else None
+            waiting = api.subscribe(("quote",), names, owner=False, reads=True) if observed_offset >= 0 else None
             fetched_at = (opens - timedelta(seconds=10)).isoformat(timespec="seconds")
             collector.publish("quote", ticker, {"ticker": ticker, "price": 100, "state": "estimate",
                               "session": "pre", "fetched_at": fetched_at}, market_bus.ESTIMATE_SOURCE, fetched_at)
@@ -63,12 +63,12 @@ def test_redis_estimate_does_not_keep_the_quote_channel_fresh_after_open(monkeyp
                 assert api.degraded(waiting) == (["quote"], "stale")
                 api.unsubscribe(waiting)
             if observed_offset < 0:
-                before = api.subscribe(("quote",), names, owner=False)
+                before = api.subscribe(("quote",), names, owner=False, reads=True)
                 assert [e["payload"]["fetched_at"] for e in api.snapshot(before)] == [fetched_at]
                 assert api.degraded(before) == ([], None)
                 api.unsubscribe(before)
             Clock.wall = opens + timedelta(seconds=4)
-            reopened = api.subscribe(("quote",), names, owner=False)
+            reopened = api.subscribe(("quote",), names, owner=False, reads=True)
             assert api.snapshot(reopened) == []
             assert api.degraded(reopened) == (["quote"], "stale")
 

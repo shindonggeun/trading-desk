@@ -124,6 +124,8 @@ const LABEL = Object.fromEntries(Object.values(CONFIG).map(i => [i.iv, i.label])
 const MAX_BARS = 2000;
 // 보이는 범위의 왼쪽 끝이 첫 봉에서 이만큼 안쪽이면 더 받는다
 const OLDER_EDGE = 5;
+// #1265 사람이 보이는 범위를 바꾸는 입력(끌기 · 휠 · 터치) — 이것이 있은 뒤에만 과거 봉을 더 받는다
+const USER_MOVES = ["pointerdown", "wheel", "touchstart"] as const;
 
 type Show = { long: boolean; levels: boolean; pb: boolean; sr: boolean; all: boolean; vp: boolean; trend: boolean; pattern: boolean; proj: boolean; fib: boolean; fills: boolean; analysis: boolean; rsi: boolean; opt: boolean; stoch: boolean; bb: boolean; osc: boolean; bz: boolean; entry: boolean; gaps: boolean; ma: boolean; chan: boolean; ltrend: boolean };
 const SHOW_LABEL: Record<keyof Show, string> = {
@@ -1232,6 +1234,7 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
     const intraday = INTRADAY.has(iv);
     let chart: IChartApi | null = null;
     const alive = { current: true };
+    let untouch = () => {};
     try {
       const up = css("--up");
       const down = css("--down");
@@ -1331,8 +1334,14 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
       const more = !candles.truncated && rows.length < MAX_BARS;
       const ts = chart.timeScale();
       if (more) {
+        // #1265 사람이 차트를 끌거나 확대 · 축소한 뒤에만. 처음 그린 전체 보기(fitContent)는 왼쪽 끝이 첫 봉이라
+        // 손대기 전에 두 배를 다시 받고 차트를 한 번 더 만들었다(전망 원뿔이 범위를 넓힐 때도 같다)
+        let touched = !!kept;
+        const touch = () => { touched = true; };
+        for (const type of USER_MOVES) el.addEventListener(type, touch, { capture: true, passive: true });
+        untouch = () => { for (const type of USER_MOVES) el.removeEventListener(type, touch, { capture: true }); };
         ts.subscribeVisibleLogicalRangeChange((r) => {
-          if (!r || r.from > OLDER_EDGE || loadingOlder.current || !alive.current) return;
+          if (!touched || !r || r.from > OLDER_EDGE || loadingOlder.current || !alive.current) return;
           loadingOlder.current = true;
           keepView.current = { from: r.from, to: r.to, bars: rows.length };
           setOlder((o) => ({ key: olderKeyRef.current, times: (o.key === olderKeyRef.current ? o.times : 1) * 2 }));
@@ -1341,6 +1350,7 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
       setDrawn({ chart, series, volume, rsi, stoch, markers: createSeriesMarkers(series, []), rows, ticker: candles.ticker,
         source: candles.source ?? null, intraday, interval: iv, lastClose: rows[rows.length - 1].bar.close, alive });
     } catch {
+      untouch();
       chart?.remove(); // 봉 데이터가 이상하면 앱 전체가 아니라 차트만 실패로
       setFailed(true);
       return;
@@ -1348,6 +1358,7 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
     const made = chart;
     return () => {
       alive.current = false;
+      untouch();
       setDrawn(null);
       made.remove();
     };

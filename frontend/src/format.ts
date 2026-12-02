@@ -1,6 +1,10 @@
+// #1265 toLocaleString(옵션) 은 부를 때마다 숫자 형식기를 새로 만든다 — 차트 축 · 이름표가 그릴 때마다 수백 번 부른다
+const WHOLE = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const CENTS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
 export function price(v: number | null | undefined): string {
   if (v === null || v === undefined) return "—";
-  return v.toLocaleString(undefined, { maximumFractionDigits: v >= 1000 ? 0 : 2 });
+  return (v >= 1000 ? WHOLE : CENTS).format(v);
 }
 
 export function time(iso: string | null | undefined): string {

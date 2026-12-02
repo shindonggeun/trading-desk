@@ -29,6 +29,7 @@ from . import (
     summary,
     trigger,
     value_swing,
+    view,
 )
 from .sr import frame_bars, support_resistance
 
@@ -67,7 +68,8 @@ def _key(ticker: str, h: horizons.Horizon, run_id: str | None) -> tuple:
     table = calibration.current_table()
     if table is not calibration.TABLE:
         key = (table, *key)  # A scoped playbook cannot reuse a legacy calibration result.
-    return key
+    # #1230 nor a guest's an owner's (desk.view): its ``live`` is the quote the owner's view read (a KIS trade)
+    return view.scoped(key)
 
 
 def usable(ticker: str, horizon: str | None = None, ahead: float = 0.0) -> bool:

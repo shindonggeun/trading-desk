@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import type { Favorite } from "./types";
 import { findTicker, sameTicker } from "./ticker";
 
@@ -115,7 +115,7 @@ function write(apply: (list: Favorite[]) => Favorite[], send: () => Promise<Favo
       const fresh = await send();
       latest = fresh ?? latest;
     } catch (e) {
-      const full = (e as { status?: number }).status === 409 && String((e as Error).message).includes("at most");
+      const full = e instanceof ApiError && e.status === 409 && e.detail.includes("at most");
       failed = full ? "즐겨찾기는 50개까지입니다." : "즐겨찾기를 저장하지 못해 서버 목록으로 되돌렸습니다.";
     }
     if (gen !== generation) return;

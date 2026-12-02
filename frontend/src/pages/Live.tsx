@@ -137,7 +137,7 @@ export default function Live() {
   };
 
   return (
-    <main className="live">
+    <div className="live">
       <div className="live-head">
         <h1>시세판</h1>
         <form className="live-add" onSubmit={(e) => { e.preventDefault(); add(); }}>
@@ -221,6 +221,6 @@ export default function Live() {
           )}
         </>
       )}
-    </main>
+    </div>
   );
 }

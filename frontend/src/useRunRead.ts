@@ -37,7 +37,7 @@ export function useRunRead(runId: string | null, pollQueue = false) {
       if (scope.applied === 0 || denied) {
         scope.applied = request;
         scope.full = false;
-        setView({ id: runId, response: null, error: String(error), epoch: scope.epoch });
+        setView({ id: runId, response: null, error: error instanceof Error ? error.message : String(error), epoch: scope.epoch });
       }
       throw error;
     }

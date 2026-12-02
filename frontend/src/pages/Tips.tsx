@@ -86,18 +86,18 @@ export default function Tips({ query }: { query: URLSearchParams }) {
   }, [view, focus]);
 
   if (failed || !view) return (
-    <main className="page tips-page">
-      <h2>매매 팁</h2>
+    <div className="page tips-page">
+      <h1 className="screen-title">매매 팁</h1>
       <p className="muted">{failed ? `금리 · 달러 시세를 불러오지 못했습니다: ${failed}` : "불러오는 중…"}</p>
       <div className="tip-list"><WeeklyDrawdownTip /></div>
-    </main>
+    </div>
   );
   const g = view.regime;
   const v = g.values ?? {};
   const tips = [...view.tips].sort((a, b) => Number(b.active) - Number(a.active) || Number(a.weak) - Number(b.weak));
   return (
-    <main className="page tips-page">
-      <h2>국면별 매매 팁</h2>
+    <div className="page tips-page">
+      <h1 className="screen-title">국면별 매매 팁</h1>
       <TrendCard trend={view.trend ?? []} guide={view.guide ?? {}} error={view.trend_error ?? null} />
       {(view.gaps?.length ?? 0) > 0 && (
         <section className="card tip-gaps" aria-label="선물 열린 갭">
@@ -132,6 +132,6 @@ export default function Tips({ query }: { query: URLSearchParams }) {
         근거는 2000년부터 국면이 맞았던 날과 모든 날의 60거래일 뒤 결과를 비교한 것입니다. 날마다 창이 겹쳐 표본(일)은 독립된 사례 수가 아니며,
         경향일 뿐 규칙이 아닙니다. 학습 · 검증 두 구간 모두에서 뚜렷이 나쁘지 않은 팁은 "근거 약함" 으로 표시합니다.
       </p>
-    </main>
+    </div>
   );
 }

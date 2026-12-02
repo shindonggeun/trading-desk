@@ -18,11 +18,37 @@ import type { BacktestReport, BacktestSummary, WeeklyHistoryRow, WeeklyMap, Week
 // Auth is an HttpOnly session cookie (docs/security.md): scripts never see it, the
 // browser sends it with every same-origin fetch and with EventSource.
 
-export class Unauthorized extends Error {}
+export class Unauthorized extends Error {
+  constructor() {
+    super("로그인이 필요합니다. 다시 로그인해 주세요.");
+  }
+}
+
+const HANGUL = /[가-힣]/;
+
+/** #1215 서버 원문(detail)이 영어면 상태 코드별 한국어 문구로 보인다. 한국어로 온 원문은 그대로. */
+export function apiErrorText(status: number, detail: string): string {
+  if (HANGUL.test(detail)) return detail;
+  if (status === 400) return "요청을 처리할 수 없습니다. 입력을 확인해 주세요.";
+  if (status === 401) return "로그인이 필요합니다. 다시 로그인해 주세요.";
+  if (status === 403) return "이 작업을 할 수 있는 권한이 없습니다.";
+  if (status === 404) return "찾는 항목이 없습니다. 지워졌거나 주소가 바뀌었을 수 있습니다.";
+  if (status === 409) return "지금 상태에서는 처리할 수 없습니다. 이미 진행 중이거나 다른 곳에서 바뀌었습니다.";
+  if (status === 413) return "보낸 내용이 너무 큽니다.";
+  if (status === 422) return "입력 값이 올바르지 않습니다. 확인해 주세요.";
+  if (status === 429) return "요청이 너무 많습니다. 잠시 뒤 다시 시도해 주세요.";
+  if (status === 503) return "지금은 이 기능을 쓸 수 없습니다. 서버 상태나 설정을 확인해 주세요.";
+  if (status === 502 || status === 504) return "서버에 잠시 연결할 수 없습니다. 잠시 뒤 다시 시도해 주세요.";
+  if (status >= 500) return "서버에서 오류가 났습니다. 잠시 뒤 다시 시도해 주세요.";
+  return `요청이 실패했습니다(${status}).`;
+}
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly retryAfter?: number) {
-    super(message);
+  /** 서버가 보낸 원문 — 화면 문구(message)는 한국어로 바꾼 것이라 분기는 이 값으로 한다. */
+  readonly detail: string;
+  constructor(detail: string, readonly status: number, readonly retryAfter?: number) {
+    super(apiErrorText(status, detail));
+    this.detail = detail;
   }
 }
 
@@ -112,7 +138,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (res.status === 401 && path !== "/api/auth/login") {
     clearApiCache();
     onUnauthorized();
-    throw new Unauthorized("login required");
+    throw new Unauthorized();
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));

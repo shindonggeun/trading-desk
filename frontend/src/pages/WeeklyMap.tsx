@@ -172,9 +172,9 @@ export default function WeeklyMap({ query }: { query: URLSearchParams }) {
     window.location.hash = `#/weekly?symbol=${encodeURIComponent(t)}`;
   };
   return (
-    <main className="page weekly-map">
+    <div className="page weekly-map">
       <section className="card wm-intro">
-        <h2>주간 시장 지도 <span className="muted small">주봉 기준 · 매주 같은 자리에서 다시 본다</span></h2>
+        <h1 className="screen-title">주간 시장 지도 <span className="muted small">주봉 기준 · 매주 같은 자리에서 다시 본다</span></h1>
         <p className="small muted">
           검정선(20주선) · 빨간선(60주선) · 50주 볼린저밴드로 지금 위치와 다음 선을 보고, 그 선이 과거에 몇 번 맞았고 몇 번
           예외였는지를 함께 적었습니다. 예측이 아니라 가격이 과거에 멈춘 자리입니다.
@@ -216,6 +216,6 @@ export default function WeeklyMap({ query }: { query: URLSearchParams }) {
           </section>
         </div>
       )}
-    </main>
+    </div>
   );
 }

@@ -49,7 +49,7 @@ async function verifyHelp(page, mobile) {
   assert.ok(await button.evaluate((element) => document.activeElement === element));
   await page.keyboard.press("Enter");
   await isExpanded(button, true);
-  await page.locator(".backtest h2").first().click();
+  await page.locator(".backtest h1").first().click();
   await isExpanded(button, false);
 }
 
@@ -100,7 +100,7 @@ try {
     await urlIs(page, "#/history");
     await submenu("분석").getByRole("link", { name: "백테스트", exact: true }).click();
     await urlIs(page, "#/backtest");
-    await page.locator(".backtest h2").first().waitFor();
+    await page.locator(".backtest h1").first().waitFor();
     await verifyHelp(page, mobile);
     await page.goBack();
     await urlIs(page, "#/history");
@@ -123,7 +123,7 @@ try {
     await page.goto(`${base}/#/chart/SOXL?interval=1d&read=1`);
     await urlIs(page, "#/chart/SOXL?interval=1d&read=1");
     await activeIs(nav, "차트");
-    await page.locator("main.chart-view").waitFor({ state: "attached" });
+    await page.locator(".chart-view").waitFor({ state: "attached" });
     assert.equal(await page.getByRole("button", { name: "화면 도움말", exact: true }).count(), 0);
     await page.goto(`${base}/#/charts`);
 

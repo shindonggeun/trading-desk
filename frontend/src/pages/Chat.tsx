@@ -14,8 +14,9 @@ export default function Chat({ query }: { query: URLSearchParams }) {
     window.history.replaceState(null, "", `#/chat${q.toString() ? `?${q}` : ""}`);
   }, [ticker, run]);
   return (
-    <main className="page chat-page">
+    <div className="page chat-page">
+      <h1 className="sr-only">AI 채팅</h1>
       <ChatCore ticker={ticker} run={run} initialThread={query.get("thread")} onThread={onThread} />
-    </main>
+    </div>
   );
 }

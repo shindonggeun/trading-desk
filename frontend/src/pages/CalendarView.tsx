@@ -146,7 +146,8 @@ export default function CalendarView({ query }: { query: URLSearchParams }) {
   const [y, m] = month.split("-");
 
   return (
-    <main className="page cal-page">
+    <div className="page cal-page">
+      <h1 className="sr-only">시장 일정</h1>
       <section className="card cal-bar">
         <div className="cal-nav">
           <button type="button" className="secondary" onClick={() => move(-1)} disabled={span(month) <= -12} aria-label="이전 달">◀</button>
@@ -267,6 +268,6 @@ export default function CalendarView({ query }: { query: URLSearchParams }) {
         </section>
       )}
       {preview && <EarningsPreviewCard ticker={preview.ticker} name={preview.name} onClose={() => setPreview(null)} />}
-    </main>
+    </div>
   );
 }

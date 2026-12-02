@@ -156,6 +156,8 @@ function DetailView({ id }: { id: string }) {
   return (
     <>
       <a href="#/reports" className="link small">← 리포트 목록</a>
+      {/* #1215 글을 받기 전 · 못 받았을 때도 화면 제목은 하나 */}
+      {!r && <h1 className="sr-only">리포트</h1>}
       {failed && <p className="error">{failed}</p>}
       {!r && !failed && <p className="muted">불러오는 중…</p>}
       {r && (
@@ -199,5 +201,5 @@ function DetailView({ id }: { id: string }) {
 }
 
 export default function Reports({ id }: { id: string | null }) {
-  return <main className="reports-page">{id ? <DetailView key={id} id={id} /> : <ListView />}</main>;
+  return <div className="reports-page">{id ? <DetailView key={id} id={id} /> : <ListView />}</div>;
 }

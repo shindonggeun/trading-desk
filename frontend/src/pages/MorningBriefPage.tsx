@@ -22,7 +22,7 @@ export default function MorningBriefPage({ query }: { query: URLSearchParams }) 
   return (
     <div className="paper-page">
       <section className="card">
-        <h2 ref={heading} tabIndex={-1}>아침 시황</h2>
+        <h1 ref={heading} tabIndex={-1} className="screen-title">아침 시황</h1>
         {invalid ? (
           <>
             <p className="error small" role="alert">브리핑 날짜가 올바르지 않습니다.</p>

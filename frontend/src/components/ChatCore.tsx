@@ -205,7 +205,7 @@ export default function ChatCore({ ticker = null, run = null, prompt = null, com
       }, models ? model : null);
     } catch (e) {
       // 모델이 빠졌다면 기존 기본값도 오래됐을 수 있어 서버에서 선택지를 다시 읽는다.
-      if (e instanceof ApiError && e.status === 422 && /model/.test(e.message)) {
+      if (e instanceof ApiError && e.status === 422 && /model/.test(e.detail)) {
         setModels(null);
         setModel(null);
         void loadModels(true);

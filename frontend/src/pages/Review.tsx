@@ -146,7 +146,7 @@ export default function Review() {
     <div className="review">
       <section className="card review-head">
         <div className="review-title">
-          <h2>매매 복기</h2>
+          <h1 className="screen-title">매매 복기</h1>
           <div className="review-periods" role="group" aria-label="기간">
             {PERIODS.map((d) => (
               <button key={d} type="button" className={d === days ? "" : "secondary"} onClick={() => setDays(d)}>

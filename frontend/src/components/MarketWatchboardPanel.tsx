@@ -276,7 +276,7 @@ export default function MarketWatchboardPanel({ group, onGroupChange, data, load
 }) {
   const current = data?.group === group ? data : null;
   return (
-    <main className="page market-watchboard">
+    <div className="page market-watchboard">
       <header className="card watchboard-top">
         <div className="watchboard-section-head">
           <h1>시장 모니터</h1>
@@ -317,6 +317,6 @@ export default function MarketWatchboardPanel({ group, onGroupChange, data, load
               })}
             </>
           )}
-    </main>
+    </div>
   );
 }

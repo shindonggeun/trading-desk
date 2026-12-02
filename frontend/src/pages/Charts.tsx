@@ -187,7 +187,8 @@ export default function Charts({ query }: { query: URLSearchParams }) {
   const analyze = `#/?ticker=${encodeURIComponent(ticker)}${name ? `&name=${encodeURIComponent(name)}` : ""}`;
 
   return (
-    <main className="page charts-page">
+    <div className="page charts-page">
+      <h1 className="sr-only">차트</h1>
       <section className="card charts-bar">
         <div className="charts-search">
           <label className="sr-only" htmlFor="charts-search">종목 검색</label>
@@ -286,6 +287,6 @@ export default function Charts({ query }: { query: URLSearchParams }) {
             RSI · 스토캐스틱 · 과열/침체 표시가 함께 나옵니다.</p>
         </section>
       )}
-    </main>
+    </div>
   );
 }

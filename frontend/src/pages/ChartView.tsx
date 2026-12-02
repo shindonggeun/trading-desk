@@ -76,11 +76,12 @@ export default function ChartView({ ticker, query }: { ticker: string; query: UR
     </div>
   );
   if (response && !isFullRun(response)) {
-    return <main className="chart-view"><p role="status">{statusOnlyNotice(response)}</p></main>;
+    return <div className="chart-view"><h1 className="sr-only">차트</h1><p role="status">{statusOnlyNotice(response)}</p></div>;
   }
-  if (runId && !run && !error) return <main className="chart-view"><p className="muted">불러오는 중…</p></main>;
+  if (runId && !run && !error) return <div className="chart-view"><h1 className="sr-only">차트</h1><p className="muted">불러오는 중…</p></div>;
   return (
-    <main className="chart-view">
+    <div className="chart-view">
+      <h1 className="sr-only">{name} 차트</h1>
       <Suspense fallback={<p className="muted">차트를 여는 중…</p>}>
         <PriceChart
           ticker={run?.ticker ?? ticker}
@@ -97,6 +98,6 @@ export default function ChartView({ ticker, query }: { ticker: string; query: UR
           readOpen={query.get("read") === "1"}
         />
       </Suspense>
-    </main>
+    </div>
   );
 }

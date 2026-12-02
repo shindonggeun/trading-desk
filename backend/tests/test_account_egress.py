@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, insert, select
 
 from desk import api as api_module
-from desk import privacy_admin, run_queue
+from desk import market_bus, privacy_admin, run_queue
 from desk.account_owner import AccountOwnerStore
 from desk.api import create_app
 from desk.auth import Auth
@@ -62,6 +62,7 @@ EXITS = [
     ("GET", "/api/paper/trades"),
     ("GET", "/api/paper/equity"),
     ("GET", "/api/stats/plans"),
+    ("GET", "/api/live/kis"),           # #1221 the KIS feed's subscriptions include the holdings' tickers
     ("CHAT", "recent_runs"),
     ("DELETE", "/api/runs/{run}"),      # last: the run must still be there for every row above
 ]
@@ -247,6 +248,82 @@ def _assert_owner_exits(mode, client, run_id, *, preserve_run=False):
 def test_the_owner_still_gets_the_account_on_the_same_paths(desk):
     mode, client, engine = desk
     _assert_owner_exits(mode, client, _seed(mode, client, engine))
+
+
+@pytest.fixture
+def fresh_bus(monkeypatch):
+    """A market bus of the test's own (the app configures it at start), every quote let through at once."""
+    monkeypatch.setattr(market_bus, "BUS", market_bus.Bus())
+    monkeypatch.setattr(market_bus, "QUOTE_GAP_SEC", 0.0)
+    monkeypatch.setattr(market_bus, "FEED_GRACE_SEC", 0.0)
+    monkeypatch.setattr(market_bus, "HEARTBEAT_SEC", 0.05)
+
+
+def _frames(lines, last, beats=100):
+    """(event, data) pairs up to the first ``last`` event, the stream's end, or ``beats`` heartbeats - a stream
+    that never sends ``last`` fails the test instead of hanging it."""
+    out, event = [], None
+    for line in lines:
+        if line.startswith("event: "):
+            event = line[7:]
+        elif line.startswith("data: "):
+            out.append((event, json.loads(line[6:])))
+            if event == last or sum(1 for e, _ in out if e == "heartbeat") >= beats:
+                return out
+    return out
+
+
+def _market_frames(client, until, last="quote"):
+    """The market stream's frames for the held ticker up to ``ready``, then (``until`` called in between) to
+    ``last``."""
+    with client.stream("GET", f"/api/stream/market?channels=quote&tickers={HELD}") as response:
+        assert response.status_code == 200
+        lines = response.iter_lines()
+        first = _frames(lines, "ready")
+        until()
+        return first, _frames(lines, last)
+
+
+def test_a_second_accounts_market_stream_never_gets_a_quote_the_owner_read(fresh_bus, desk):
+    """#1221 "내 투자" reads the held ticker's quote and the desk publishes it to the market stream: a second
+    account asking for that ticker gets neither its replay nor the live event - only the trades its own
+    subscription makes - so it cannot tell which tickers the owner holds. The owner's stream gets them."""
+    mode, client, _engine = desk
+    _login(client, OWNER)
+    assert client.get("/api/portfolio").status_code == 200        # reads HELD's quote: published as a read
+    assert market_bus.BUS.stats()["quote"] >= 1
+
+    def owner_reads_then_a_trade():
+        market_bus.publish("quote", HELD, {"price": AVERAGE, "read": "owner"}, "toss")
+        market_bus.publish("quote", HELD, {"price": AVERAGE, "read": "trade"}, "kis", feed=True)
+
+    _login(client, OTHER)
+    replay, live = _market_frames(client, owner_reads_then_a_trade)
+    assert [event for event, _ in replay] == ["ready"], mode
+    assert replay[-1][1]["degraded"] == ["quote"], mode           # nothing of its own yet: it reads over REST
+    assert [data["payload"]["read"] for event, data in live if event == "quote"] == ["trade"], mode
+
+    _login(client, OWNER)
+    replay, live = _market_frames(client, owner_reads_then_a_trade)
+    assert [event for event, _ in replay] == ["quote", "ready"], mode            # the latest, while fresh
+    assert [data["payload"]["read"] for event, data in live if event == "quote"] == ["owner"], mode
+
+
+def test_an_owner_who_is_no_longer_one_has_the_market_stream_closed(fresh_bus, desk, monkeypatch):
+    """#1221 the owner's stream sees the quotes screens read: when the binding moves or the approval lapses
+    (protected) or another account is the owner (legacy), the next heartbeat ends it - a reconnect is judged
+    again."""
+    mode, client, _engine = desk
+    _login(client, OWNER)
+
+    def no_longer_owner():
+        if mode == PROTECTED:
+            monkeypatch.setattr(OwnerResources, "current", lambda self, owners: False)
+        else:
+            monkeypatch.setattr(Auth, "owner_id", lambda self: -1)
+
+    _, rest = _market_frames(client, no_longer_owner, last=None)
+    assert sum(1 for event, _ in rest if event == "heartbeat") < 100, mode     # ended, not cut off by the test
 
 
 def _assert_isolated(client, run_id, second_session):

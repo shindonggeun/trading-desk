@@ -628,7 +628,7 @@ def test_a_planned_key_rotation_is_not_recorded_as_a_drop():
     asyncio.run(go())
 
 
-def test_status_api_needs_a_session_and_never_returns_keys(db_url):
+def test_status_api_needs_the_owners_session_and_never_returns_keys(db_url):
     from datetime import timedelta
 
     from fastapi.testclient import TestClient
@@ -644,7 +644,9 @@ def test_status_api_needs_a_session_and_never_returns_keys(db_url):
 
     first = client_for()                        # migrates the database
     engine = make_engine(db_url)
-    Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user("owner", "correct horse battery")
+    auth = Auth(engine, timedelta(hours=1), timedelta(hours=1))
+    auth.create_user("owner", "correct horse battery")
+    auth.create_user("second", "correct horse battery")
     engine.dispose()
     with first as client:
         assert client.get("/api/live/kis").status_code == 401
@@ -655,6 +657,12 @@ def test_status_api_needs_a_session_and_never_returns_keys(db_url):
         body = client.get("/api/live/kis")
         assert body.status_code == 200 and body.json()["enabled"] is True and body.json()["connected"] is False
         assert APP_KEY not in body.text and APP_SECRET not in body.text and APPROVAL not in body.text
+        # #1221 the subscribed tickers are every screen's reads, the owner's holdings among them
+        client.post("/api/auth/logout")
+        client.post("/api/auth/login", json={"username": "second", "password": "correct horse battery"})
+        denied = client.get("/api/live/kis")
+        assert denied.status_code == 403 and "tickers" not in denied.text
+        assert denied.headers["cache-control"] == "private, no-store"
 
 
 # --- #238: the US sessions and the overnight (KIS day market) key ----------------------------------

@@ -12,6 +12,12 @@ the latest values (``snapshot``) and the REST alert timeline.
   #999 the collector's off-hours estimates (source ``binance-estimate``) ride the quote channel in a slot of
   their own: their own limit and latest value, so a live tick never swallows or replaces an estimate (nor the
   other way round) and a reconnecting stream gets the latest of both (each only while fresh: #1012 · #999).
+- #1221 a quote a screen read (``prices`` - the owner's "내 투자" and holding watch among them) exists because
+  someone read that ticker: only a stream that ``reads`` (the account's owner) gets it. Every other stream gets
+  the quote channel's ``feed`` events only - KIS trades and off-hours estimates, which its own subscription asks
+  for (``kis_feed.want`` · ``want_estimates``) - observed after it opened, never replayed, through a gate of their
+  own (an owner's reads never swallow or delay them) and with a staleness of their own (``degraded``): what it
+  sees is what its own request makes, whoever else reads or holds the ticker (docs/security.md §3).
 - A stream's queue is bounded; one that falls behind is told ``reset`` and closed, never slows the others.
 - ``degraded()`` names the channels a page should poll again: the subscription is down (``bus_down``), or a
   channel expected to move (a session is open) has been quiet for ``STALE_SEC`` (``stale``).
@@ -57,6 +63,15 @@ ESTIMATE_REPLAY_SEC = 27.0
 # account that asks for that ticker that some screen read it, and when (docs/security.md §3); the page reads it over
 # REST. Not past QUOTE_STALE_SEC: an open stream already learns that much from live events and ``degraded``
 QUOTE_REPLAY_SEC = 30.0
+# #1221 a flow key other than these is collected only while a screen reads it (a 1w/1mo/1y tab): replayed only
+# within FLOW_REPLAY_SEC, or it would tell any account that some screen opened that tab, and when
+FLOW_ALWAYS = frozenset({"1d"})
+FLOW_REPLAY_SEC = QUOTE_REPLAY_SEC
+FEED = "feed"      # #1221 the field marking a quote event its stream's own subscription makes (KIS trade, estimate)
+LANES = ("all", "feed")
+# #1221 a stream that does not see reads takes feed events observed this long after it opened: a ticker another
+# screen already subscribed trades at once, a new one waits for its subscription (a second or two) - the same wait
+FEED_GRACE_SEC = 3.0
 
 
 def _slot(event: dict) -> str:
@@ -74,8 +89,15 @@ def _current_estimate(event: dict, now: datetime, max_age: float) -> bool:
 class Subscription:
     """One open stream: what it asked for and its queue (filled on the loop thread)."""
 
-    def __init__(self, channels: tuple[str, ...], tickers: frozenset[str], owner: bool) -> None:
+    def __init__(self, channels: tuple[str, ...], tickers: frozenset[str], owner: bool, *,
+                 reads: bool = False) -> None:
         self.channels, self.tickers, self.owner = frozenset(channels), tickers, owner
+        # #1221 whether it sees the quotes screens read (the owner); else feed events observed from now on only
+        self.reads = reads
+        self.since = (datetime.now(UTC) + timedelta(seconds=0 if reads else FEED_GRACE_SEC)).isoformat(
+            timespec="milliseconds")
+        self.estimates: frozenset[str] = frozenset()       # the tickers its own stream marked for estimates
+        self.seen: dict[str, tuple[float, dict]] = {}     # a non-reading stream's quote slots: when, and the last
         self.queue: asyncio.Queue = asyncio.Queue(QUEUE_MAX)
         self.overflowed = False
 
@@ -84,18 +106,26 @@ class Subscription:
         if kind not in self.channels:
             return False
         if kind == "quote":
-            return event["key"] in self.tickers
+            return event["key"] in self.tickers and (self.reads or (
+                event.get(FEED) is True and event["observed_at"] >= self.since
+                and (event.get("source") != ESTIMATE_SOURCE or event["key"] in self.estimates)))
+        if kind == "flow" and not self.reads:
+            # #1221 a 1w/1mo/1y flow moves only while some screen has that tab open
+            return event["key"].rpartition(":")[2] in FLOW_ALWAYS
         if kind == "alert" and event["key"] in OWNER_ONLY:
             return self.owner
         return True
 
-    def offer(self, event: dict) -> None:
+    def offer(self, event: dict, at: float) -> None:
         if self.overflowed or not self.wants(event):
             return
         try:
             self.queue.put_nowait(event)
         except asyncio.QueueFull:
             self.overflowed = True
+            return
+        if event["kind"] == "quote" and not self.reads:
+            self.seen[_slot(event)] = at, event
 
 
 OWNER_ONLY = frozenset({"holding_alert"})   # desk.market_alerts.OWNER_ONLY: a holding's alert is the owner's
@@ -118,8 +148,10 @@ class Bus:
         self._started = clock()
         self._expect: dict[str, Callable[[], bool]] = {}
         self._bus_down = False
-        self._quote_sent: dict[str, float] = {}
-        self._quote_pending: dict[str, tuple[dict, bool]] = {}
+        # one quote gate per lane (#1221): "all" for the streams that see reads, "feed" for the others
+        self._quote_sent: dict[str, dict[str, float]] = {lane: {} for lane in LANES}
+        self._quote_pending: dict[str, dict[str, tuple[dict, bool]]] = {lane: {} for lane in LANES}
+        self._feed_latest: dict[str, str] = {}             # the feed gate's newest observed_at per slot
         self._tasks: set[asyncio.Task] = set()
         self._listener = None
         self._counts = {k: 0 for k in KINDS} | {"published_remote": 0, "received_remote": 0, "dropped": 0,
@@ -165,8 +197,11 @@ class Bus:
         self.on = False
 
     # -- publish ---------------------------------------------------------------------------------------
-    def publish(self, kind: str, key: str, payload: dict, source: str, source_at: str | None = None) -> None:
-        """Hand one event out (from any thread). A no-op while off."""
+    def publish(self, kind: str, key: str, payload: dict, source: str, source_at: str | None = None, *,
+                feed: bool = False) -> None:
+        """Hand one event out (from any thread). A no-op while off. ``feed`` (#1221, quotes only): the event
+        exists because a stream's own subscription asked for it (a KIS trade, an off-hours estimate) - not because
+        a screen read the ticker; only feed events reach the streams that do not see reads."""
         if not self.on or self._loop is None or kind not in KINDS:
             return
         now = datetime.now(UTC)
@@ -174,6 +209,8 @@ class Bus:
                  "event_id": uuid.uuid4().hex,
                  "source": source, "source_at": source_at,
                  "observed_at": now.isoformat(timespec="milliseconds"), "payload": payload}
+        if feed and kind == "quote":
+            event[FEED] = True
         if _on_loop(self._loop):
             self._admit(event)
         else:
@@ -188,37 +225,68 @@ class Bus:
                 event, self._wall(), ESTIMATE_REPLAY_SEC):
             self._counts["dropped"] += 1
             return
+        self._gate("all", event, relay)
+        if event.get(FEED) is True:
+            # #1221 the non-reading streams' own gate: a screen's read in the same second never swallows a trade
+            # (nor delays it), so how often a feed event comes does not tell who else reads that ticker. Relayed
+            # by the "all" gate only (a receiving process passes it through both gates again): a read in the same
+            # second can take a trade's place there, so a process with both reads and feed events of one slot must
+            # not be the one relaying them to streams elsewhere - today the KIS feed runs in the api, the one
+            # process with streams, and the collector's estimate slots hold estimates only
+            self._gate("feed", event, False)
+
+    def _gate(self, lane: str, event: dict, relay: bool) -> None:
+        """One ticker's quote at most once a QUOTE_GAP_SEC per lane, the newest wins."""
         key, now = _slot(event), self._clock()
-        latest = self._latest.get(("quote", key))
-        if latest is not None and event["observed_at"] < latest["observed_at"]:
+        newest = (self._latest.get(("quote", key)) or {}).get("observed_at") if lane == "all" else \
+            self._feed_latest.get(key)
+        if newest is not None and event["observed_at"] < newest:
             return
-        pending = self._quote_pending.get(key)
+        pending = self._quote_pending[lane].get(key)
         if pending is not None:
             if event["observed_at"] >= pending[0]["observed_at"]:
-                self._quote_pending[key] = event, relay
+                self._quote_pending[lane][key] = event, relay
             return
-        wait = QUOTE_GAP_SEC - (now - self._quote_sent.get(key, -math.inf))
+        wait = QUOTE_GAP_SEC - (now - self._quote_sent[lane].get(key, -math.inf))
         if wait <= 0:
-            self._quote_sent[key] = now
-            self._emit(event, relay)
+            self._quote_sent[lane][key] = now
+            self._emit(event, relay, lane)
             return
-        self._quote_pending[key] = event, relay
-        self._loop.call_later(wait, self._flush_quote, key)
+        self._quote_pending[lane][key] = event, relay
+        self._loop.call_later(wait, self._flush_quote, key, lane)
 
-    def _flush_quote(self, key: str) -> None:
-        pending = self._quote_pending.pop(key, None)
+    def _flush_quote(self, key: str, lane: str = "all") -> None:
+        pending = self._quote_pending[lane].pop(key, None)
         if pending is not None and self.on:
             event, relay = pending
             if event.get("source") == ESTIMATE_SOURCE and not _current_estimate(event, self._wall(), ESTIMATE_REPLAY_SEC):
-                self._counts["dropped"] += 1
+                if lane == "all":                 # one estimate, counted once
+                    self._counts["dropped"] += 1
                 return
-            self._quote_sent[key] = self._clock()
-            self._emit(event, relay)
+            self._quote_sent[lane][key] = self._clock()
+            self._emit(event, relay, lane)
 
-    def _emit(self, event: dict, relay: bool) -> None:
+    def _emit(self, event: dict, relay: bool, lane: str = "all") -> None:
+        if lane == "feed":
+            slot = _slot(event)
+            self._feed_latest.pop(slot, None)               # to the end: the first one is the longest quiet
+            self._feed_latest[slot] = event["observed_at"]
+            if len(self._feed_latest) > 2000:              # never unbounded: drop the longest quiet slot
+                del self._feed_latest[next(iter(self._feed_latest))]
+            at = self._clock()
+            for sub in list(self._subs):
+                if not sub.reads:
+                    self._offer(sub, event, at)
+            return
         self._deliver(event)
         if relay and self.mode == "redis":
             self._spawn(self._publish_remote(event))
+
+    def _offer(self, sub: Subscription, event: dict, at: float) -> None:
+        before = sub.overflowed
+        sub.offer(event, at)
+        if sub.overflowed and not before:
+            self._counts["overflows"] += 1
 
     def _deliver(self, event: dict) -> None:
         kind = event["kind"]
@@ -239,11 +307,10 @@ class Bus:
                 source = datetime.fromisoformat(event["source_at"])
                 source = source if source.tzinfo else source.replace(tzinfo=UTC)
                 self._source_lag[kind].append(max(0.0, observed - source.timestamp()))
+        at = self._clock()
         for sub in list(self._subs):
-            before = sub.overflowed
-            sub.offer(event)
-            if sub.overflowed and not before:
-                self._counts["overflows"] += 1
+            if kind != "quote" or sub.reads:      # a non-reading stream's quotes come through the feed gate
+                self._offer(sub, event, at)
 
     # -- Redis -----------------------------------------------------------------------------------------
     async def _publish_remote(self, event: dict) -> None:
@@ -300,7 +367,8 @@ class Bus:
         event = shared_cache.unseal(raw) if isinstance(raw, str) else None
         if (event is None or event.get("v") != VERSION or event.get("kind") not in KINDS
                 or not isinstance(event.get("key"), str) or not isinstance(event.get("payload"), dict)
-                or not isinstance(event.get("observed_at"), str)):
+                or not isinstance(event.get("observed_at"), str)
+                or event.get(FEED, True) is not True or (FEED in event and event["kind"] != "quote")):
             self._counts["dropped"] += 1
             return
         if event.pop("origin", None) == self._origin:      # our own, already delivered
@@ -309,8 +377,9 @@ class Bus:
         self._admit(event, relay=False)
 
     # -- streams ---------------------------------------------------------------------------------------
-    def subscribe(self, channels: tuple[str, ...], tickers: frozenset[str], owner: bool) -> Subscription:
-        sub = Subscription(channels, tickers, owner)
+    def subscribe(self, channels: tuple[str, ...], tickers: frozenset[str], owner: bool, *,
+                  reads: bool = False) -> Subscription:
+        sub = Subscription(channels, tickers, owner, reads=reads)
         self._subs.add(sub)
         return sub
 
@@ -320,16 +389,20 @@ class Bus:
     def snapshot(self, sub: Subscription) -> list[dict]:
         """The latest event of every key the stream asked for (alerts are not replayed: REST timeline; #999 an
         estimate only within ESTIMATE_REPLAY_SEC and before the next regular session boundary; #1012 a live quote
-        only within QUOTE_REPLAY_SEC)."""
+        only within QUOTE_REPLAY_SEC; #1221 no quote to a stream that does not see reads - every quote kept here
+        came before it opened - and a flow key outside FLOW_ALWAYS only within FLOW_REPLAY_SEC)."""
         now = self._wall()
         oldest = (datetime.now(UTC) - timedelta(seconds=ESTIMATE_REPLAY_SEC)).isoformat(timespec="milliseconds")
         # observed_at is a UTC ISO string: compare in the same form
         oldest_quote = (now.astimezone(UTC) - timedelta(seconds=QUOTE_REPLAY_SEC)).isoformat(timespec="milliseconds")
+        oldest_flow = (now.astimezone(UTC) - timedelta(seconds=FLOW_REPLAY_SEC)).isoformat(timespec="milliseconds")
         latest = list(self._latest.items())
 
         def replayed(kind: str, key: str, event: dict) -> bool:
-            if kind == "alert" or not sub.wants(event):
+            if kind == "alert" or (kind == "quote" and not sub.reads) or not sub.wants(event):
                 return False
+            if kind == "flow" and key.rpartition(":")[2] not in FLOW_ALWAYS:
+                return event["observed_at"] >= oldest_flow
             if kind == "quote" and not key.endswith(ESTIMATE_SLOT):
                 return event["observed_at"] >= oldest_quote
             if not key.endswith(ESTIMATE_SLOT):
@@ -350,12 +423,20 @@ class Bus:
         now = self._clock()
         wall_now = self._wall()
 
+        sent = self._quote_sent["all"]
+
+        def last_sent(slot: str) -> tuple[float, dict | None]:
+            # #1221 a stream that does not see reads goes by what it got itself: the bus's gate moves with the
+            # quotes screens read, and a ticker fresh there would tell it that someone else reads that ticker
+            if sub is not None and not sub.reads:
+                return sub.seen.get(slot, (-math.inf, None))
+            return sent.get(slot, -math.inf), self._latest.get(("quote", slot))
+
         def quote_stale(ticker: str) -> bool:
-            if now - self._quote_sent.get(ticker, -math.inf) <= QUOTE_STALE_SEC:
+            if now - last_sent(ticker)[0] <= QUOTE_STALE_SEC:
                 return False
-            slot = ticker + ESTIMATE_SLOT
-            last = self._latest.get(("quote", slot))
-            return (last is None or now - self._quote_sent.get(slot, -math.inf) > QUOTE_STALE_SEC
+            at, last = last_sent(ticker + ESTIMATE_SLOT)
+            return (last is None or now - at > QUOTE_STALE_SEC
                     or not _current_estimate(last, wall_now, QUOTE_STALE_SEC))
 
         # a ticker's live quote or (#999) its estimate keeps it fresh: off hours the estimate is what moves
@@ -412,6 +493,7 @@ def _pct(ordered: list[float], q: float) -> float:
 BUS = Bus()
 
 
-def publish(kind: str, key: str, payload: dict, source: str, source_at: str | None = None) -> None:
+def publish(kind: str, key: str, payload: dict, source: str, source_at: str | None = None, *,
+            feed: bool = False) -> None:
     """The process's bus (desk.market_bus.BUS); a no-op until the app configures it."""
-    BUS.publish(kind, key, payload, source, source_at)
+    BUS.publish(kind, key, payload, source, source_at, feed=feed)

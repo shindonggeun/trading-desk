@@ -1,0 +1,6 @@
+/* #1236 components/PlanStatsCard.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.calibration-bar { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+
+/* #137 적중률 카드 — 플레이북 보기(셋업 이름이 길어 첫 칸은 줄바꿈 허용) */
+.pb-stats td:first-child { white-space: normal; min-width: 140px; }

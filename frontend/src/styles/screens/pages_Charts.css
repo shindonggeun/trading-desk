@@ -1,0 +1,20 @@
+/* #1236 pages/Charts.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+/* #220 차트 탭 — 차트가 화면 높이를 거의 다 쓴다(메뉴 · 검색줄 · 차트 머리줄 몫을 뺀 만큼) */
+.charts-page { gap: 12px; }
+
+.charts-bar { display: grid; gap: 8px; }
+
+.charts-search { display: flex; gap: 8px; align-items: stretch; }
+
+.charts-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+.charts-chips-gap { margin-left: 8px; }
+
+.charts-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+
+.charts-weekly { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 6px; }
+
+.charts-weekly-toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+
+.charts-weekly-todo { flex-basis: 100%; color: var(--muted); }

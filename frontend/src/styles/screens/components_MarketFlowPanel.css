@@ -1,0 +1,48 @@
+/* #1236 components/MarketFlowPanel.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.flow-trend svg { display: block; }
+
+.flow-axis { stroke: var(--border); stroke-dasharray: 3 3; }
+
+.flow-cross { stroke: var(--muted); stroke-width: 1; }
+
+.flow-dot { stroke: var(--surface); stroke-width: 2; }
+
+.flow-end { fill: var(--text); }
+
+.fut-price { font-size: 20px; font-variant-numeric: tabular-nums; }
+
+.fut-split { margin: 0; }
+
+.opt-lean { margin: 0; }
+
+.opt-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+
+.opt-table thead th:first-child { text-align: left; width: 22%; }
+
+.opt-table .opt-qty { display: block; font-size: 11px; }
+
+.opt-comparison { margin-top: 4px; }
+
+.opt-reference { display: block; font-weight: normal; }
+
+@media (max-width: 560px) {
+  .fut-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* #255 선물 수급 기록(간결 · 자세히) */
+.futh { display: grid; gap: 6px; margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border); }
+
+.futh .flow-trend-head { gap: 6px 8px; }
+
+.futh-caption { margin: 0; }
+
+.flow-warn-band { margin: 8px 0 10px; border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+
+.flow-warn-band li { white-space: normal; }
+
+.flow-warn-reading { display: block; }
+
+@media (max-width: 560px) {
+  .alert-strip.flow-warn-band li:nth-child(n + 2) { display: list-item; }
+}

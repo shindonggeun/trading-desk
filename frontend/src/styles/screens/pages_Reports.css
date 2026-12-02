@@ -1,0 +1,38 @@
+/* #1236 pages/Reports.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+/* #496 초보자 리포트 — 블로그 글처럼 넓지 않은 본문 폭 */
+.reports-page { max-width: 760px; margin: 0 auto; padding: 8px max(var(--page-gutter), env(safe-area-inset-right)) 40px max(var(--page-gutter), env(safe-area-inset-left)); }
+
+.rp-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin: 8px 0 12px; }
+
+.rp-make { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.rp-generating { padding: 8px 12px; border-radius: var(--radius-s); background: var(--surface-2); }
+
+.rp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+
+.rp-item { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; color: var(--text); text-decoration: none; }
+
+.rp-item:hover { border-color: var(--muted); }
+
+.rp-title { font-size: 17px; line-height: 1.45; }
+
+.rp-sum { line-height: 1.55; }
+
+.rp-sym { font-variant-numeric: tabular-nums; }
+
+.rp-article-head { margin: 10px 0 4px; }
+
+.rp-article { font-size: 16px; line-height: 1.75; }
+
+.rp-why { margin: 8px 0 16px; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 0 var(--radius-s) var(--radius-s) 0; }
+
+.rp-nav { display: flex; justify-content: space-between; gap: 12px; margin: 24px 0 0; padding-top: 12px; border-top: 1px solid var(--border); }
+
+.rp-nav a { display: flex; flex-direction: column; text-decoration: none; max-width: 48%; }
+
+.rp-newer { text-align: right; margin-left: auto; }
+
+@media (max-width: 480px) {
+  .rp-article { font-size: 15px; }
+}

@@ -1,0 +1,11 @@
+/* #1236 components/FuturesQuoteCard.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.fq-card:hover { border-color: var(--muted); }
+
+.fq-price { font-size: 1.6rem; font-weight: 800; }
+
+.fq-spark path { stroke: var(--muted); stroke-width: 1.6; }
+
+.fq-spark .fq-base { stroke: var(--muted); stroke-dasharray: 3 3; stroke-width: 1; vector-effect: non-scaling-stroke; opacity: 0.7; }
+
+.fq-cell.fq-current { border-color: var(--muted); }

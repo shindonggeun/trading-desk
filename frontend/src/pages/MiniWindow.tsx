@@ -1,3 +1,4 @@
+import "../styles/screens/pages_MiniWindow.css"; // #1236 이 화면만 쓰는 전역 규칙 — 다른 import 보다 먼저(원래 순서 유지)
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { alertKey, alertLines, ALERTS_KEY, badgeOf, hhmm, loadAlerts } from "../alertsFeed";
 import { api, Unauthorized, type MarketAlert } from "../api";

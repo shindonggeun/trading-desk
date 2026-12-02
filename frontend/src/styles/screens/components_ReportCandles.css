@@ -1,0 +1,18 @@
+/* #1236 components/ReportCandles.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+/* #682 리포트 칸의 작은 캔들 차트 — 시간봉 탭, 띠, 여러 시간봉 구역 목록 */
+.rp-candles { margin: 8px 0 12px; }
+
+.rp-candles-tabs { flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+
+.rp-candles-box { position: relative; height: 240px; }
+
+.rp-places { margin: 6px 0 2px; padding-left: 0; list-style: none; display: grid; gap: 2px; }
+
+.rp-place-num { color: var(--warn); font-weight: 600; }
+
+.rp-candles figcaption { margin-top: 4px; }
+
+@media (max-width: 480px) {
+  .rp-candles-box { height: 190px; }
+}

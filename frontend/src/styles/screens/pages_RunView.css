@@ -1,0 +1,299 @@
+/* #1236 pages/RunView.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+@media (max-width: 760px) {
+  .run-body { grid-template-columns: 1fr; }
+}
+
+@media (min-width: 1200px) {
+  .run-body.has-glossary { grid-template-columns: 210px minmax(0, 1fr) 290px; }
+}
+
+@media (max-width: 1199px) {
+  .run-body.has-glossary .glossary { grid-column: 1 / -1; order: -1; }
+}
+
+@media (max-width: 760px) {
+  .rail-team { display: contents; }
+  .rail-team-label { display: none; }
+}
+
+.related-news li { margin: 2px 0; }
+
+.table-scroll { overflow-x: auto; }
+
+.cs-action.cs-long { border-left-color: var(--long); }
+
+.cs-action.cs-short { border-left-color: var(--short); }
+
+.cs-action.cs-hold { border-left-color: var(--flat); }
+
+.cs-action.cs-review { border-left-color: var(--warn); }
+
+.cs-action.cs-long .cs-action-label,
+strong.cs-long,
+span.cs-long { color: var(--long); }
+
+.cs-action.cs-short .cs-action-label,
+strong.cs-short,
+span.cs-short { color: var(--short); }
+
+strong.cs-hold { color: var(--muted); }
+
+.cs-level-손절 strong { color: var(--short); }
+
+.cs-level-목표 strong { color: var(--long); }
+
+.cs-seg-long.cs-seg-top { background: color-mix(in srgb, var(--long) 55%, transparent); }
+
+.cs-seg-short.cs-seg-top { background: color-mix(in srgb, var(--short) 55%, transparent); }
+
+.cs-seg-hold.cs-seg-top { background: color-mix(in srgb, var(--flat) 55%, transparent); }
+
+@media (max-width: 560px) {
+  .cs-levels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cs-cases { grid-template-columns: 1fr; }
+}
+
+.cs-holder-label { font-size: 18px; }
+
+.cs-holder-hold .cs-holder-label { color: var(--long); }
+
+.cs-holder-trim .cs-holder-label { color: var(--warn); }
+
+.cs-holder-exit .cs-holder-label { color: var(--short); }
+
+span.cs-hold-text { color: var(--warn); }
+
+/* #99 — 분석 화면: 결론 줄 + 요약 · 차트 · 토론 · 근거 탭 */
+.run-bar { position: sticky; top: var(--topbar-h, 52px); z-index: 4; margin: 0 0 8px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius); }
+
+.run-bar-main { display: flex; align-items: baseline; gap: 6px 14px; flex-wrap: wrap; padding: 10px 14px; }
+
+.run-bar-toggle { display: none; margin-left: auto; }
+
+.run-bar-error { flex: 1 1 200px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--short); }
+
+/* 토론 탭: 에이전트 목록 · 용어 사전은 고정된 결론 줄 아래에 붙는다 */
+.run-tabbed .rail,
+.run-tabbed .glossary { top: calc(var(--topbar-h, 52px) + var(--runbar-h, 80px) + 12px); }
+
+.run-tabbed .glossary { max-height: calc(100vh - var(--topbar-h, 52px) - var(--runbar-h, 80px) - 28px); }
+
+.run-bar-name { font-weight: 650; }
+
+.run-bar-op { font-size: 18px; font-weight: 700; }
+
+.run-bar-prob { color: var(--muted); }
+
+.run-bar-levels { font-variant-numeric: tabular-nums; }
+
+.run-bar-now { color: var(--muted); }
+
+.run-bar-more { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 0 14px 10px; }
+
+.run-tab:hover { color: var(--text); }
+
+.sum-verdict { font-size: 1.5rem; font-weight: 800; line-height: 1.3; }
+
+.sum-verdict.v-buy { color: var(--up); }
+
+.sum-verdict.v-short { color: var(--down); }
+
+.sum-verdict.v-wait { color: var(--warn); }
+
+.sum-big { font-size: 1.75rem; font-weight: 800; line-height: 1.15; }
+
+.sum-row { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; font-size: 1.15rem; }
+
+.sum-row > span:first-child { white-space: nowrap; }
+
+.sum-row > span + span { margin-left: auto; text-align: right; }
+
+/* #231 관망 · 손익비 부족이면 아래 숫자는 참고용 — 흐리게 */
+.sum-grid.sum-ref { opacity: 0.7; }
+
+.sum-row b { font-size: 1.25rem; }
+
+.sum-why { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.sum-note { font-size: 0.85rem; }
+
+@media (max-width: 760px) {
+  .sum-verdict { font-size: 1.3rem; }
+  .sum-big { font-size: 1.5rem; }
+}
+
+.result-chart-switch { margin-bottom: 2px; }
+
+@media (min-width: 1100px) {
+  .level-ladder[open] { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+}
+
+.ladder-tag.lt-minor { opacity: 0.65; }
+
+/* #431 실패한 분석: 같은 설정으로 다시 분석 */
+.run-retry { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+
+@media (max-width: 760px) {
+  .run-tabbed .run-head h1 { font-size: 18px; }
+  .run-bar-main { padding: 8px 12px; gap: 2px 10px; }
+  .run-bar-op { font-size: 16px; }
+  .run-bar-levels { font-size: 13px; }
+  .run-bar-toggle { display: inline; }
+  .run-tabbed .gl-tip,
+.run-tabbed .gl-flip .gl-tip { bottom: calc(72px + env(safe-area-inset-bottom)); }
+}
+
+.tm-row:first-child { border-top: 0; }
+
+.tm-role { font-size: var(--fs-s); color: var(--muted); }
+
+.tm-price { font-size: var(--fs-m); }
+
+.tm-why > .muted { position: relative; }
+
+.tm-target1 .tm-role,
+.tm-target2 .tm-role { color: var(--text); }
+
+.tm-long .tm-target1 .tm-price,
+.tm-long .tm-target2 .tm-price { color: var(--long); }
+
+.tm-short .tm-target1 .tm-price,
+.tm-short .tm-target2 .tm-price { color: var(--short); }
+
+.tm-entry .tm-role { color: var(--text); font-weight: 650; }
+
+.tm-stop .tm-role,
+.tm-stop .tm-price,
+.tm-stop-text { color: var(--danger); }
+
+.tm-live { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+
+.tm-live .tm-role { color: var(--text); }
+
+.tm-ignored { margin: 0 0 6px; color: var(--warn); }
+
+.tm-steps { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+
+.tm-scenarios { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+
+.tm-sc-low { opacity: .55; }
+
+@media (max-width: 900px) {
+  .tm-maps-two { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 560px) {
+  .tm-row { grid-template-columns: 64px 72px minmax(0, 1fr); }
+  .tm-why { grid-column: 1 / -1; white-space: normal; }
+}
+
+.positioning-card { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+
+.pc-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 10px; }
+
+.tip-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+
+.tip-badge { font-size: var(--fs-s); color: var(--warn); border: 1px solid var(--warn); border-radius: 999px; padding: 2px 10px; text-decoration: none; }
+
+.tip-badge-weak { color: var(--muted); border-color: var(--muted); }
+
+.pa-sentence { margin: 0; font-size: 1.05rem; font-weight: 600; line-height: 1.45; }
+
+.pa-group { margin: 6px 0 2px; }
+
+.pa-near { color: var(--warn); font-size: var(--fs-s); }
+
+.pa-ref { grid-column: 1 / -1; margin: 0; color: var(--warn); font-weight: 600; }
+
+.pa-alt { margin: 8px 0 0; }
+
+/* #466 차트 옆 해설 패널(데스크톱은 오른쪽 칸, 좁은 화면은 차트 아래 접기) */
+.chart-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+
+@media (min-width: 1100px) {
+  .chart-with-ladder.chart-with-side { grid-template-columns: minmax(0, 1fr) 340px; align-items: start; }
+  .chart-with-side .chart-side { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
+  .chart-with-side .level-ladder[open] { position: static; max-height: none; overflow: visible; }
+}
+
+.explain-todo { padding: 8px 10px; margin-top: 8px !important; border-radius: var(--radius-s); background: var(--surface-2); font-weight: 600; }
+
+.explain-gaps { margin: 0; padding-left: 18px; }
+
+.explain-line { border-top: 1px solid var(--border); padding: 6px 0; }
+
+.ex-chip { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px; border: 1px solid currentColor; }
+
+.ex-long { color: var(--long); }
+
+.ex-short { color: var(--short); }
+
+.ex-none { color: var(--muted); }
+
+.ex-long-text { color: var(--text); border-left: 3px solid var(--long); padding-left: 8px; }
+
+.ex-short-text { color: var(--text); border-left: 3px solid var(--short); padding-left: 8px; }
+
+.ex-hold { color: var(--warn); }
+
+.explain-terms { margin-top: 10px; }
+
+.explain-failed { margin: 0; }
+
+.trend-badge-row:empty { display: none; }
+
+.ev-note { margin: 0; }
+
+/* #695 주봉 민스키형 '진입 조심' · 매매 지도의 거스르는 읽기 */
+.tm-cautions { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); font-size: 13px; }
+
+.tm-cautions { list-style: none; }
+
+.tm-cautions li + li { margin-top: 4px; }
+
+.chart-read-link { margin: 4px 0; }
+
+.hz-head h3 { margin: 0; }
+
+.hz-fit { margin: 0; }
+
+.hz-cell.hz-best .hz-fit-chip { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+
+/* 손익비 낮은 칸 — 글자 대비를 떨어뜨리는 opacity 대신 점선 테두리 · 옅은 바탕 */
+.hz-cell.hz-low { border-style: dashed; background: color-mix(in srgb, var(--muted) 8%, var(--surface)); }
+
+.hz-cell-head { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+
+.hz-facts { display: grid; gap: 2px; }
+
+.hz-facts > span { display: flex; justify-content: space-between; gap: 8px; }
+
+.hz-facts > span > span:last-child { text-align: right; }
+
+.hz-aside { display: block; }
+
+.hz-grid.hz-with-scenarios { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+.hz-scenario-slot { display: grid; align-content: start; gap: 6px; min-width: 0; }
+
+.hz-scenario-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+
+.hz-scenario { min-width: 0; padding: 8px; border: 1px solid var(--border); border-radius: 8px; font-size: 0.85em; overflow-wrap: anywhere; }
+
+.hz-scenario-prices { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 6px; margin: 6px 0; }
+
+.hz-scenario-prices > div { display: contents; }
+
+.hz-scenario-prices dt { color: var(--muted); }
+
+.hz-scenario-prices dd { margin: 0; text-align: right; }
+
+.hz-chart-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+
+@media (max-width: 900px) {
+  .hz-grid { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: minmax(220px, 78%); overflow-x: auto; scroll-snap-type: x mandatory; }
+  .hz-grid.hz-with-scenarios { grid-auto-flow: row; grid-template-columns: minmax(0, 1fr); overflow: visible; scroll-snap-type: none; }
+  .hz-cell { scroll-snap-align: start; }
+}

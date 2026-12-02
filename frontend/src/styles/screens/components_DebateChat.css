@@ -1,0 +1,11 @@
+/* #1236 components/DebateChat.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.md-clipped { max-height: 220px; overflow: hidden; mask-image: linear-gradient(to bottom, #000 70%, transparent); }
+
+.tool-row code { font-size: var(--fs-xs); background: var(--surface-2); border: 0; border-radius: 4px; padding: 1px 7px; color: var(--muted); }
+
+.sys-line { text-align: center; color: var(--muted); font-size: 12px; }
+
+.sys-error { color: var(--danger); white-space: pre-wrap; }
+
+.md-clipped .gl-tip { display: none !important; }

@@ -1,0 +1,44 @@
+/* #1236 pages/Paper.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.paper-easy { margin: 4px 0 0; padding-left: 18px; display: grid; gap: 2px; line-height: 1.6; }
+
+.paper-easy li:last-child { color: var(--muted); font-size: var(--fs-s); }
+
+.paper-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+
+.paper-stat { display: grid; gap: 2px; padding: 12px 14px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums; min-width: 0; }
+
+.paper-equity,
+.paper-bars { width: 100%; height: auto; display: block; }
+
+.pe-line { fill: none; stroke: var(--text); stroke-width: 2; }
+
+.paper-equity.is-up .pe-area { fill: color-mix(in srgb, var(--up) 14%, transparent); }
+
+.paper-equity.is-down .pe-area { fill: color-mix(in srgb, var(--down) 14%, transparent); }
+
+.pe-base { stroke: var(--muted); stroke-dasharray: 4 4; stroke-width: 1; }
+
+.pe-dot { fill: var(--text); }
+
+.pe-label { fill: var(--muted); }
+
+/* #561 크기는 svg 의 font-size(그린 폭에 맞춰 12px 로 보이게, Paper.tsx useLabelSize) */
+.pb-up { fill: var(--up); }
+
+.pb-down { fill: var(--down); }
+
+.paper-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+.paper-filters { display: flex; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+
+.paper-table td { vertical-align: top; }
+
+.paper-row { cursor: pointer; }
+
+@media (max-width: 640px) {
+  .paper-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .paper-stat strong { font-size: var(--fs-m); }
+  .paper-settings-link { margin-left: 0; }
+}

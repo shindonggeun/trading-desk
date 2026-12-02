@@ -1,3 +1,4 @@
+import "../styles/screens/components_MarketBoard.css"; // #1236 이 화면만 쓰는 전역 규칙 — 다른 import 보다 먼저(원래 순서 유지)
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { api, batchGet, type Candles } from "../api";
 import { price } from "../format";

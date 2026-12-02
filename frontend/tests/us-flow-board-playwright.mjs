@@ -1,4 +1,6 @@
-// node tests/us-flow-board-playwright.mjs <vite-origin> <playwright/index.mjs>
+// node tests/us-flow-board-playwright.mjs <product-build-origin> <playwright/index.mjs>
+// The product build (vite preview; tests/run-browser-tests.mjs): the dev server's StrictMode runs the options effect
+// twice, so the request counts below would not hold there (#1237).
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";

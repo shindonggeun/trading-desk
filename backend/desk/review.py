@@ -29,6 +29,7 @@ from .universe import yahoo_symbol
 PLAN_LOOKBACK_DAYS = 30
 MAX_DAYS = 180
 OUTCOME_BARS = 200          # one candle request covers ~9 months of daily bars
+BARS_PARALLEL = 3           # #1253 instruments' daily bars asked at once (kept small: Yahoo · Toss call limits)
 
 Candles = Callable[[str, int], Awaitable[list[dict]]]       # (ticker, count) -> daily bars, oldest first
 
@@ -108,15 +109,25 @@ def _realize(fills: list[Fill]) -> dict[str, dict]:
     return out
 
 
+def base_code(ticker: str) -> str:
+    """``005930.KS`` -> ``005930``: the chart's own match of a fill to the instrument it shows."""
+    return ticker.split(".")[0].upper()
+
+
 async def build_review(fills: list[Fill], plans_for: Callable[[list[str], str], list[dict]],
                        listing_for: Callable[[str], dict | None], candles: Candles, start: date,
-                       today: date) -> dict:
+                       today: date, only: str | None = None, stats: dict | None = None) -> dict:
+    """``only`` (#1253): just the fills of that instrument (by ``base_code``, as the chart matches them).
+    ``stats``: filled with ``bars``, how many instruments' daily bars the outcomes asked for."""
     tickers: dict[str, tuple[str, str | None]] = {}
     for fill in fills:
         if fill.symbol not in tickers:
             listed = listing_for(fill.symbol)
             tickers[fill.symbol] = (ticker_for(fill.symbol, (listed or {}).get("market")),
                                     (listed or {}).get("name"))
+    if only is not None:
+        fills = [f for f in fills if base_code(tickers[f.symbol][0]) == base_code(only)]
+        tickers = {s: t for s, t in tickers.items() if base_code(t[0]) == base_code(only)}
     since = (start - timedelta(days=PLAN_LOOKBACK_DAYS)).isoformat()
     # A DB read: off the event loop.
     plans = await asyncio.to_thread(plans_for, sorted({t for t, _ in tickers.values()}), since)
@@ -125,8 +136,7 @@ async def build_review(fills: list[Fill], plans_for: Callable[[list[str], str], 
         by_ticker[run["ticker"]].append(run)
 
     realized = _realize(fills)
-    bars_cache: dict[str, list[dict]] = {}
-    rows, errors = [], []
+    picked = []
     for fill in sorted(fills, key=lambda f: f.filled_at, reverse=True):
         ticker, name = tickers[fill.symbol]
         day = date.fromisoformat(fill.filled_at[:10])
@@ -135,17 +145,40 @@ async def build_review(fills: list[Fill], plans_for: Callable[[list[str], str], 
                     and day - date.fromisoformat(r["trade_date"]) <= timedelta(days=PLAN_LOOKBACK_DAYS)), None)
         plan = (run or {}).get("plan") or None
         alignment = _alignment(fill.side, plan if run else None)
+        scored = (alignment == "with_plan" and plan.get("stop_loss") is not None
+                  and plan.get("price_target") is not None)
+        picked.append((fill, ticker, name, day, run, plan, alignment, scored))
+
+    # #1253 the instruments whose outcome needs daily bars, all asked at once (BARS_PARALLEL at a time) - one
+    # after another they added up per instrument. The order of first need keeps ``errors`` as it was.
+    wanted = list(dict.fromkeys(ticker for _f, ticker, *_rest, scored in picked if scored))
+    gate = asyncio.Semaphore(BARS_PARALLEL)
+
+    async def bars_of(ticker: str) -> list[dict] | BaseException:
+        async with gate:
+            try:
+                return await candles(ticker, OUTCOME_BARS)
+            except Exception as exc:  # noqa: BLE001 - one instrument without bars should not sink the page
+                return exc
+
+    got = await asyncio.gather(*(bars_of(t) for t in wanted))
+    bars_cache: dict[str, list[dict]] = {}
+    errors = []
+    for ticker, res in zip(wanted, got, strict=True):
+        if isinstance(res, BaseException):
+            bars_cache[ticker] = []
+            errors.append(f"{ticker}: {type(res).__name__}: {res}")
+        else:
+            bars_cache[ticker] = res
+    if stats is not None:
+        stats["bars"] = len(wanted)
+
+    rows = []
+    for fill, ticker, name, day, run, plan, alignment, scored in picked:
         outcome = None
-        if alignment == "with_plan" and plan.get("stop_loss") is not None and plan.get("price_target") is not None:
-            if ticker not in bars_cache:
-                try:
-                    bars_cache[ticker] = await candles(ticker, OUTCOME_BARS)
-                except Exception as exc:  # noqa: BLE001 - one instrument without bars should not sink the page
-                    bars_cache[ticker] = []
-                    errors.append(f"{ticker}: {type(exc).__name__}: {exc}")
-            if bars_cache[ticker]:
-                outcome = first_touch(bars_cache[ticker], day, plan["stop_loss"], plan["price_target"],
-                                      long=plan.get("bias") == "long")
+        if scored and bars_cache[ticker]:
+            outcome = first_touch(bars_cache[ticker], day, plan["stop_loss"], plan["price_target"],
+                                  long=plan.get("bias") == "long")
         rows.append({
             "order_id": fill.order_id,
             "symbol": fill.symbol,

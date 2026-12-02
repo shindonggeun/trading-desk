@@ -139,3 +139,92 @@ def test_any_days_reuses_one_broker_fetch_and_a_failure_hides_the_body(db_url, m
         assert first["errors"] == ["RuntimeError: Toss GET /api/v1/orders failed 403"]  # no body
         client.get("/api/review?days=30")
         assert calls == ["fail"]                                                     # failure cached too
+
+
+def _scored_plans(tickers):
+    return [{"id": f"r-{t}", "ticker": t, "trade_date": "2026-10-01", "options": {},
+             "plan": {"bias": "long", "entry_price": 100.0, "stop_loss": 90.0, "price_target": 110.0}}
+            for t in tickers]
+
+
+def test_outcome_bars_are_asked_side_by_side_with_a_small_cap_and_one_failure_stays_its_own():
+    # #1253 one instrument after another, the outcomes' daily bars added up (4 s in production)
+    from desk import review
+
+    symbols = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"]
+    fills = [_fill(f"f{i}", s, "BUY", 1, 101.0, f"2026-10-0{i + 2}") for i, s in enumerate(symbols)]
+    state = {"now": 0, "peak": 0}
+
+    async def candles(ticker, count):
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        try:
+            await asyncio.sleep(0.01 if ticker == "BBB" else 0.2)
+            if ticker in ("BBB", "CCC"):
+                raise ConnectionError(f"down {ticker}")
+            return _bars([("2026-10-09", 111, 100)])
+        finally:
+            state["now"] -= 1
+
+    stats = {}
+    t0 = time.monotonic()
+    result = asyncio.run(build_review(fills, lambda tickers, since: _scored_plans(tickers), lambda s: None, candles,
+                                      date(2026, 9, 1), date(2026, 10, 10), stats=stats))
+    took = time.monotonic() - t0
+    assert state["peak"] == review.BARS_PARALLEL and took < 6 * 0.2 * 0.75     # side by side, never past the cap
+    assert stats == {"bars": 6}
+    rows = {r["symbol"]: r for r in result["fills"]}
+    assert rows["CCC"]["outcome"] is None and rows["BBB"]["outcome"] is None
+    # in the order first needed (rows newest first: FFF ... AAA), not the order the failures came back
+    assert result["errors"] == ["CCC: ConnectionError: down CCC", "BBB: ConnectionError: down BBB"]
+    assert all(rows[s]["outcome"] == {"result": "target", "on": "2026-10-09"} for s in symbols if s not in ("BBB", "CCC"))
+    assert set(result["fills"][0]) == {"order_id", "symbol", "ticker", "name", "side", "quantity", "price", "fee",
+                                       "currency", "filled_at", "plan", "alignment", "entry_gap_pct", "outcome",
+                                       "realized"}                               # the row's shape as before
+
+
+def test_only_keeps_the_one_instrument_the_chart_shows():
+    fills = [_fill("a", "005930", "BUY", 1, 70000, "2026-10-02", currency="KRW"),
+             _fill("b", "NVDA", "BUY", 1, 101.0, "2026-10-03"),
+             _fill("c", "005930", "SELL", 1, 72000, "2026-10-04", currency="KRW")]
+    asked = []
+
+    async def candles(ticker, count):
+        asked.append(ticker)
+        return _bars([("2026-10-09", 111, 100)])
+
+    stats = {}
+    result = asyncio.run(build_review(fills, lambda tickers, since: _scored_plans(tickers), lambda s: None, candles,
+                                      date(2026, 9, 1), date(2026, 10, 10), only="005930", stats=stats))
+    assert [r["order_id"] for r in result["fills"]] == ["c", "a"] and result["summary"]["fills"] == 2
+    assert result["fills"][0]["realized"]["matched_quantity"] == 1                   # its own buy still matched
+    assert asked == ["005930.KS"] and stats == {"bars": 1}
+    kq = asyncio.run(build_review(fills, lambda tickers, since: [], lambda s: None, candles, date(2026, 9, 1),
+                                  date(2026, 10, 10), only="005930.KQ"))            # the chart's suffix may differ
+    assert [r["order_id"] for r in kq["fills"]] == ["c", "a"]
+    assert asyncio.run(build_review(fills, lambda tickers, since: [], lambda s: None, candles, date(2026, 9, 1),
+                                    date(2026, 10, 10), only="TSLA"))["fills"] == []
+
+
+def test_the_review_route_takes_a_ticker_and_its_slow_line_carries_no_ticker(db_url, caplog, monkeypatch):
+    # a non-owner's 403 before any ticker check: tests/test_owner_only.py
+    import logging
+
+    from desk import req_timing
+
+    init = req_timing.TimingMiddleware.__init__
+    monkeypatch.setattr(req_timing.TimingMiddleware, "__init__",                    # every request is "slow"
+                        lambda self, app, timings, **kw: init(self, app, timings, **{**kw, "slow_ms": 0.0}))
+    with _client(db_url) as client:
+        assert client.get("/api/review?ticker=%3Cbad%3E").status_code == 422
+        with caplog.at_level(logging.WARNING, logger="desk.req_timing"):
+            body = client.get("/api/review?days=90&ticker=005930").json()
+            again = client.get("/api/review?days=90&ticker=005930")
+            client.get("/api/review?days=90")
+        assert {r["symbol"] for r in body["fills"]} == {"005930"} and body["summary"]["fills"] == 2
+        assert again.json() == body
+        lines = [r.getMessage() for r in caplog.records if "/api/review" in r.getMessage() and "status 200" in r.getMessage()]
+        assert "cache miss" in lines[0] and " fills_ms=" in lines[0] and " n=" not in lines[0]
+        assert "cache hit" in lines[1] and "fills_ms" not in lines[1]
+        assert " n=0" in lines[2]                       # all fills: how many instruments' bars, a count only
+        assert not any("005930" in line for line in lines)                              # never the ticker

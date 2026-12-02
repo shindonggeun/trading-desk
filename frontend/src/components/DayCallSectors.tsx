@@ -78,7 +78,7 @@ export default function DayCallSectors({ market, preset = null }: { market: DayC
       .then((response) => { if (active) { setUnavailable(null); setData(response); } })
       .catch((e: unknown) => {
         if (!active) return;
-        setUnavailable(e instanceof ApiError && e.status === 503 && e.message ? e.message : null);
+        setUnavailable(e instanceof ApiError && e.status === 503 && /[가-힣]/.test(e.detail) ? e.detail : null);
         setData("failed");
       });
     return () => { active = false; };

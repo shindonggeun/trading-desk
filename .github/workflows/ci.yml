@@ -162,6 +162,15 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      # #1244 node 단위 시험(tests/ · src/ 의 *.test.mjs) — 시험이 .ts 를 바로 import 해 Node 22 에선 타입 벗기기를 켠다
+      - run: node --experimental-strip-types --test tests/*.test.mjs src/*.test.mjs
+      # #1244 브라우저 시험(#1237 실행기, 23회 · 한 번에 하나). 러너에 있는 Google Chrome 을 채널 chrome 으로 써서
+      # 브라우저를 내려받지 않는다 — Playwright 는 패키지(playwright-core)만, 버전 고정
+      - run: npm install --no-save --no-audit --no-fund playwright-core@1.65.1
+      - run: node tests/run-browser-tests.mjs node_modules/playwright-core/index.mjs
+        timeout-minutes: 12
+        env:
+          PLAYWRIGHT_CHANNEL: chrome
 
   # #690 public market SSE with an isolated real Redis and one browser. No operating credentials.
   market-redis:

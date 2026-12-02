@@ -8,12 +8,13 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from secrets import randbits
 
+import fakeredis
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, insert, select
 
 from desk import api as api_module
-from desk import live, market_bus, privacy_admin, run_queue, sessions
+from desk import demand, live, market_bus, privacy_admin, run_queue, sessions, shared_cache
 from desk import prices as prices_module
 from desk.account_owner import AccountOwnerStore
 from desk.api import create_app
@@ -291,14 +292,15 @@ def _market_frames(client, until, last="quote", beats=100, ticker=HELD):
 
 
 def test_a_second_accounts_market_stream_never_gets_a_quote_the_owner_read(fresh_bus, desk):
-    """#1221 "내 투자" reads the held ticker's quote and the desk publishes it to the market stream: a second
-    account asking for that ticker gets neither its replay nor the live event, so it cannot tell which tickers
-    the owner holds. #1230 nor a trade: its request subscribes nothing, so a trade for that ticker would be
-    another screen's subscription - it reads its quotes over REST (``degraded``). The owner's stream gets them."""
+    """#1221 a screen of the owner's reads the held ticker's quote and the desk publishes it to the market stream:
+    a second account asking for that ticker gets neither its replay nor the live event, so it cannot tell which
+    tickers the owner reads. #1230 nor a trade: its request subscribes nothing, so a trade for that ticker would be
+    another screen's subscription - it reads its quotes over REST (``degraded``). The owner's stream gets them.
+    "내 투자" itself publishes nothing (the account's own pool)."""
     mode, client, _engine = desk
     _login(client, OWNER)
-    assert client.get("/api/portfolio").status_code == 200        # reads HELD's quote: published as a read
-    assert market_bus.BUS.stats()["quote"] >= 1
+    assert client.get("/api/portfolio").status_code == 200        # #1230 reads HELD's quote in the account's pool
+    assert market_bus.BUS.stats()["quote"] == 0, mode
 
     def owner_reads_then_a_trade():
         market_bus.publish("quote", HELD, {"price": AVERAGE, "read": "owner"}, "toss")
@@ -532,6 +534,52 @@ def test_an_owner_check_that_fails_leaves_the_owner_off_the_feed_too(market, mon
     assert client.get(f"/api/quote?ticker={CANARY}").json()["source"] == broker.name, mode
     assert client.get(f"/api/estimates?tickers={CANARY}").json()["items"][0]["quote_source"] == broker.name, mode
     assert feed.wanted == [], mode
+
+
+@pytest.fixture
+def split_api(market):
+    """The app above as the api of split roles: the shared tier on (one fake Redis server) and the screens' reads
+    marked for the collector (desk.demand) - what the account's reads must leave as they found it."""
+    server = fakeredis.FakeServer()
+    redis = fakeredis.FakeRedis(server=server, decode_responses=True)
+    shared_cache.use(redis, fakeredis.FakeAsyncRedis(server=server, decode_responses=True))
+    demand.configure("api")
+    try:
+        yield redis
+    finally:
+        demand.configure("")
+        shared_cache.use(None, None)
+
+
+def test_the_accounts_reads_leave_no_trace_on_the_shared_market_state(fresh_bus, market, split_api):
+    """#1230 MEDIUM 3: "내 투자" reads its holdings' quotes from a pool of its own (desk.prices, ``shared=False``) -
+    one broker call for them all, and no trace of which tickers they are where another account could find one:
+    no quote on the market stream, no demand mark, no shared-tier key, no KIS seat, nothing in the shared source's
+    memory (the owner's own quote of the held ticker afterwards reads the broker, and that read is shared as
+    before). The rate is market data, not the account's: it stays shared."""
+    mode, client, broker, feed = market
+    _login(client, OWNER)
+    published, reads = market_bus.BUS.stats()["quote"], len(broker.reads)
+
+    book = client.get("/api/portfolio").json()
+    row = book["holdings"][0]
+    assert (row["yahoo_ticker"], row["last_price"], row["price_source"], row["price_observed"]) == (
+        HELD, P1, broker.name, True), mode
+    assert book["error"] is None and book["fx"]["usd_krw"] == 1300.0, mode
+    assert broker.batches == [[HELD]] and len(broker.reads) == reads, mode           # one call, no single read
+    assert market_bus.BUS.stats()["quote"] == published, mode                         # nothing published
+    assert ("quote", HELD) not in demand._seen and ("fx", "usd_krw") in demand._seen, mode
+    assert shared_cache.get(prices_module.SHARED_NS, HELD) is None, mode
+    assert split_api.keys(f"{shared_cache.PREFIX}{prices_module.SHARED_NS}:*") == [], mode
+    assert split_api.keys(f"{shared_cache.PREFIX}fx:*"), mode                       # the rate: shared
+    assert feed.wanted == [], mode
+    assert client.get("/api/portfolio").status_code == 200 and broker.batches == [[HELD]], mode   # 1 s snapshot
+
+    # the shared source never read it: the owner's own quote reads the broker, and shares that read as before
+    assert client.get(f"/api/quote?ticker={HELD}").json()["source"] == broker.name, mode
+    assert len(broker.reads) == reads + 1 and broker.batches == [[HELD]], mode
+    assert market_bus.BUS.stats()["quote"] == published + 1, mode
+    assert ("quote", HELD) in demand._seen and shared_cache.get(prices_module.SHARED_NS, HELD) is not None, mode
 
 
 def test_the_owners_live_stream_ends_once_it_is_no_longer_the_owners(market, monkeypatch):

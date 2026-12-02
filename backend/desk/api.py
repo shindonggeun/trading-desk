@@ -783,10 +783,16 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     sectors = Sectors(engine)
     hub = Hub()
     kis_feed = kis_stream.make(settings, tokens) if prices is None else None   # tests bring their own prices
+    account_prices = prices          # tests bring their own prices: the account reads them too
     if prices is None:
         # #1230 the owner's requests and the desk's own work read the shared source (the KIS feed, the shared tier,
         # demand, the market stream); any other request a source of its own (desk.view, docs/security.md §3)
         prices = ViewPrices(PriceSource(broker, stream=kis_feed), PriceSource(broker, shared=False))
+        # #1230 and the account's reads ("내 투자", the holding watch) a pool of their own: a KIS trade still wins
+        # (never wanted for them), the rest one broker call (Portfolio, PriceSource.quotes) - no demand mark, no
+        # shared tier, no market stream, nothing in the shared source's memory, so which tickers the account holds
+        # shows nowhere another account reads. The rate stays shared (desk.portfolio: market data)
+        account_prices = PriceSource(broker, stream=kis_feed, shared=False)
     # #572 today's direction calls: made in their windows from Yahoo bars. Off (stored calls still served)
     # with the same switch as the news flow and the prewarm: scripted runs and tests fetch nothing
     day_desk = day_calls.DayCalls(engine, None if settings.fake_runs or settings.macro_interval_sec <= 0
@@ -849,7 +855,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     estimator = estimator or BinanceEstimator(overtime=naver_overtime)   # #283: KRX after-hours, live only
     # #271: Binance futures traders' long / short split, on the estimate's own contract mapping
     longshort = longshort or LongShort(lambda ticker: estimator.resolve(ticker))   # read when asked (test fakes)
-    book = book or Portfolio(broker, prices)
+    book = book or Portfolio(broker, account_prices)
     profiles = Profiles(prices, universe.lookup)   # #295 the stock card
     flow = flow or MarketFlow(broker)
     # KOSPI200 futures from KIS REST (#160); without the KIS keys it answers supported: false
@@ -1280,8 +1286,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             return sector_movers.SCAN_SEC
 
         async def watch_holdings() -> float:
-            # #694 each holding's stop / take-profit by its regime, while its market trades
-            await app.state.holding_watch.run_pass(book, prices, calendar, app.state.market_alerts.dispatch)
+            # #694 each holding's stop / take-profit by its regime, while its market trades. #1230 the holdings'
+            # quotes and daily bars from the account's own pool (account_prices): no trace on the shared state
+            await app.state.holding_watch.run_pass(book, account_prices, calendar, app.state.market_alerts.dispatch)
             return holding_watch.TICK_SEC
 
         async def watch_lines() -> float:
@@ -2768,7 +2775,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if approved is None:
             return book
         if bound_book is None or bound_book[0] != approved.binding.generation:
-            bound_book = (approved.binding.generation, Portfolio(approved.broker, prices))
+            # #1230 the quotes from the account's own pool, on the desk's broker as before (the deployed factory
+            # approves that very broker: approved.broker is broker)
+            bound_book = (approved.binding.generation, Portfolio(approved.broker, account_prices))
         return bound_book[1]
 
     def approved_account(request: Request) -> OwnerResources | None:

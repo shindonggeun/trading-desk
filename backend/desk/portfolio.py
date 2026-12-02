@@ -1,13 +1,16 @@
 """The "내 투자" panel: holdings valued at live prices and the live USD/KRW rate, in both
 currencies, for GET /api/portfolio and its SSE stream.
 
-Prices come from desk.prices (Toss, else Yahoo, cached ~10 s); the rate from the broker
+Prices come from desk.prices (a KIS trade, else Toss, else Yahoo, cached ~10 s) - all the holdings in one read
+(``PriceSource.quotes``: one broker call for the ones not cached); the rate from the broker
 (Toss /api/v1/exchange-rate, the mid rate) else Yahoo ``KRW=X``, cached the same way.
 One Portfolio object serves every open tab, so N streams cost the same Toss calls as one.
 
-#689 The rate is market data, so it goes through the shared tier (desk.shared_cache, ``fx``) like the prices:
-in split roles the collector's demand job (``refresh_fx``) keeps it fresh while a screen reads it, and a
-process's own read shares it too. The holdings are account data and stay each process's own call.
+#689 The rate is market data, so it goes through the shared tier (desk.shared_cache, ``fx``): in split roles the
+collector's demand job (``refresh_fx``) keeps it fresh while a screen reads it, and a process's own read shares
+it too. The holdings are account data and stay each process's own call. #1230 so are their quotes: the desk
+gives the account a price source of its own (desk.api ``account_prices``, ``shared=False``) - which tickers it
+holds is left in no shared cache, demand mark or market stream event (docs/security.md §3).
 
 When a price, the rate or the holdings call fails, the last good value stays and the
 snapshot carries ``error`` - the panel keeps its numbers and says why they stopped moving.
@@ -28,7 +31,7 @@ from datetime import UTC, datetime
 
 from . import demand, pools, shared_cache
 from .broker.base import Broker, Holding
-from .prices import PriceSource
+from .prices import PriceSource, Quote
 
 log = logging.getLogger(__name__)
 
@@ -228,7 +231,8 @@ class Portfolio:
 
         # The holdings are always this process's own call to the broker, never the shared tier (#689): quantities,
         # averages and the account are account data, and the shared Redis is a server other projects use on the same
-        # password - docs/security.md §5.2 keeps only market data there (the rate and the prices, not these).
+        # password - docs/security.md §5.2 keeps only market data there (the rate, not these - #1230 nor, from here,
+        # the holdings' quotes: the account's own price source shares nothing).
         if self._holdings and self._clock() - self._holdings[0] < HOLDINGS_TTL_SEC:
             holdings = self._holdings[1]
         else:
@@ -246,8 +250,7 @@ class Portfolio:
             errors.append(f"fx: {type(exc).__name__}: {exc}")
             fx = self._fx[1] if self._fx else None
 
-        quotes = await asyncio.gather(*(self.prices.quote(h.yahoo_ticker) for h in holdings),
-                                      return_exceptions=True)
+        quotes = await self._quotes([h.yahoo_ticker for h in holdings])
         rows, groups = [], {}
         for holding, quote in zip(holdings, quotes, strict=True):
             if isinstance(quote, BaseException):
@@ -272,3 +275,19 @@ class Portfolio:
             "updated_at": _now(),
             "error": "; ".join(errors) or None,
         }
+
+    async def _quotes(self, tickers: list[str]) -> list[Quote | BaseException]:
+        """#1230 each holding's quote - or its own failure - in the holdings' order: in one read when the prices
+        have one (PriceSource.quotes: the account's own source calls the broker once for the ones it does not
+        hold), one quote() each otherwise (a test's prices). A read failing as a whole is each holding's failure,
+        as each failing read was before: every row keeps its last price and the error names its ticker."""
+        many = getattr(self.prices, "quotes", None)
+        if many is None:
+            return await asyncio.gather(*(self.prices.quote(t) for t in tickers), return_exceptions=True)
+        if not tickers:
+            return []
+        try:
+            got = await many(tickers)
+        except Exception as exc:  # noqa: BLE001 - an outage shows in the panel, not as a 500
+            return [exc] * len(tickers)
+        return [got[t] if t in got else LookupError("no quote read") for t in tickers]

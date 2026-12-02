@@ -9,8 +9,8 @@ import pytest
 
 from desk import alert_tone, holding_watch, market_alerts, market_calendar, regime_live
 from desk.portfolio import Portfolio
-from desk.prices import Quote
-from tests.test_portfolio import NVDA, Book
+from desk.prices import PriceSource, Quote
+from tests.test_portfolio import NVDA, BatchBook, Book, _no_yahoo
 from tests.test_regime_live import _range, _trend
 
 NOW = datetime(2026, 11, 17, 15, 0, tzinfo=UTC)          # 10:00 ET Tuesday: the US market trades
@@ -434,3 +434,41 @@ def test_a_closed_markets_holding_keeps_its_lines_from_its_own_session(watch, mo
     watch.save({"tickers": {"AAA": {"enabled": False}}})              # turned off: gone, not kept
     asyncio.run(_pass(watch, _Book(rows), _Prices(bars), lambda a: a, NOW + timedelta(hours=10)))
     assert set(watch.last) == {"005930.KS"}
+
+
+def test_a_pass_reads_the_holdings_quotes_in_one_call_and_judges_only_the_ones_read(watch, monkeypatch):
+    """#1230 the watch's book (desk.api: a Portfolio on the account's own price source) reads every holding's quote
+    in one broker call. A holding whose quote failed keeps its last price in the snapshot, not observed - the
+    watch does not judge it on that, and the snapshot's error names it as before; the one read is judged."""
+
+    async def opened(calendar, ticker, now=None):
+        return True
+
+    monkeypatch.setattr(holding_watch.live, "is_open", opened)
+    watch.save({"enabled": True})
+    bars = _range()
+    _, ln = _lines(bars, average=97.0)
+
+    class Broker(BatchBook):
+        async def holdings(self):
+            return [replace(NVDA, average_price=97.0),
+                    replace(NVDA, symbol="AMD", yahoo_ticker="AMD", name="AMD", average_price=97.0)]
+
+    broker = Broker({"NVDA": round(ln["stop"] * 0.99, 2)})        # AMD: left out of the call, and Yahoo is down
+    book = Portfolio(broker, PriceSource(broker, yahoo_quote=_no_yahoo, shared=False), yahoo_fx=_no_yahoo)
+    candles = _Prices(bars)
+    # the quotes are stamped when read (to the second): judged a moment later, as a pass does after the snapshot
+    at = candles.at = datetime.now(UTC) + timedelta(seconds=2)
+    sent = []
+
+    async def run():
+        n = await watch.run_pass(book, candles, None, lambda a: sent.extend(a) or a, at)
+        batches = [list(b) for b in broker.batches]
+        return n, batches, await book.snapshot()         # the pass's snapshot (or as it reads again: the same)
+
+    n, batches, snap = asyncio.run(run())
+    assert n == 1 and [(a["market"], a["rule"]) for a in sent] == [("NVDA", "hold_stop")]
+    assert set(watch.last) == {"NVDA"}
+    assert batches == [["NVDA", "AMD"]] and broker.singles == []
+    assert snap["error"] == "price AMD: ConnectionError: yahoo down"
+    assert [r["price_observed"] for r in snap["holdings"]] == [True, False]

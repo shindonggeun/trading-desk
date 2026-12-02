@@ -23,7 +23,7 @@ import FillsTable from "./FillsTable";
 import { drawEntry, useEntryNow } from "./chartEntry";
 import EntrySummary from "./EntrySummary";
 import {
-  buyZoneDrawing, keepAxisLabelsApart, nearestLevels, planBands, playbookDrawing, PriceBands, srBands, stopInsideZone,
+  buyZoneDrawing, keepAxisLabelsApart, keepSeriesTitlesApart, nearestLevels, planBands, playbookDrawing, PriceBands, srBands, stopInsideZone,
   volumeProfileDrawing, withAlpha, zoneEdges,
 } from "./chartBands";
 import { crosshairTime, ticksClearOfLabels } from "./chartFormat";
@@ -177,7 +177,19 @@ const BEGINNER_MA: MaOn = { 5: false, 20: true, 60: false, 120: false };
 /** 강조할 때 나머지 선을 흐리게 — 8자리 색(#rrggbbaa)은 알파를 갈아 끼운다 */
 const faded = (c: string) => withAlpha(/^#[0-9a-f]{8}$/i.test(c) ? c.slice(0, 7) : c, 0.18);
 /** RSI 패널 높이 — 낮은 화면(가로 모드 · 크게 보기)에서 가격 패널을 누르지 않게 차트 높이에 비례 */
-const rsiHeight = (h: number) => Math.round(Math.min(110, Math.max(56, h * 0.22)));
+// #1217 휴대폰 폭(600px 미만)은 아래 패널 몫을 줄여 가격 패널을 먼저 지킨다
+const rsiHeight = (el: HTMLElement) => Math.round(Math.min(110, Math.max(56, el.clientHeight * (el.clientWidth < 600 ? 0.15 : 0.22))));
+/**
+ * #1217 아래 패널(RSI · 스토캐스틱)을 같은 높이로, 나머지는 가격 패널에. lightweight-charts 의 pane.setHeight 는 바뀐 만큼을
+ * 다른 패널 모두에서 나눠 빼서, RSI 다음 스토캐스틱을 맞추면 RSI 가 다시 줄었다 — 비율(stretch factor)을 한꺼번에 정한다.
+ */
+function sizePanes(chart: IChartApi, el: HTMLElement) {
+  const panes = chart.panes();
+  if (panes.length < 2) return;
+  const osc = rsiHeight(el);
+  panes[0].setStretchFactor(Math.max(osc, el.clientHeight - 28 - osc * (panes.length - 1)));
+  for (const pane of panes.slice(1)) pane.setStretchFactor(osc);
+}
 
 // 주기 · 표시 선택은 이 브라우저에 기억한다(사생활 모드 · 막힌 저장소에서도 화면은 그대로 동작).
 const PREFS_KEY = "desk.priceChart.v2";
@@ -395,6 +407,21 @@ type Drawn = {
    * 아직 옛 `drawn` 으로 다시 돌며 선 · 시리즈 · 띠를 붙이면 지운 차트에 그리기가 예약돼 "Object is disposed" 가 난다. */
   alive: { current: boolean };
 };
+
+/** #1217 차트 왼쪽 위 OHLC 줄이 덮는 칸(차트 상자 기준 CSS px) — 글자가 있는 자식들의 오른쪽 · 아래 끝 */
+function ohlcEdge(el: HTMLElement | null): { right: number; bottom: number } | null {
+  const host = el?.parentElement;
+  if (!el || !host || !el.childElementCount) return null;
+  const origin = host.getBoundingClientRect();
+  let right = 0, bottom = 0;
+  for (const c of el.children) {
+    const r = c.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    right = Math.max(right, r.right - origin.left);
+    bottom = Math.max(bottom, r.bottom - origin.top);
+  }
+  return right > 0 ? { right, bottom } : null;
+}
 
 const ohlc = (b: Row["bar"]) => ({ open: b.open, high: b.high, low: b.low, close: b.close });
 type ShownTail = { drawn: Drawn; bar: Row["bar"]; source: string | null };
@@ -1259,7 +1286,6 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
         const muted = css("--muted");
         // #550 기준선 옆 짧은 이름표
         for (const [lv, name] of [[70, "과열"], [30, "과매도"]] as const) rsi.createPriceLine({ price: lv, color: muted, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: name });
-        chart.panes()[1]?.setHeight(rsiHeight(el.clientHeight));
       }
 
       // #206 볼린저밴드(20, 2σ) — 가격 패널, 상 · 하단 실선 · 가운데 점선
@@ -1289,8 +1315,8 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
         d.setData(rows.flatMap(({ key, bar }) => (bar.stoch_d == null ? [] : [{ time: time(key), value: bar.stoch_d }])));
         const muted = css("--muted");
         for (const [lv, name] of [[80, "과열"], [20, "침체"]] as const) stoch.createPriceLine({ price: lv, color: muted, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: true, title: name });
-        chart.panes()[pane]?.setHeight(rsiHeight(el.clientHeight));
       }
+      sizePanes(chart, el);
 
       // 과거 봉을 더 받은 뒤면 보던 자리 그대로(앞에 붙은 봉 수만큼 밀어서), 아니면 전체
       const kept = keepView.current;
@@ -1492,7 +1518,13 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
   useEffect(() => {
     if (!drawn?.alive.current) return;
     const { series, rows, intraday } = drawn;
-    const bands = new PriceBands(`11px ${getComputedStyle(document.body).fontFamily}`);
+    // #1217 이름표는 왼쪽 위 OHLC 줄과 제목 단 가격선(진입 · 손절 · 목표 · 덧붙인 선)을 비켜 놓는다
+    const titled = [...(show.levels && plan && !levelsContradict(plan) ? [plan.entry_price, plan.stop_loss, plan.price_target] : []),
+      ...(show.levels ? (extraLines ?? []).map((l) => l.price) : []), highlight].filter((v): v is number => v != null);
+    const bands = new PriceBands(`11px ${getComputedStyle(document.body).fontFamily}`, {
+      reserve: () => ohlcEdge(ohlc.current),
+      avoid: () => titled,
+    });
     series.attachPrimitive(bands);
     const time = (k: Key) => (intraday ? (k as UTCTimestamp) : (k as Time));
     // 타점 영역은 분석한 날의 봉부터(분봉은 그날 첫 봉) — 분석일 마커와 같은 규칙
@@ -1566,7 +1598,7 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
     return () => {
       if (drawn.alive.current) series.detachPrimitive(bands);
     };
-  }, [drawn, srShown, srSource, plan, fib, vp, show.levels, show.pb, tradeDate, show.gaps, nowSr, gapRep]);
+  }, [drawn, srShown, srSource, plan, fib, vp, show.levels, show.pb, tradeDate, show.gaps, nowSr, gapRep, extraLines, highlight]);
 
   // #531 누른 자리에서 가장 가까운(10px 안) 추세선 — 계획선 클릭(#466)과 추세선 클릭이 같은 자리면 가까운 쪽만 반응하게 둘이 같이 쓴다
   const nearestTrend = useCallback((param: MouseEventParams<Time>): { line: Trendline; d: number } | null => {
@@ -1667,12 +1699,19 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
     }, price, `11px ${getComputedStyle(document.body).fontFamily}`, () => drawn.alive.current);
   }, [drawn, entry, show.entry]);
 
-  // RSI 패널은 차트 높이(크게 보기 · 가로 모드 · 창 크기)에 맞춰 다시 잰다
+  // #1217 선마다 붙은 오른쪽 축 제목이 겹겹이 붙지 않게(전부 모드에서 10개 넘게 쌓였다)
+  useEffect(() => {
+    if (!drawn?.alive.current) return;
+    const stop = keepSeriesTitlesApart(drawn.chart, drawn.series, 16, () => drawn.alive.current);
+    return () => stop(drawn.alive.current);
+  }, [drawn]);
+
+  // RSI · 스토캐스틱 패널은 차트 높이(크게 보기 · 가로 모드 · 창 크기)에 맞춰 다시 잰다 — #1217 둘 다(스토캐스틱만 남아 납작해졌다)
   useEffect(() => {
     const el = box.current;
-    if (!drawn?.rsi || !drawn.alive.current || !el) return;
+    if (!drawn?.alive.current || !el) return;
     const apply = () => {
-      if (drawn.alive.current) drawn.chart.panes()[1]?.setHeight(rsiHeight(el.clientHeight));
+      if (drawn.alive.current) sizePanes(drawn.chart, el);
     };
     const ro = new ResizeObserver(apply);
     ro.observe(el);
@@ -1929,8 +1968,11 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
         for (const m of readMarks) {
           const y = series.priceToCoordinate(m.level.price);
           if (y == null || y < 8 || y > h - 8) continue;   // 축 범위 밖이면 설명 칸에만
-          const near = out.filter((o) => Math.abs(o.y - y) < 18).length;   // 가까운 번호끼리 겹치지 않게 왼쪽으로
-          out.push({ n: m.n, x: w - 16 - near * 22, y });
+          // 가까운 번호끼리 겹치지 않게 왼쪽으로 — #1217 개수가 아니라 비어 있는 첫 칸(사슬처럼 이어진 번호가 같은 칸에 겹쳤다)
+          const used = new Set(out.filter((o) => Math.abs(o.y - y) < 20).map((o) => o.x));
+          let col = 0;
+          while (used.has(w - 16 - col * 22)) col++;
+          out.push({ n: m.n, x: w - 16 - col * 22, y });
         }
         setMarkPos(out);
       });
@@ -2604,11 +2646,11 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
       {show.entry && <EntrySummary entry={entry} failed={entryFailed} fromRun={!!plan}
         elapsed={interval === "1d" ? candles?.session_elapsed ?? null : null} />}
       {oscLines.length > 0 && (
-        <div className={`small chart-limit ${hot ? "error" : "muted"}`} role="status">
+        <div className={`small chart-limit chart-osc-lines ${hot ? "error" : "muted"}`} role="status">
           {oscLines.map((t) => <p key={t} className="chart-osc">{hot && t.includes("과열") ? "⚠ " : ""}{t}</p>)}
         </div>
       )}
-      {limited != null && <p className="muted small chart-limit">야후 보관 한도로 {LABEL[interval]}봉은 최근 {limited}일만 제공됩니다.</p>}
+      {limited != null && <p className="muted small chart-limit chart-history-limit">야후 보관 한도로 {LABEL[interval]}봉은 최근 {limited}일만 제공됩니다.</p>}
       {maShown && maValues && drawn && (
         <div className="ma-legend" role="group" aria-label="이동평균선 켜고 끄기">
           {MA_PERIODS.map((n) => {
@@ -2725,7 +2767,7 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
           onInterval={(tf) => setBarInterval(tf as Interval)} marks={readMarks} picked={readPick} onPick={(n) => pickMark(n, "panel")}
           beginner={readPrefs.beginner} applied={beginner} onBeginner={(b) => pickRead({ beginner: b })} idPrefix={readId}
           open={readExpanded} onToggle={setReadExpanded} selectedAccumulation={selectedAccumulation}
-          trendLine={trendObservation ? trendSummaryLine(trendObservation) : null}
+          trendLine={trendObservation ? `${interval !== "1d" ? "일봉 " : ""}${trendSummaryLine(trendObservation)}` : null}
           trendFollow={trendObservation ? (
             <TrendFollowPanel observation={trendObservation} interval={interval} intervalKo={TF_KO[interval] ?? interval}
               focus={{
@@ -2835,6 +2877,12 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
       {!onTrendPick && pickedLine && <TrendLineCard line={pickedLine} when={when} onClose={() => pickTrend(null)} />}
       {gapPick && gapRep && <GapOddsCard rep={gapRep} gap={gapPick} onClose={closeGap} />}
       {linePick && lines && <ChannelLineCard rep={lines} pick={linePick} onClose={closeLine} />}
+      {/* #1217 굵은 긴 추세선은 비율(로그 가격) 기준 직선 — 일봉의 일반 눈금에서는 휘어 보여 따로 그린 선처럼 읽혔다 */}
+      {show.long && interval === "1d" && drawn?.interval === "1d" && (lines?.long_lines?.length ?? 0) > 0 && (
+        <p className="muted small long-line-note">
+          굵은 장기 지지 · 저항선은 몇 달 · 몇 년을 같은 비율(%)로 이은 선이라 일반 가격 눈금에서는 살짝 휘어 보여요(로그 눈금이면 직선).
+        </p>
+      )}
       {lists && (show.chan || show.ltrend) && !isLineTf(interval) && (
         <p className="muted small">평행 채널 · 짧은 추세선은 5분 · 15분 · 1시간 · 4시간 · 일봉 차트에서 보여요.</p>
       )}

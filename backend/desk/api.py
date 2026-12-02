@@ -2392,13 +2392,19 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     fills_cache: dict[str, tuple[float, object]] = {}
     fills_lock = asyncio.Lock()
 
-    async def recent_fills(today: date):
+    async def recent_fills(today: date, seen: dict | None = None):
+        """``seen`` (#1253 the slow-request line): ``cache`` hit/miss and, on a miss, the broker's ``ms``."""
         async with fills_lock:
             cached = fills_cache.get("fills")
             if cached:
                 ttl = REVIEW_CACHE_SEC if isinstance(cached[1], list) else REVIEW_FAIL_CACHE_SEC
                 if time.monotonic() - cached[0] < ttl:
+                    if seen is not None:
+                        seen["cache"] = "hit"
                     return cached[1]
+            asked = time.perf_counter()
+            if seen is not None:
+                seen["cache"] = "miss"
             try:
                 value: object = await broker.fills(today - timedelta(days=review.MAX_DAYS), today)
             except NotImplementedError:
@@ -2406,21 +2412,33 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             except Exception as exc:  # noqa: BLE001 - a broker outage shows on the page, not as a 500
                 log.warning("trade review: broker fills failed: %s", exc)        # full text stays in the log
                 value = RuntimeError(f"{type(exc).__name__}: {str(exc).split(':')[0]}")  # no response body
+            if seen is not None:
+                seen["ms"] = round((time.perf_counter() - asked) * 1000)
             fills_cache["fills"] = (time.monotonic(), value)
             return value
 
     @app.get("/api/review")
-    async def trade_review(request: Request, days: int = 90):
+    async def trade_review(request: Request, days: int = 90, ticker: str | None = None):
         """Executions of the last ``days`` (max 180, KST dates) next to the plan of the time. Read-only.
-        #775 the owner's only."""
+        #775 the owner's only. #1253 ``ticker``: only that instrument's fills (the chart's markers) - its
+        outcomes alone ask for daily bars."""
         must_own_account(request)
         # Historical broker fills carry no verified desk owner generation.
         if owners is not None:
             raise HTTPException(403, "historical account data is unavailable", headers=_RUN_READ_CACHE)
+        if ticker is not None:
+            try:
+                ticker = clean_ticker(ticker)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
         days = min(max(days, 1), review.MAX_DAYS)
         today = datetime.now(KST).date()
         start = today - timedelta(days=days)
-        fills = await recent_fills(today)
+        seen: dict = {}
+        fills = await recent_fills(today, seen)
+        request.state.cache = seen.get("cache")
+        # #1253 the slow-request line: the broker's ms on a miss - counts and ms only, never a ticker or a fill
+        request.state.timing_note = {"fills_ms": seen["ms"]} if "ms" in seen else {}
         if isinstance(fills, NotImplementedError):
             return {"supported": False, "source": broker.name, "fills": [], "summary": None, "errors": []}
         if isinstance(fills, Exception):
@@ -2430,7 +2448,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         async def daily(ticker: str, count: int) -> list[dict]:
             return (await prices.candles(ticker, "1d", count))["bars"]
 
-        result = await review.build_review(window, store.done_runs_for, universe.lookup, daily, start, today)
+        stats: dict = {}
+        result = await review.build_review(window, store.done_runs_for, universe.lookup, daily, start, today,
+                                           only=ticker, stats=stats)
+        if ticker is None:   # with a ticker the count would say whether the owner traded it by a plan: left out
+            request.state.timing_note = {**request.state.timing_note, "n": stats.get("bars", 0)}
         return {"supported": True, "source": broker.name, **result}
 
     @app.get("/api/market/credit")

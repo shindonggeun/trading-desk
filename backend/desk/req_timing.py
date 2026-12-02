@@ -62,7 +62,8 @@ class Timings:
             self.since = time.time()
 
 
-NOTE_KEYS = ("kind", "n")           # #858 what a handler may add to its slow line - never a ticker
+# #858 what a handler may add to its slow line - never a ticker; #1253 ``fills_ms``: the broker's fills read (ms)
+NOTE_KEYS = ("kind", "n", "fills_ms")
 _NOTE_VALUE = re.compile(r"[A-Za-z0-9_-]{1,24}")
 
 

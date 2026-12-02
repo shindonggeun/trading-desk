@@ -52,7 +52,8 @@ def test_another_account_never_gets_the_account(db_url):
         assert client.get("/api/portfolio").status_code == 200
         assert client.get("/api/review?days=180").status_code == 200
         _second_account(client, db_url)
-        for path in ("/api/portfolio", "/api/portfolio/stream", "/api/review", "/api/review?days=180"):
+        for path in ("/api/portfolio", "/api/portfolio/stream", "/api/review", "/api/review?days=180",
+                     "/api/review?ticker=NVDA", "/api/review?ticker=%3Cbad%3E"):   # #1253 the guard before the ticker
             got = client.get(path)
             assert got.status_code == 403, path
             assert got.json() == {"detail": "only the desk's owner sees the account"}, path   # one answer, nothing held

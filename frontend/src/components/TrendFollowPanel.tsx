@@ -77,6 +77,8 @@ export default function TrendFollowPanel({ observation: o, interval, intervalKo,
     <section className="trend-follow" aria-labelledby={title}>
       <div className="trend-follow-head">
         <h4 id={title}>{line}</h4>
+        {/* #1217 다른 주기 탭에서도 이 칸은 일봉 판정 — 제목 옆에 먼저 */}
+        {interval !== "1d" && <span className="trend-badge small">일봉 판정</span>}
         {pending && <span className="trend-badge small">오늘 봉 진행 중</span>}
       </div>
       <p className="muted small trend-product">

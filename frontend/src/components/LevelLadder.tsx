@@ -148,10 +148,12 @@ export default function LevelLadder({ ticker, plan, onPick }: {
   const sr = nowSr ?? (failed ? saved : null);
   // 지금 레벨을 못 받으면 기준가도 분석 당시 값 — 이름을 "분석 당시" 로 바꿔 지금 시세처럼 읽히지 않게
   const now = nowSr?.reference_price ?? sr?.reference_price ?? plan?.live_price?.price ?? plan?.last_close ?? null;
-  const nowLabel = nowSr ? "현재가" : "분석 당시 가격";
+  // #1217 장 마감 뒤 · 지연 시세면 기준이 종가다 — "현재가"라 부르면 차트 머리 · 축의 지금가(추정)와 엇갈려 보였다
+  const byClose = nowSr?.reference === "close";
+  const nowLabel = nowSr ? (byClose ? "최근 종가" : "현재가") : "분석 당시 가격";
   const loading = !nowSr && !failed;
   const rows = loading ? [] : ladderRows(sr, plan, now);
-  const summary = loading ? null : ladderSummary(rows, now, plan, nowSr ? "현재" : "분석 당시");
+  const summary = loading ? null : ladderSummary(rows, now, plan, nowSr ? (byClose ? "종가" : "현재") : "분석 당시");
 
   const toggle = (e: React.SyntheticEvent<HTMLDetailsElement>) => {
     const v = e.currentTarget.open;
@@ -165,7 +167,7 @@ export default function LevelLadder({ ticker, plan, onPick }: {
   const nowRow = now != null && (
     <li key="now" className="ladder-now" aria-label={`${nowLabel} ${price(now)}`}>
       <span className="ladder-price num">{price(now)}</span>
-      <span className="ladder-now-label">{nowLabel}{nowSr?.reference === "close" ? " (종가)" : ""}</span>
+      <span className="ladder-now-label">{nowLabel}</span>
     </li>
   );
 
@@ -189,7 +191,8 @@ export default function LevelLadder({ ticker, plan, onPick }: {
             {cut === -1 && nowRow}
           </ol>
           <p className="muted small">
-            {nowSr ? "지지 · 저항은 지금 기준(차트는 분석 당시 레벨일 수 있습니다)" : "지지 · 저항 · 기준가는 분석 당시 값"} · ±0.3% 안의 가격은 한 줄로 묶었습니다.
+            {nowSr ? "지지 · 저항은 지금 기준(차트는 분석 당시 레벨일 수 있습니다)" : "지지 · 저항 · 기준가는 분석 당시 값"}
+            {byClose && " · 거리는 최근 종가 기준이라 차트 머리의 지금가와 다를 수 있습니다"} · ±0.3% 안의 가격은 한 줄로 묶었습니다.
             줄을 누르면 차트에 표시되고, 다시 누르면 지웁니다.
           </p>
         </>

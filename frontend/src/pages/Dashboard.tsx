@@ -3,23 +3,15 @@ import type { Layout as GridLayoutItems } from "react-grid-layout";
 import { api } from "../api";
 import { opensMarketFlow } from "../krFlowLinks";
 import { balanceColumns, CLOSED_PX, loadColumns, loadHeights, saveColumns, saveHeights, TYPICAL_PX, type Col } from "../dashBalance";
-import FavoritesPanel from "../components/FavoritesPanel";
-import FuturesQuoteCard from "../components/FuturesQuoteCard";
-import CreditPanel from "../components/CreditPanel";
-import MacroBrief from "../components/MacroBrief";
-import MarketBoard from "../components/MarketBoard";
-import WeekAgenda from "../components/WeekAgenda";
-import SectorNews from "../components/SectorNews";
+// #1235 지연 로드로 바꾼 구역이 쓰던 CSS 는 진입 CSS 의 예전 자리(styles.css 앞)에 남긴다 — 따로 늦게 붙으면 같은 강도의
+// styles.css 규칙보다 뒤에 와 이기는 쪽이 바뀐다. 화면별 CSS 나누기는 #1236 에서 캐스케이드를 확인하며 한다
+import "../components/StockLevelSummary.css";
+import "../components/StockSocialPanel.css";
+import "../components/StockProfileAnalysis.css";
+import "../components/MarketOutlook.css";
 import NewRunForm from "../components/NewRunForm";
-import PlanStatsCard from "../components/PlanStatsCard";
-import PaperCard from "../components/PaperCard";
 import MorningBriefCard from "../components/MorningBriefCard";
 import DayCallCard from "../components/DayCallCard";
-import PortfolioPanel from "../components/PortfolioPanel";
-import RecentRuns from "../components/RecentRuns";
-import WeeklyMapBrief from "../components/WeeklyMapBrief";
-import BottomZoneBrief from "../components/BottomZoneBrief";
-import HalvingBrief from "../components/HalvingBrief";
 import TodayStrip from "../components/TodayStrip";
 import AlertStrip from "../components/AlertStrip";
 import WhenVisible from "../components/WhenVisible";
@@ -34,6 +26,46 @@ import { useAutoHeights } from "../dashAutoHeight";
 const DashGrid = lazy(() => import("../components/DashGrid"));
 // #537 차트 라이브러리를 쓰는 구역은 그 구역이 보일 때 받는다(첫 화면 JS 에서 뺀다)
 const MarketFlowPanel = lazy(() => import("../components/MarketFlowPanel"));
+// #1235 맨 위 줄(아침 시황 · 오늘 방향)을 뺀 구역 코드도 그 구역이 보일 때 받는다 — 그리기 · API 는 #537 · #644 의
+// WhenVisible 이 이미 늦추고 Suspense 경계도 있다. 휴대폰은 구역이 접힌 채로 시작해 펼치기 전엔 받지 않는다
+const SECTION_CHUNKS = {
+  favorites: () => import("../components/FavoritesPanel"),
+  kfutures: () => import("../components/FuturesQuoteCard"),
+  credit: () => import("../components/CreditPanel"),
+  macro: () => import("../components/MacroBrief"),
+  market: () => import("../components/MarketBoard"),
+  agenda: () => import("../components/WeekAgenda"),
+  sectornews: () => import("../components/SectorNews"),
+  stats: () => import("../components/PlanStatsCard"),
+  paper: () => import("../components/PaperCard"),
+  portfolio: () => import("../components/PortfolioPanel"),
+  recent: () => import("../components/RecentRuns"),
+  weekly: () => import("../components/WeeklyMapBrief"),
+  bottom: () => import("../components/BottomZoneBrief"),
+  halving: () => import("../components/HalvingBrief"),
+};
+const FavoritesPanel = lazy(SECTION_CHUNKS.favorites);
+const FuturesQuoteCard = lazy(SECTION_CHUNKS.kfutures);
+const CreditPanel = lazy(SECTION_CHUNKS.credit);
+const MacroBrief = lazy(SECTION_CHUNKS.macro);
+const MarketBoard = lazy(SECTION_CHUNKS.market);
+const WeekAgenda = lazy(SECTION_CHUNKS.agenda);
+const SectorNews = lazy(SECTION_CHUNKS.sectornews);
+const PlanStatsCard = lazy(SECTION_CHUNKS.stats);
+const PaperCard = lazy(SECTION_CHUNKS.paper);
+const PortfolioPanel = lazy(SECTION_CHUNKS.portfolio);
+const RecentRuns = lazy(SECTION_CHUNKS.recent);
+const WeeklyMapBrief = lazy(SECTION_CHUNKS.weekly);
+const BottomZoneBrief = lazy(SECTION_CHUNKS.bottom);
+const HalvingBrief = lazy(SECTION_CHUNKS.halving);
+// 휴대폰이 아니면 구역이 펼친 채 여럿 보인다 — 펼친 구역 청크는 첫 그리기 때 한꺼번에 받기 시작해, 구역이 보인 뒤에야
+// 청크를 받으러 가는 왕복을 없앤다(진입 청크 평가는 여전히 가볍다). 실패는 그 구역의 ChunkFailed 가 다시 보여 준다
+let sectionsPrefetched = false;
+function prefetchOpenSections(isOpen: (id: SectionId) => boolean) {
+  if (sectionsPrefetched) return;
+  sectionsPrefetched = true;
+  for (const [id, load] of Object.entries(SECTION_CHUNKS)) if (isOpen(id as SectionId)) void load().catch(() => {});
+}
 import type { DeskRegime, RegimeSnapshot } from "../types";
 
 // #410 데스크 자체 국면(#409) — semibot 이 없는 서버에서도 카드가 빈 문구가 아니게
@@ -345,6 +377,8 @@ export default function Dashboard() {
     setSaved(band ? loadBand(band, DEFAULT_ORDER, TOP_SECTIONS) : null);
   }, [band]);
   const grid = band ? draft ?? saved : null;
+  // 격자 배치에서 숨긴 구역은 그려지지 않으니 받지 않는다
+  if (layout !== "phone") prefetchOpenSections((id) => isOpen(id) && (!grid || grid.items.some((it) => it.i === id)));
   // #636 넓은 화면 3열에서 구역 높이를 재 두었다가 다음에 열 때 열을 고르는 데 쓴다 — 펼친 채, 내용을 그린 뒤의 높이만
   const heightsSeen = useRef<Record<string, number>>(loadHeights());
   useEffect(() => {

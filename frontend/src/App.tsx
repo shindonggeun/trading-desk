@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, clearApiCache, setUnauthorizedHandler, Unauthorized } from "./api";
+import { api, clearApiCache, SESSION_CHANGE_KEY, setUnauthorizedHandler, Unauthorized } from "./api";
 import type { DeskConfig } from "./types";
 import LoginForm from "./components/LoginForm";
 import { createLineWatchScope, LineWatchScopeContext } from "./lineSignals";
@@ -45,8 +45,6 @@ function useHashRoute(): string {
   }, []);
   return hash;
 }
-
-const SESSION_CHANGE_KEY = "desk-session-change";
 
 function announceSessionChange() {
   try {
@@ -129,7 +127,7 @@ export default function App() {
     const checkSession = async () => {
       sessionCheck = "checking";
       try {
-        const me = await api.me();
+        const me = await api.sessionMe();
         if (stale || sessionCheck !== "checking") return;
         sessionCheck = "settled";
         setOffline(false);

@@ -13,6 +13,20 @@
     <meta name="apple-mobile-web-app-title" content="데스크" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>Trading Desk</title>
+    <script>
+      // #1235 세션 확인을 JS 다운로드 · 평가와 함께 시작한다 — App 의 첫 확인(api.sessionMe)이 이 응답을 한 번 쓴다.
+      // 그 사이 다른 탭이 로그인 · 로그아웃했으면(api.ts SESSION_CHANGE_KEY 값이 바뀜) 버리고 새로 묻도록 그때 값을 함께 둔다.
+      // 네트워크 실패는 그쪽에서 오프라인으로 처리하니 여기서는 처리 안 된 거부 경고만 막는다
+      (function () {
+        var mark = null;
+        try { mark = localStorage.getItem("desk-session-change"); } catch (e) {}
+        try {
+          var res = fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" });
+          res.catch(function () {});
+          window.__deskMe = { res: res, mark: mark };
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

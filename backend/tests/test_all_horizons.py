@@ -111,6 +111,19 @@ def test_accumulation_missing_frames_leave_the_other_views_and_scenarios_availab
     assert all(set(row["scenarios"]) == {"long", "short"} for row in rows.values())
 
 
+def test_a_source_without_candles_is_a_missing_piece_not_a_stranded_coroutine():
+    # #1218 the raise came while the gather's arguments were built: "coroutine '_bounded' was never awaited"
+    import gc
+    import warnings
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        got = asyncio.run(all_horizons._accumulation_inputs(object(), "ZZZT"))
+        gc.collect()
+    assert got == (("240m", "1d"), (None, None), None)
+    assert not [w for w in caught if "never awaited" in str(w.message)]
+
+
 def test_a_fake_run_carries_four_scripted_horizons(db_url):
     # DESK_FAKE_RUNS stays offline: the four horizons are the script's, marked fake (the page is built on them)
     from datetime import timedelta as td

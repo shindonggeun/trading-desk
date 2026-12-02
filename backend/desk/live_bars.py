@@ -47,7 +47,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from . import sessions
+from . import sessions, view
 from .estimate import futures_open
 from .market_calendar import bar_day
 from .ttl_cache import TTLCache
@@ -321,7 +321,9 @@ class LiveBars:
         self._inflight: dict[tuple[str, str], asyncio.Future] = {}
 
     async def get(self, ticker: str, interval: str) -> dict:
-        key = (ticker, interval)
+        # #1230 a guest's answer apart from the owner's (desk.view): an owner's carries the KIS trade and the
+        # shared source's read time, which would tell another account what the owner's screens read
+        key = view.scoped((ticker, interval))
         hit = self._cache.get(key)
         if hit is not None:
             return hit
@@ -354,7 +356,7 @@ class LiveBars:
             actual = _last_yahoo_bar(base, interval, now)
             bars = [actual] if actual is not None else []
         series_source = base.get("source")
-        key = (ticker, interval)
+        key = view.scoped((ticker, interval))      # #1230 in the caller's view, as get's
         retained = self._source_bars.get(key)
         if (bars and (bucket := _source_bar_bucket(bars[-1], ticker, interval)) is not None
                 and (retained is None or bucket >= retained[0])):

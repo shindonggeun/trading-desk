@@ -6,6 +6,7 @@ import pytest
 
 from desk import demand, market_bus, shared_cache
 from desk.api import DEMAND_SERVE_SEC, DEMAND_WANTS_SEC, create_app
+from desk.auth import Auth
 from desk.estimate import COLLECT_MARKS_SEC, SHARED_NS, BinanceEstimator
 from desk.runner import make_fake_runner
 from desk.settings import Settings
@@ -205,6 +206,8 @@ def test_estimate_collection_stops_after_last_stream_even_with_slow_marks(tier, 
             bus.configure(settings, "all")
             request = SimpleNamespace(cookies={}, state=SimpleNamespace(user=SimpleNamespace(id=1)))
             monkeypatch.setattr(app.state.market_alerts, "owner", lambda: None)
+            # #1230 only the owner's stream marks estimates (a guest's polls REST): the screen is the owner's
+            monkeypatch.setattr(Auth, "owner_id", lambda self: 1)
             route = next(route for route in app.routes if route.path == "/api/stream/market")
 
             async def collect(key):

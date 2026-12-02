@@ -59,6 +59,37 @@ def test_the_api_needs_a_session_validates_and_caches(db_url):
         assert again["as_of"] == first["as_of"]                    # one computation per TTL
 
 
+def test_a_guest_never_takes_the_owners_live_playbooks(monkeypatch):
+    """#1230 the owner's live playbooks carry the quote its view read (a KIS trade): a guest's (desk.view) are
+    computed apart, and the owner's - the prewarm's too (``usable``) - stay as they were."""
+    import asyncio
+
+    from desk import view
+
+    seen = []
+
+    async def compute(prices, ticker, h, run_pb, risk=None):
+        seen.append(view.guest())
+        live = {"price": 80.0, "source": "toss" if view.guest() else "kis", "fetched_at": "2026-12-02T00:00:00+00:00"}
+        return {"long": {"state": None}, "short": {"state": None}}, live
+
+    monkeypatch.setattr(playbook_live, "_compute", compute)
+
+    async def guest():
+        view.GUEST.set(True)
+        return await playbook_live.current(None, "NVDA")
+
+    async def go():
+        owner = await playbook_live.current(None, "NVDA")
+        theirs = await asyncio.create_task(guest())
+        return owner, theirs, await playbook_live.current(None, "NVDA")
+
+    owner, theirs, again = asyncio.run(go())
+    assert seen == [False, True] and again is owner
+    assert (owner["live"]["source"], theirs["live"]["source"]) == ("kis", "toss")
+    assert playbook_live.usable("NVDA")
+
+
 def test_dense_levels_make_several_narrow_zones_not_one_range():
     # SOXL-like: levels every 0.4 ATR from 64 down to 45 (ATR 5)
     cands = [{"price": 64.0 - 2.0 * i, "source": "sr", "weight": 1.0, "basis": "x"} for i in range(10)]

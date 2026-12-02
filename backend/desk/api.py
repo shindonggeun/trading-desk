@@ -131,6 +131,7 @@ from . import (
     weekly_chart_evidence,
     weekly_map,
 )
+from . import view as request_view
 from .account_owner import AccountOwnerStore, OwnerBinding
 from .auth import COOKIE, Auth, Busy, LoginThrottle, User, hash_token
 from .broker import kis_stream, make_broker
@@ -158,7 +159,7 @@ from .market_flow import MarketFlow
 from .open_fill import OpenFill
 from .owner_attestation import TossAttestationStore, TossSource
 from .portfolio import Portfolio
-from .prices import BROKER_MAX_COUNT, INTERVALS, PriceSource, kis_quote, off_broker, stale_ok
+from .prices import BROKER_MAX_COUNT, INTERVALS, PriceSource, ViewPrices, kis_quote, off_broker, stale_ok
 from .privacy import OwnerResources, PolicyChanged, ProcessPolicy
 from .program_latest import ProgramLatest
 from .related import collect as collect_related
@@ -255,6 +256,8 @@ UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 BACKGROUND_HEADER = "x-desk-background"
 # #762 an open stream re-checks the session at least this often, whatever its own round (docs/security.md §2)
 STREAM_RECHECK_SEC = 15.0
+# #1230 legacy: how long a request's owner check reuses the first account's id it read (desk.view)
+OWNER_MEMO_SEC = 10.0
 
 
 def is_activity(request: Request) -> bool:
@@ -782,7 +785,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     sectors = Sectors(engine)
     hub = Hub()
     kis_feed = kis_stream.make(settings, tokens) if prices is None else None   # tests bring their own prices
-    prices = prices or PriceSource(broker, stream=kis_feed)
+    if prices is None:
+        # #1230 the owner's requests and the desk's own work read the shared source (the KIS feed, the shared tier,
+        # demand, the market stream); any other request a source of its own (desk.view, docs/security.md §3)
+        prices = ViewPrices(PriceSource(broker, stream=kis_feed), PriceSource(broker, shared=False))
     # #572 today's direction calls: made in their windows from Yahoo bars. Off (stored calls still served)
     # with the same switch as the news flow and the prewarm: scripted runs and tests fetch nothing
     day_desk = day_calls.DayCalls(engine, None if settings.fake_runs or settings.macro_interval_sec <= 0
@@ -981,7 +987,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if kis_feed is not None:
             # The quote SSE keeps source_at unset. received_at is the desk's own clock and would show up
             # as a fake source lag in /api/status (#690). Chart execution timestamps stay internal.
-            # #1221 a feed event: every stream asking for the ticker subscribes it (kis_feed.want)
+            # #1221 a feed event: a stream asking for the ticker subscribes it (kis_feed.want) - #1230 a stream
+            # that sees reads only (the owner's), so it reaches those streams only (market_bus.Subscription.wants)
             kis_feed.on_tick = lambda ticker, tick: market_bus.publish(
                 "quote", ticker, kis_quote(ticker, tick).to_dict(), "kis", feed=True)
         # #688 only a process that runs the runs it is handed (all) fails what its predecessor left; the analyst
@@ -1754,15 +1761,23 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         # Cross-site writes: the SameSite=Strict cookie already stays home; this also stops login CSRF.
         if request.method in UNSAFE_METHODS and not _same_origin(request):
             return JSONResponse({"detail": "cross-origin request refused"}, status_code=403)
+        owner_view = False                  # #1230 a request starts as a guest (desk.view.Requests): fail closed
         if request.url.path not in OPEN_PATHS:
             token = request.cookies.get(COOKIE)
+
+            def session_and_view() -> tuple[User, bool] | None:
+                # the session and (#1230) whether its request reads as the owner: one admission hop
+                found = auth.resolve(token, touch=is_activity(request))
+                return (found, reads_as_owner(found.id)) if found is not None else None
+
             # #858 no cookie, no session to look up (auth.resolve answers None for it without the DB): no thread
-            user = await _admit(auth.resolve, token, touch=is_activity(request)) if token else None
-            if user is None:
+            seen = await _admit(session_and_view) if token else None
+            if seen is None:
                 return JSONResponse({"detail": "login required"}, status_code=401)
-            request.state.user = user
+            request.state.user, owner_view = seen
         try:
-            with calibration.use_table(public_calibration):
+            # the handler - its tasks, threads and (a stream) frames - runs with the table and the view
+            with calibration.use_table(public_calibration), (request_view.as_owner() if owner_view else nullcontext()):
                 response = await call_next(request)
         except PolicyChanged:
             return unavailable()
@@ -1808,11 +1823,43 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         approved = current_resources()
         return approved is not None and approved.binding.user_id == request.state.user.id
 
-    def sees_market_reads(request: Request) -> bool:
+    def reads_market(user_id: int) -> bool:
         """#1221 which tickers the desk reads - the quotes screens read (the owner's "내 투자" and holding watch
         among them) and the KIS feed's subscriptions: the owner only (protected: the approved owner whose
-        resources are current, as #995's diagnostics). Fails closed."""
-        return sees_diagnostics(request) if protected else owns(request)
+        resources are current, as #995's diagnostics; legacy: the first account). Fails closed."""
+        if protected:
+            approved = current_resources()
+            return approved is not None and approved.binding.user_id == user_id
+        return user_id == auth.owner_id()
+
+    def sees_market_reads(request: Request) -> bool:
+        return reads_market(request.state.user.id)
+
+    first_account: tuple[int | None, float] = (None, 0.0)    # legacy: (its id, when read - monotonic)
+
+    def reads_as_owner(user_id: int) -> bool:
+        """#1230 a request's view (desk.view): the owner's - the shared prices, the KIS feed, demand - only when
+        ``reads_market`` says so; anything else, a failure included, is a guest's. Run in the session check's
+        admission hop, so it costs no thread of its own and as few reads as it can:
+        - protected: the binding's user first (memory: another account reads nothing), then that the binding is
+          still current. The policy epoch is the session check's own (read just before, again after the handler
+          and before every frame of a stream - a change answers 503 or ends the stream).
+        - legacy: the first account's id, remembered OWNER_MEMO_SEC. No account is ever deleted and a new one
+          only ever gets a higher id, so a remembered id is the owner's - at worst a stale miss is a guest."""
+        nonlocal first_account
+        try:
+            if protected:
+                return (owners is not None and owner_resources is not None
+                        and owner_resources.binding.user_id == user_id and owner_resources.current(owners))
+            known, at = first_account
+            if known is None or time.monotonic() - at >= OWNER_MEMO_SEC:
+                known = auth.owner_id()
+                if known is not None:
+                    first_account = (known, time.monotonic())
+            return known is not None and user_id == known
+        except Exception as exc:  # noqa: BLE001 - fails closed: the request reads as a guest
+            log.warning("owner check failed, the request reads as a guest: %s", type(exc).__name__)
+            return False
 
     def must_own_account(request: Request) -> None:
         if not owns(request):
@@ -2834,6 +2881,19 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if live_streams.get(key, 0) >= live.MAX_STREAMS:
             raise HTTPException(429, f"at most {live.MAX_STREAMS} live charts at once")
         live_streams[key] = live_streams.get(key, 0) + 1
+        # #1230 a stream opened in the owner's view (the KIS trade, the 1 s rounds) keeps it only while its account
+        # still reads as the owner: checked with the session, a change ends it (the reconnect is judged again)
+        owner_view = not request_view.guest()
+
+        def still_allowed() -> bool:
+            user = auth.resolve(token, touch=False)
+            if user is None:
+                return False
+            try:
+                return not owner_view or reads_market(user.id)
+            except Exception as exc:  # noqa: BLE001 - fails closed: the stream ends
+                log.warning("live stream owner check failed: %s", type(exc).__name__)
+                return False
 
         async def frames():
             try:
@@ -2845,7 +2905,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     # counting it as activity: an open tab must not keep the session from idling.
                     slow = checked is None or loop.time() - checked >= live.TICK_SEC - 0.05
                     if slow:
-                        if await asyncio.to_thread(auth.resolve, token, touch=False) is None:
+                        if not await asyncio.to_thread(still_allowed):
                             return
                         checked = loop.time()
                     is_open = await live.is_open(calendar, ticker)
@@ -2868,7 +2928,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                         # a failing ticker is tried again a minute later, the session still every 15 s
                         for _ in range(max(1, int(live.FAILING_SEC // live.CLOSED_SEC))):
                             await asyncio.sleep(live.CLOSED_SEC)
-                            if await asyncio.to_thread(auth.resolve, token, touch=False) is None:
+                            if not await asyncio.to_thread(still_allowed):
                                 return
                     else:
                         await asyncio.sleep(pause)
@@ -2924,9 +2984,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         key = hash_token(token or "")
         # Existing holding alerts have no verified owner generation, including Redis snapshots.
         owner = owners is None and await asyncio.to_thread(app.state.market_alerts.owner) == request.state.user.id
-        # #1221 only the owner's stream gets the quotes screens read (and the flows of a tab only a screen reads);
-        # any other gets its own subscription's feed
-        reads = await _admit(sees_market_reads, request)
+        # #1221 only the owner's stream gets the quotes screens read (and the flows of a tab only a screen reads).
+        # #1230 any other gets no quote event and subscribes nothing (the KIS feed, estimates): it polls REST.
+        # The request's view as well (desk.view): an owner check that failed there leaves the stream a guest's
+        reads = not request_view.guest() and await _admit(sees_market_reads, request)
         if market_streams.get(key, 0) >= MARKET_STREAMS_PER_SESSION:
             raise HTTPException(429, f"at most {MARKET_STREAMS_PER_SESSION} market streams at once")
         sub = bus.subscribe(wanted, names, owner, reads=reads)
@@ -2938,10 +2999,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         async def frames():
             try:
-                watched_quotes = names if kis_feed is not None and "quote" in wanted else ()
+                # #1230 a stream that does not see reads takes no KIS seat and marks no estimate (its quotes: REST)
+                watched_quotes = names if kis_feed is not None and "quote" in wanted and reads else ()
                 for ticker in watched_quotes:
                     kis_feed.want(ticker)
-                if "quote" in wanted:
+                if "quote" in wanted and reads:
                     sub.estimates = want_estimates(names)
                 yield "retry: 3000" + NL2
                 for event in bus.snapshot(sub):
@@ -2966,7 +3028,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                             return
                         for ticker in watched_quotes:
                             kis_feed.want(ticker)
-                        if "quote" in wanted:
+                        if "quote" in wanted and reads:
                             sub.estimates = want_estimates(names)
                         next_check = loop.time() + market_bus.HEARTBEAT_SEC
                     if sub.overflowed or not bus.on:
@@ -4005,6 +4067,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         request.state.timing_note = {"n": len(names)}                   # #858 the slow-request line: no tickers
         gate = asyncio.Semaphore(BOARD_PARALLEL)
         quotes = asyncio.Semaphore(BOARD_PARALLEL)
+        # #1230 a guest's board reads its broker quotes in one call (desk.prices.PriceSource.prime); the owner's: no-op
+        if (prime := getattr(prices, "prime", None)) is not None:
+            with suppress(Exception):        # each ticker's own read below tries again (and logs its failure)
+                await prime(names)
         await _first_trades(names)
 
         async def read_estimate(ticker: str, us_off_hours: bool, staged: bool = False):
@@ -4593,6 +4659,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     nq_weekly_alerts.register(app, weekly_alerts)
     # #689 a request's reads mark what the collector keeps fresh; background jobs' do not (desk.demand)
     app.add_middleware(demand.ScreenReads)
+    # #1230 and every request starts as a guest; require_session turns the owner's into the owner's view (desk.view)
+    app.add_middleware(request_view.Requests)
     # outermost (added last): the session check and every other middleware count in the time
     app.add_middleware(req_timing.TimingMiddleware, timings=timings, loop_max=lag.max_since)
     return app

@@ -61,10 +61,6 @@ def is_korean(ticker: str) -> bool:
     return ticker.upper().endswith((".KS", ".KQ"))
 
 
-def symbols_for(ticker: str) -> tuple[str, ...]:
-    return KR if is_korean(ticker) else US
-
-
 def symbols_for_all(tickers: list[str]) -> tuple[str, ...]:
     return KR if any(is_korean(t) for t in tickers) else US
 

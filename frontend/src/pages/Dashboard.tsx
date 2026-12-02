@@ -267,11 +267,12 @@ function savePrefs(prefs: Prefs) {
 export default function Dashboard() {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   // 휴대폰에서 검색 줄을 위 메뉴(두 줄, 고정) 바로 밑에 붙이려고 메뉴 높이를 CSS 로 넘긴다
-  useLayoutEffect(() => {
+  // #1252 그리기 전(useLayoutEffect)에 재면 첫 그리기 전에 화면 전체 스타일 · 배치를 강제로 한 번 더 계산한다(휴대폰 CPU 4배에서
+  // 첫 렌더 long task 의 대부분). 크기 감시(ResizeObserver)의 첫 알림이 배치가 끝난 뒤 재므로 그것만 쓴다
+  useEffect(() => {
     const bar = document.querySelector<HTMLElement>(".topbar");
     if (!bar) return;
     const set = () => document.documentElement.style.setProperty("--topbar-h", `${Math.round(bar.getBoundingClientRect().height)}px`);
-    set();
     const ro = new ResizeObserver(set);
     ro.observe(bar);
     return () => {

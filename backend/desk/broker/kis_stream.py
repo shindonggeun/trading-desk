@@ -27,6 +27,8 @@ and with nothing watched for ``IDLE_SEC`` the socket is closed - outside market 
 stop asking, so nothing stays subscribed overnight; with nothing watched a failing connection is
 not retried either. ``latest(ticker)`` answers only while the socket is up, the ticker subscribed
 on it and its last trade younger than ``FRESH_SEC``; anything else is None and the caller polls.
+#1230 only the owner's requests and the desk's own background work want or read it (desk.view): another
+account's request polls, and never takes a seat.
 
 Secrets: the app key and secret only go to KIS over HTTPS (``/oauth2/Approval``) for the websocket's
 approval key. KIS serves real-time data on plain ``ws://`` only, so the approval key crosses the
@@ -54,7 +56,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import httpx
 
-from .. import market_calendar, pools
+from .. import market_calendar, pools, view
 from ..token_store import Issued, TokenStore, TokenUnavailable
 
 log = logging.getLogger(__name__)
@@ -325,9 +327,12 @@ class KisStream:
         self._expected: dict[str, dict] = {}           # name -> {price, change, rate, time, at}
 
     # --- what the pages use ------------------------------------------------------------------
+    # #1230 never for a request that is not the owner's (desk.view): whether a ticker trades here at once tells
+    # which tickers other screens subscribed - the owner's among them - and its wants would take the owner's seats
+    # (MAX_WANTED, MAX_SUBS). desk.prices.ViewPrices hands such a request no stream; this is the second line.
 
     def want(self, ticker: str) -> None:
-        if market_of(ticker) is None:
+        if view.guest() or market_of(ticker) is None:
             return
         t = ticker.upper()
         if t not in self._wanted:
@@ -339,11 +344,13 @@ class KisStream:
 
     def subscribed(self, ticker: str) -> bool:
         """Subscribed on the open socket now (a trade may not have come yet)."""
-        return self.connected and ticker.upper() in self._confirmed
+        return not view.guest() and self.connected and ticker.upper() in self._confirmed
 
     def latest(self, ticker: str, max_age: float = FRESH_SEC) -> Tick | None:
         """The last trade while the socket is up and the ticker subscribed, if no older than
         ``max_age`` seconds (#257: off hours a thin ETF trades minutes apart)."""
+        if view.guest():
+            return None
         t = ticker.upper()
         tick = self._ticks.get(t) if self.subscribed(t) else None
         return tick if tick is not None and self._clock() - tick.seen <= max_age else None

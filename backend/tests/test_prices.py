@@ -923,3 +923,115 @@ def test_a_long_charts_indicators_are_built_off_the_event_loop(monkeypatch):
     chart, tile = asyncio.run(main())
     assert names[0].startswith("desk-compute") and names[1] == threading.main_thread().name, names
     assert len(chart["bars"]) == 2000 and "rsi" in chart["bars"][-1] and len(tile["bars"]) == 63
+
+
+# --- #1230 a source that does not share: many quotes at once ------------------------------------------------------
+
+class BatchBroker(LiveBroker):
+    """Lists ``listed`` (the broker's symbols); ``quotes`` answers them in one call and leaves the rest out."""
+
+    def __init__(self, listed, fail=False):
+        super().__init__()
+        self.listed, self.batch_fail, self.batches = listed, fail, []
+
+    async def quotes(self, symbols):
+        self.batches.append(list(symbols))
+        if self.batch_fail:
+            raise ConnectionError("429 too many requests")
+        return {s: (self.listed[s], "USD") for s in symbols if s in self.listed}
+
+
+class _Ticks:
+    def __init__(self, ticker):
+        self.ticker = ticker
+
+    def latest(self, ticker, max_age=60.0):
+        from desk.broker.kis_stream import Tick
+
+        return Tick(300.0, None, "2026-12-02T00:00:00+00:00") if ticker == self.ticker else None
+
+
+def test_a_private_sources_quotes_take_a_trade_then_memory_then_one_broker_call_then_yahoo():
+    broker, clock = BatchBroker({"NVDA": 190.0, "BRK.B": 480.0, "AAPL": 230.0}), Clock()
+    asked = []
+
+    def yahoo(ticker):
+        asked.append(ticker)
+        if ticker == "GONE":
+            raise ValueError("Yahoo has no price for GONE")
+        return 2500.0, "KRW"
+
+    source = PriceSource(broker, yahoo_quote=yahoo, clock=clock, stream=_Ticks("TICKED"), shared=False)
+
+    async def main():
+        kept = await source.quote("AAPL")                       # one ticker's read: kept in memory
+        got = await source.quotes(["TICKED", "AAPL", "NVDA", "BRK-B", "MISSING", "^KS11", "GONE", "NVDA"])
+        again = await source.quotes(["NVDA", "BRK-B", "MISSING"])
+        return kept, got, again
+
+    kept, got, again = asyncio.run(main())
+    assert list(got) == ["TICKED", "AAPL", "NVDA", "BRK-B", "MISSING", "^KS11", "GONE"]
+    assert got["TICKED"].source == "kis" and got["AAPL"] is kept and broker.calls == 1
+    assert broker.batches == [["NVDA", "BRK.B", "MISSING", "GONE"]]          # one call; ^KS11 is no broker's
+    assert {t: (got[t].price, got[t].source) for t in ("NVDA", "BRK-B")} == {"NVDA": (190.0, "toss"),
+                                                                            "BRK-B": (480.0, "toss")}
+    assert {t: (got[t].price, got[t].source) for t in ("MISSING", "^KS11")} == {"MISSING": (2500.0, "yahoo"),
+                                                                              "^KS11": (2500.0, "yahoo")}
+    assert isinstance(got["GONE"], ValueError)                                # its own failure, the rest stand
+    assert sorted(asked) == ["GONE", "MISSING", "^KS11"]
+    assert [again[t] for t in again] == [got["NVDA"], got["BRK-B"], got["MISSING"]]   # from memory
+    assert len(broker.batches) == 1
+
+
+def test_a_failed_broker_call_falls_back_to_yahoo_for_each_ticker():
+    broker = BatchBroker({"NVDA": 190.0}, fail=True)
+    source = PriceSource(broker, yahoo_quote=lambda t: (100.0, "USD"), clock=Clock(), shared=False)
+    got = asyncio.run(source.quotes(["NVDA", "AAPL"]))
+    assert {t: q.source for t, q in got.items()} == {"NVDA": "yahoo", "AAPL": "yahoo"}
+    assert broker.batches == [["NVDA", "AAPL"]]
+
+
+def test_prime_reads_a_private_sources_board_in_one_call_and_the_shared_source_not_at_all():
+    shared_broker, own_broker = BatchBroker({"NVDA": 190.0, "AAPL": 230.0}), BatchBroker({"NVDA": 190.0, "AAPL": 230.0})
+    shared = PriceSource(shared_broker, yahoo_quote=_yahoo()[0], clock=Clock())
+    own = PriceSource(own_broker, yahoo_quote=pytest.fail, clock=Clock(), shared=False)
+
+    async def main():
+        await shared.prime(["NVDA", "AAPL"])
+        await own.prime(["NVDA", "AAPL", "^KS11"])               # an index is no broker's: left to its own read
+        return [await own.quote(t) for t in ("NVDA", "AAPL")]
+
+    got = asyncio.run(main())
+    assert shared_broker.batches == [] and shared_broker.calls == 0
+    assert own_broker.batches == [["NVDA", "AAPL"]] and own_broker.calls == 0     # the quotes after it: memory
+    assert [q.price for q in got] == [190.0, 230.0]
+
+
+def test_the_shared_sources_quotes_are_each_its_own_read():
+    broker = BatchBroker({"NVDA": 190.0})
+    got = asyncio.run(PriceSource(broker, yahoo_quote=_yahoo()[0], clock=Clock()).quotes(["NVDA", "AAPL"]))
+    assert broker.batches == [] and broker.calls == 2
+    assert {t: q.source for t, q in got.items()} == {"NVDA": "toss", "AAPL": "toss"}
+
+
+def test_a_private_source_calls_the_broker_two_at_a_time():
+    class SlowBroker(LiveBroker):
+        def __init__(self):
+            super().__init__()
+            self.now = self.most = 0
+
+        async def quote(self, symbol):
+            self.now += 1
+            self.most = max(self.most, self.now)
+            await asyncio.sleep(0.02)
+            self.now -= 1
+            return await super().quote(symbol)
+
+    broker = SlowBroker()
+    source = PriceSource(broker, yahoo_quote=_yahoo()[0], clock=Clock(), shared=False)
+
+    async def main():
+        await asyncio.gather(*(source.quote(t) for t in ("A", "B", "C", "D", "E")))
+
+    asyncio.run(main())
+    assert broker.calls == 5 and broker.most == prices_mod.PRIVATE_BROKER_PARALLEL

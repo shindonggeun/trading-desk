@@ -322,6 +322,34 @@ def test_only_reads_inside_a_request_mark(redis):
         demand.SCREEN.reset(token)
 
 
+def test_a_guests_request_marks_nothing_the_owners_does(redis):
+    """#1230 a request that is not the owner's (desk.view) marks nothing: which keys the collector keeps would tell
+    another account what it reads, and its marks would crowd the owner's out of MAX_KEYS. The owner's do."""
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from desk import view
+
+    async def read(request):
+        if request.query_params.get("owner"):
+            with view.as_owner():                     # what desk.api's session check does for the owner
+                demand.want("quote", request.query_params["t"])
+        else:
+            demand.want("quote", request.query_params["t"])
+        return JSONResponse({})
+
+    demand.configure("api")
+    app = Starlette(routes=[Route("/q", read)])
+    app.add_middleware(view.Requests)
+    app.add_middleware(demand.ScreenReads)
+    with TestClient(app) as client:
+        client.get("/q", params={"t": "NVDA"})
+        client.get("/q", params={"t": "AAPL", "owner": "1"})
+    assert set(demand._seen) == {("quote", "AAPL")}
+
+
 def test_a_flush_lost_to_a_redis_outage_is_written_once_redis_is_back(redis, monkeypatch, clock):
     demand.configure("api")
     demand.want("quote", "005930")

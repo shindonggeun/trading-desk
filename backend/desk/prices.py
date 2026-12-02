@@ -7,6 +7,10 @@ rate limit however many tabs are open.
 
 Tickers here are what TradingAgents reads (005930.KS, NVDA, BRK-B); the broker gets
 its own symbol (005930, NVDA, BRK.B).
+
+#1230 what one screen read is never another account's answer: the desk's ``prices`` is a ViewPrices - the
+owner's requests and the desk's own background work read the shared source (the KIS feed, the shared tier,
+demand marks, the market stream), any other request a guest source of its own (``shared=False``; desk.view).
 """
 
 from __future__ import annotations
@@ -15,20 +19,23 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as clock_time
 
-from . import demand, market_bus, market_calendar, pools, shared_cache
+from . import demand, market_bus, market_calendar, pools, shared_cache, view
 from .broker.base import Bar, Broker
 from .indicators import WARMUP, annotate, normalize
 from .single_flight import Flights
 
 log = logging.getLogger(__name__)
 
+# #1230 a source that does not share (the guests' requests) calls the broker this many at a time: its reads share
+# no cache with the owner's, and the broker's rate limit (Toss' 429 cooldown) is the whole process's
+PRIVATE_BROKER_PARALLEL = 2
 QUOTE_TTL_SEC = 10.0
 DEMAND_TTL_SEC = 30.0  # #689 desk.demand: the collector shares a quote this long, the api takes one this old
 # #994 a refresh_quotes call waits this share of desk.demand.HANDLER_SEC (from its start) for the reads under way
@@ -398,10 +405,16 @@ def close_tail(history: list[Bar], daily: list[Bar], minutes: int, now: datetime
 
 class PriceSource:
     def __init__(self, broker: Broker, yahoo_quote=None, yahoo_candles=None,
-                 clock=time.monotonic, stream=None) -> None:
+                 clock=time.monotonic, stream=None, *, shared: bool = True) -> None:
         self.broker = broker
         # desk.broker.kis_stream.KisStream or None: a subscribed ticker's last trade wins
         self.stream = stream
+        # #1230 False: this source's reads stay its own - no demand mark (desk.demand), no shared tier (Redis)
+        # read or write, no market stream publish; only its own memory, and the broker PRIVATE_BROKER_PARALLEL at a
+        # time (the guests' requests: desk.view)
+        self.shared = shared
+        self._broker_gate: asyncio.Semaphore | None = None     # per loop, as _refresh_gate
+        self._broker_loop: asyncio.AbstractEventLoop | None = None
         # Looked up at call time when not injected, so tests can keep Yahoo off the network.
         self._yahoo_quote = yahoo_quote or (lambda *args: globals()["yahoo_quote"](*args))
         self._yahoo_candles = yahoo_candles or (lambda *args: globals()["yahoo_candles"](*args))
@@ -432,6 +445,82 @@ class PriceSource:
             return cached[1]
         return await self._quote_reads.run(ticker, lambda: self._read_quote(ticker))
 
+    async def quotes(self, tickers: list[str]) -> dict[str, Quote | BaseException]:
+        """#1230 many tickers' quotes: ticker -> its Quote, or its own failure (what quote() would raise).
+
+        A source that does not share reads them together: a KIS trade, else its memory (QUOTE_TTL_SEC), else
+        one broker call (Broker.quotes) for the rest, else Yahoo for each one the broker left out or a broker
+        call that failed - kept in its memory as quote() keeps them. The shared source reads each through quote(),
+        so a batch never goes around its flights, the shared tier or its demand marks."""
+        names = list(dict.fromkeys(tickers))
+        if self.shared:
+            got = await asyncio.gather(*(self.quote(t) for t in names), return_exceptions=True)
+            return dict(zip(names, got, strict=True))
+        out: dict[str, Quote | BaseException] = {}
+        missing: list[str] = []
+        for ticker in names:
+            tick = self.stream.latest(ticker) if self.stream is not None else None
+            cached = self._quotes.get(ticker)
+            if tick is not None:
+                out[ticker] = kis_quote(ticker, tick)
+            elif cached and self._clock() - cached[0] < QUOTE_TTL_SEC:
+                out[ticker] = cached[1]
+            else:
+                missing.append(ticker)
+        by_symbol: dict[str, list[str]] = {}       # the broker's symbol -> its tickers (BRK-B, BRK.B: one symbol)
+        for ticker in missing:
+            if not off_broker(ticker):
+                by_symbol.setdefault(broker_symbol(ticker), []).append(ticker)
+        read: dict[str, tuple[float, str | None]] = {}
+        if by_symbol:
+            try:
+                async with self._broker_call():
+                    read = await self.broker.quotes(list(by_symbol))
+            except Exception as exc:  # noqa: BLE001 - every one falls back to Yahoo, as quote()'s miss does
+                log.info("broker quotes for %d symbols failed, using Yahoo: %s", len(by_symbol), type(exc).__name__)
+        for symbol, names_of in by_symbol.items():
+            if symbol in read:
+                price, currency = read[symbol]
+                for ticker in names_of:
+                    out[ticker] = self._keep(Quote(ticker, _tidy(price), currency, self.broker.name, _now()))
+        rest = [t for t in missing if t not in out]
+        found = await asyncio.gather(*(self._yahoo_read(t) for t in rest), return_exceptions=True)
+        for ticker, got in zip(rest, found, strict=True):
+            out[ticker] = got if isinstance(got, BaseException) else self._keep(got)
+        return out
+
+    async def prime(self, tickers: list[str]) -> None:
+        """#1230 ahead of reading several tickers' quotes one at a time (the quote board): a source that does not
+        share reads the broker's ones it does not hold in one call (quotes()), so the reads after it find them
+        in its memory - a 30-ticker board is one broker call, not 30. A failure stays with each ticker's own
+        read. The shared source does nothing: its reads share the KIS feed, the shared tier and the collector's
+        batch."""
+        if self.shared:
+            return
+        names = [t for t in dict.fromkeys(tickers) if not off_broker(t)]
+        if names:
+            await self.quotes(names)
+
+    def _keep(self, quote: Quote) -> Quote:
+        _remember(self._quotes, quote.ticker, (self._clock(), quote), QUOTE_TTL_SEC, self._clock)
+        return quote
+
+    async def _yahoo_read(self, ticker: str) -> Quote:
+        price, currency = await pools.run(pools.SOURCE, pools.yahoo, self._yahoo_quote, ticker)
+        return Quote(ticker, _tidy(price), currency, "yahoo", _now())
+
+    @asynccontextmanager
+    async def _broker_call(self) -> AsyncIterator[None]:
+        """#1230 a broker call of a source that does not share: PRIVATE_BROKER_PARALLEL at a time (per loop)."""
+        if self.shared:
+            yield
+            return
+        loop = asyncio.get_running_loop()
+        if self._broker_loop is not loop:
+            self._broker_gate, self._broker_loop = asyncio.Semaphore(PRIVATE_BROKER_PARALLEL), loop
+        async with self._broker_gate:
+            yield
+
     async def refresh_quote(self, ticker: str) -> None:
         """#689 the collector's ``demand`` job (desk.demand.serve): a quote the api's screens read, from the broker,
         shared for DEMAND_TTL_SEC. Never reads the shared tier (it would read its own value back) and never falls
@@ -451,8 +540,9 @@ class PriceSource:
             price, currency = await self.broker.quote(broker_symbol(ticker))
             quote = Quote(ticker, _tidy(price), currency, self.broker.name, _now())   # fetched_at: this read
             _remember(self._quotes, ticker, (self._clock(), quote), QUOTE_TTL_SEC, self._clock)
-            await shared_cache.aput(SHARED_NS, ticker, quote.to_dict(), DEMAND_TTL_SEC)
-            market_bus.publish("quote", ticker, quote.to_dict(), quote.source)   # #690 open market streams
+            if self.shared:                  # #1230 the collector's job is the shared source's
+                await shared_cache.aput(SHARED_NS, ticker, quote.to_dict(), DEMAND_TTL_SEC)
+                market_bus.publish("quote", ticker, quote.to_dict(), quote.source)   # #690 open market streams
 
         # its own flight: joining a quote() read in flight could take a shared value and write it back as new
         await self._quote_reads.run(("demand", ticker), fetch)
@@ -532,6 +622,8 @@ class PriceSource:
             # refresh_quote's fetch, for a quote the batch read
             quote = Quote(ticker, _tidy(price), currency, self.broker.name, _now())   # fetched_at: this read
             _remember(self._quotes, ticker, (self._clock(), quote), QUOTE_TTL_SEC, self._clock)
+            if not self.shared:              # #1230 the collector's job is the shared source's
+                return
             async with gate:
                 await shared_cache.aput(SHARED_NS, ticker, quote.to_dict(), DEMAND_TTL_SEC)
             market_bus.publish("quote", ticker, quote.to_dict(), quote.source)   # #690 open market streams
@@ -548,10 +640,11 @@ class PriceSource:
     async def _read_quote(self, ticker: str) -> Quote:
         # #689 a quote another process (collector · analyst · api) read in the last QUOTE_TTL_SEC - in the api of
         # split roles (desk.demand) up to DEMAND_TTL_SEC: the collector keeps fresh what the api marks here, on
-        # every read past the tick and memory (a hit too - marking only misses would stop the collection)
-        if not off_broker(ticker):
+        # every read past the tick and memory (a hit too - marking only misses would stop the collection).
+        # #1230 a source that does not share neither marks, nor reads or writes the shared tier, nor publishes
+        if self.shared and not off_broker(ticker):
             demand.want(SHARED_NS, ticker)
-        hit = await shared_cache.aget(SHARED_NS, ticker)
+        hit = await shared_cache.aget(SHARED_NS, ticker) if self.shared else None
         if hit is not None:
             quote = _shared_quote(ticker, hit[0])
             if quote is not None and hit[1] <= (DEMAND_TTL_SEC if demand.enabled() else QUOTE_TTL_SEC):
@@ -563,19 +656,20 @@ class PriceSource:
         try:
             if off_broker(ticker):
                 raise NotImplementedError
-            price, currency = await self.broker.quote(broker_symbol(ticker))
+            async with self._broker_call():
+                price, currency = await self.broker.quote(broker_symbol(ticker))
             quote = Quote(ticker, _tidy(price), currency, self.broker.name, _now())
         except Exception as exc:  # noqa: BLE001 - any broker miss falls back to Yahoo
             if not isinstance(exc, NotImplementedError):
                 log.info("broker quote for %s failed, using Yahoo: %s", ticker, exc)
-            price, currency = await pools.run(pools.SOURCE, pools.yahoo, self._yahoo_quote, ticker)
-            quote = Quote(ticker, _tidy(price), currency, "yahoo", _now())
-        _remember(self._quotes, ticker, (self._clock(), quote), QUOTE_TTL_SEC, self._clock)
-        # the collector's own reads (holdings) keep the collected lifetime: a 10 s write over its 30 s value
-        # would leave the api a gap before the next collection
-        await shared_cache.aput(SHARED_NS, ticker, quote.to_dict(),
-                                DEMAND_TTL_SEC if demand.serving() else QUOTE_TTL_SEC)
-        market_bus.publish("quote", ticker, quote.to_dict(), quote.source)   # #690 open market streams
+            quote = await self._yahoo_read(ticker)
+        self._keep(quote)
+        if self.shared:
+            # the collector's own reads (holdings) keep the collected lifetime: a 10 s write over its 30 s value
+            # would leave the api a gap before the next collection
+            await shared_cache.aput(SHARED_NS, ticker, quote.to_dict(),
+                                    DEMAND_TTL_SEC if demand.serving() else QUOTE_TTL_SEC)
+            market_bus.publish("quote", ticker, quote.to_dict(), quote.source)   # #690 open market streams
         return quote
 
     async def candles(self, ticker: str, interval: str = "1d", count: int = 120,
@@ -587,7 +681,7 @@ class PriceSource:
             raise ValueError(f"interval must be one of {INTERVALS}")
         indicators = normalize(indicators)
         count = min(max(count, 1), MAX_COUNT)
-        if (interval == "1m" and count <= BROKER_MAX_COUNT and is_krx(ticker) and not _FILLING.get()
+        if (self.shared and interval == "1m" and count <= BROKER_MAX_COUNT and is_krx(ticker) and not _FILLING.get()
                 and demand.enabled() and demand.SCREEN.get() and krx_minutes_move()):
             # #689 a screen reading a KRX ticker's 1-minute bars on and on (the live chart every few seconds, a 1m
             # chart) keeps them collected - every read, a memory hit too. Not the 5m-240m charts' tail (_fill_krx):
@@ -804,13 +898,14 @@ class PriceSource:
         """The broker's last ``count`` bars, and (when they were read, their age in seconds) - None: read now.
         #689 a KRX ticker's 1-minute bars in the api of split roles (desk.demand) are cut from the BROKER_MAX_COUNT
         the collector shares (refresh_minutes; ``candles`` marks them) while they live - a miss or Redis down
-        reads the broker as before."""
-        if interval == "1m" and is_krx(ticker) and demand.enabled():
+        reads the broker as before. #1230 a source that does not share reads the broker."""
+        if self.shared and interval == "1m" and is_krx(ticker) and demand.enabled():
             hit = await shared_cache.aget(MINUTES_NS, ticker)
             shared = _shared_minutes(hit[0], self.broker.name) if hit is not None else None
             if shared is not None and hit[1] <= MINUTES_TTL_SEC:
                 return shared[1][-count:], (shared[0], hit[1])
-        return await self.broker.candles(broker_symbol(ticker), interval, count), None
+        async with self._broker_call():
+            return await self.broker.candles(broker_symbol(ticker), interval, count), None
 
     async def refresh_minutes(self, ticker: str) -> None:
         """#689 the collector's ``demand`` job for MINUTES_NS: a KRX ticker's last BROKER_MAX_COUNT 1-minute bars from
@@ -823,7 +918,62 @@ class PriceSource:
         if not bars:
             raise ValueError("no bars")
         value = {"source": self.broker.name, "at": _now(), "bars": [_minute_dict(b) for b in bars]}
-        await shared_cache.aput(MINUTES_NS, ticker, value, MINUTES_TTL_SEC)
+        if self.shared:                      # #1230 the collector's job is the shared source's
+            await shared_cache.aput(MINUTES_NS, ticker, value, MINUTES_TTL_SEC)
+
+
+class ViewPrices:
+    """#1230 the desk's prices as the work in hand may see them (desk.view): ``main`` - the shared source (the KIS
+    feed, the shared tier, demand marks, the market stream) - for the owner's requests and the desk's own
+    background work; ``guest`` - a source that does not share (``shared=False``, no stream) - for every other
+    request. A KIS trade or a cached quote another screen made would tell a guest which tickers the desk reads:
+    the owner's holdings and subscriptions among them (docs/security.md §3).
+
+    Every method picks its source when called, so one taken at start (``getattr(prices, "candles")``) rides the
+    caller's view too; so do ``stream`` (None for a guest: no KIS trade, no want - desk.live.watch, the quote
+    board's off-hours trades) and any other attribute."""
+
+    def __init__(self, main: PriceSource, guest: PriceSource) -> None:
+        if guest.shared or guest.stream is not None:
+            raise ValueError("the guest source must neither share nor stream")
+        self.main, self.guest = main, guest
+
+    def source(self) -> PriceSource:
+        """The source the work in hand reads."""
+        return self.guest if view.guest() else self.main
+
+    @property
+    def stream(self):
+        return self.source().stream
+
+    @property
+    def broker(self) -> Broker:
+        return self.source().broker
+
+    async def quote(self, ticker: str) -> Quote:
+        return await self.source().quote(ticker)
+
+    async def quotes(self, tickers: list[str]) -> dict[str, Quote | BaseException]:
+        return await self.source().quotes(tickers)
+
+    async def prime(self, tickers: list[str]) -> None:
+        await self.source().prime(tickers)
+
+    async def candles(self, ticker: str, interval: str = "1d", count: int = 120,
+                      indicators: tuple[str, ...] = ()) -> dict:
+        return await self.source().candles(ticker, interval, count, indicators)
+
+    def __getattr__(self, name: str):
+        if name.startswith("__") or name in ("main", "guest"):
+            raise AttributeError(name)
+        if not callable(getattr(self.main, name)):
+            return getattr(self.source(), name)
+
+        def picked(*args, **kwargs):
+            return getattr(self.source(), name)(*args, **kwargs)
+
+        picked.__name__ = name
+        return picked
 
 
 def family_key(ticker: str, interval: str, count: int, indicators: tuple[str, ...] = ()) -> tuple:

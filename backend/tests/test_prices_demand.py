@@ -632,3 +632,41 @@ def test_what_the_api_reads_the_collector_fetches_in_one_call(redis):
     assert (served, prices) == (2, [101.5, 181.5])
     assert [sorted(b) for b in collector.batches] == [["AAPL", "NVDA"]] and collector.singles == []
     assert api_broker.calls == 2                                     # its own first reads only
+
+
+def test_a_source_that_does_not_share_marks_reads_writes_and_publishes_nothing(redis, monkeypatch):
+    """#1230 a guest's source (desk.view): what the collector shared is not its answer, and what it reads is no
+    one else's - no demand mark (its own or a KRX minute chart's), no shared tier read or write, no market stream
+    publish - even in the api of split roles."""
+    from desk.broker import Bar
+
+    class Bars(Broker):
+        async def candles(self, symbol, interval, count):
+            self.calls += 1
+            return [Bar("2026-12-02T00:00:00+00:00", 1.0, 2.0, 0.5, 1.5, 100.0)]
+
+    published = []
+    monkeypatch.setattr(prices, "krx_minutes_move", lambda now=None: True)
+
+    async def go():
+        await _collected(monkeypatch, "AAPL")                  # the collector shared AAPL
+        await sc.aput(prices.MINUTES_NS, "005930.KS", {"source": "toss", "at": "2026-12-02T00:00:00+00:00", "bars": [
+            {"at": "2026-12-02T00:00:00+00:00", "open": 9.0, "high": 9.0, "low": 9.0, "close": 9.0, "volume": 1.0}]},
+            prices.MINUTES_TTL_SEC)
+        monkeypatch.setattr(prices.market_bus, "publish", lambda *args, **kwargs: published.append(args))
+        demand.configure("api")
+        broker = Bars(price=99.0)
+        own = PriceSource(broker, yahoo_quote=_no_yahoo, clock=Clock(), shared=False)
+        before = sc.stats()["hits"] + sc.stats()["misses"]
+        quote = await own.quote("AAPL")
+        bars = await own.candles("005930.KS", "1m", 30)
+        await own.refresh_quote("MSFT")                         # the collector's job: not this source's
+        await own.refresh_minutes("000660.KS")
+        unread = sc.stats()["hits"] + sc.stats()["misses"] == before
+        written = await sc.aget("quote", "MSFT"), await sc.aget(prices.MINUTES_NS, "000660.KS")
+        return quote, bars, unread, broker.calls, written
+
+    quote, bars, unread, calls, written = asyncio.run(go())
+    assert (quote.price, quote.source) == (99.0, "toss") and bars["bars"][-1]["close"] == 1.5 and calls == 4
+    assert unread and demand._seen == {} and published == [] and written == (None, None)
+    assert len(redis.keys("td:quote:*")) == 1                     # the collector's AAPL only

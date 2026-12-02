@@ -202,6 +202,30 @@ def test_one_answer_per_key_for_a_few_seconds_and_one_fetch_at_a_time():
     assert prices.quoted == 2
 
 
+def test_a_guest_never_takes_the_owners_cached_answer():
+    """#1230 the owner's answer carries the KIS trade and its read time: a guest's (desk.view) is its own read,
+    and the owner's cache stands."""
+    from desk import view
+
+    clock, prices = [0.0], Prices()
+    prices.q.traded_at = prices.q.fetched_at = _iso(_kst("2026-11-18T10:02:59"))
+    desk = lb.LiveBars(prices, Estimator("open"), _session("regular"), clock=lambda: clock[0],
+                       now=lambda: _kst("2026-11-18T10:03:00"))
+
+    async def guest():
+        view.GUEST.set(True)
+        return await desk.get("005930.KS", "5m")
+
+    async def go():
+        owner = await desk.get("005930.KS", "5m")
+        theirs = await asyncio.create_task(guest())
+        return owner, theirs, await desk.get("005930.KS", "5m")
+
+    owner, theirs, again = asyncio.run(go())
+    assert prices.quoted == 2 and len(prices.asked) == 2          # each view read for itself
+    assert again is owner and theirs is not owner
+
+
 @pytest.mark.parametrize(("traded", "expected"), [
     ("10:04:59", "price_only"),     # exactly five seconds old, but in a closed bucket
     ("10:05:00", "appended"),       # the first second of the new bucket

@@ -82,11 +82,12 @@ def test_a_reconnect_replays_a_live_quote_only_while_it_is_shared_anyway():
     assert stale == ["KOSPI:1d", "view"]
 
 
-def test_a_stream_that_does_not_see_reads_gets_only_its_own_feed_after_it_opened(monkeypatch):
+def test_a_stream_that_does_not_see_reads_gets_no_quote_not_even_a_feed_event(monkeypatch):
     """#1221 a quote a screen read (the owner's "내 투자", a holding watch) would tell another account that some
-    screen reads - holds - that ticker: a stream that does not see reads gets only the feed events its own
-    subscription makes (KIS trades, estimates), observed after it opened, through a gate of their own, and no
-    replay. The owner's stream gets everything as before."""
+    screen reads - holds - that ticker. #1230 so would a feed event (a KIS trade): that stream's own request
+    subscribes nothing, so a trade for its ticker is another screen's subscription. A stream that does not see
+    reads gets no quote at all - no replay, no read, no trade - and reads them over REST. The owner's stream gets
+    everything as before."""
     monkeypatch.setattr(market_bus, "FEED_GRACE_SEC", 0.0)
 
     async def go():
@@ -109,15 +110,16 @@ def test_a_stream_that_does_not_see_reads_gets_only_its_own_feed_after_it_opened
 
     replays, at_once, flags, later = _run(go())
     assert replays == (["HELD"], [])
-    # the owner's read went out at once and held the trade a second; the other stream got the trade at once
-    assert at_once == ([2.0, 4.0], [3.0, 4.0])
+    # the owner's read went out at once and held the trade a second; the other stream got nothing
+    assert at_once == ([2.0, 4.0], [])
     assert later == ([3.0], [])
-    assert flags == ([None, True], [True, True])        # the field marks a feed event, a read has none
+    assert flags == ([None, True], [])                  # the field marks a feed event, a read has none
 
 
-def test_a_feed_event_observed_before_a_stream_opened_never_reaches_it(monkeypatch):
+def test_a_feed_event_never_reaches_a_stream_that_does_not_see_reads_whenever_it_was_observed(monkeypatch):
     """#1221 a trade held in the feed gate from before a stream opened is what some other stream's subscription
-    made (a ticker already subscribed - held): the stream gets only what was observed after it opened."""
+    made (a ticker already subscribed - held). #1230 so is one observed after it opened: the stream's own request
+    subscribes nothing. Neither reaches it."""
     monkeypatch.setattr(market_bus, "FEED_GRACE_SEC", 0.0)
 
     async def go():
@@ -134,12 +136,13 @@ def test_a_feed_event_observed_before_a_stream_opened_never_reaches_it(monkeypat
         await bus.aclose()
         return held, after
 
-    assert _run(go()) == ([], [3.0])
+    assert _run(go()) == ([], [])
 
 
-def test_a_stream_that_does_not_see_reads_goes_stale_by_what_it_got_itself(monkeypatch):
+def test_a_stream_that_does_not_see_reads_stays_stale_on_quotes_and_polls_them(monkeypatch):
     """#1221 the bus's own staleness moves with the quotes screens read: a ticker fresh there would tell a stream
-    that does not see reads that someone else reads it. Its staleness is its own events'."""
+    that does not see reads that someone else reads it. Its staleness is its own events' - #1230 and it gets none,
+    a feed event included: its ``degraded`` names ``quote`` (the page polls REST) whatever the bus sees."""
     monkeypatch.setattr(market_bus, "FEED_GRACE_SEC", 0.0)
 
     async def go():
@@ -155,7 +158,7 @@ def test_a_stream_that_does_not_see_reads_goes_stale_by_what_it_got_itself(monke
 
     (owner_after_read, other_after_read), other_after_feed = _run(go())
     assert owner_after_read == [] and other_after_read == ["quote"]
-    assert other_after_feed == []
+    assert other_after_feed == ["quote"]
 
 
 def test_a_flow_key_collected_only_while_a_screen_reads_it_is_the_owners_and_replayed_only_while_fresh():
@@ -185,10 +188,11 @@ def test_a_flow_key_collected_only_while_a_screen_reads_it_is_the_owners_and_rep
     assert stale == ["KOSPI:1d"]
 
 
-def test_a_stream_that_does_not_see_reads_waits_out_the_feed_grace_and_gets_its_own_estimates_only():
+def test_a_stream_that_does_not_see_reads_gets_no_trade_and_no_estimate_past_the_feed_grace():
     """#1221 a ticker another screen subscribed already trades at once, a new one after its subscription: the
-    first FEED_GRACE_SEC is dropped so both look the same. An estimate comes only for a ticker its own stream
-    marked (a holiday the clock calls open: only another screen's read would have it collected)."""
+    first FEED_GRACE_SEC was dropped so both look the same, and an estimate came only for a ticker its own stream
+    marked. #1230 its request subscribes and marks nothing (desk.view): past the grace, and marked or not, no
+    trade and no estimate reach it."""
     async def go():
         bus = _local()
         other = bus.subscribe(("quote",), frozenset({"HELD", "FREE"}), owner=False)
@@ -203,8 +207,7 @@ def test_a_stream_that_does_not_see_reads_waits_out_the_feed_grace_and_gets_its_
         await bus.aclose()
         return early, unmarked, marked
 
-    assert market_bus.FEED_GRACE_SEC >= 3.0
-    assert _run(go()) == ([], [], [3.0])
+    assert _run(go()) == ([], [], [])
 
 
 def _drain(sub):
@@ -463,25 +466,26 @@ def test_redis_and_local_quotes_share_the_same_limit_without_relaying_received_q
 
 
 def test_a_feed_event_keeps_its_mark_over_redis_and_a_malformed_mark_is_dropped(redis_pair, monkeypatch):
-    """#1221 the collector's feed events (estimates) reach a stream that does not see reads in the api; a mark
-    that is not exactly true, or on anything but a quote, is not this app's event."""
+    """#1221 the collector's feed events (estimates) keep their mark over Redis; a mark that is not exactly true,
+    or on anything but a quote, is not this app's event. #1230 they reach the api's reading stream only."""
     monkeypatch.setattr(market_bus, "FEED_GRACE_SEC", 0.0)
 
     async def go():
         api, collector = Bus(), Bus()
         api.configure(_settings(), "api")
         collector.configure(_settings(), "collector")
+        owner = api.subscribe(("quote", "flow"), frozenset({"NVDA"}), owner=False, reads=True)
         other = api.subscribe(("quote", "flow"), frozenset({"NVDA"}), owner=False, reads=False)
         try:
             assert await _wait(lambda: api.stats()["subscribed"])
             collector.publish("quote", "NVDA", {"price": 1}, "kis", feed=True)
-            event = await asyncio.wait_for(other.queue.get(), 3)
+            event = await asyncio.wait_for(owner.queue.get(), 3)
             dropped = api.stats()["dropped"]
             for bad in ({**event, "event_id": "a", "feed": "yes"},
                         {**event, "event_id": "b", "kind": "flow", "key": "KOSPI:1d"}):
                 await sc.publisher().publish(sc.channel("market"), sc.seal(bad))
             assert await _wait(lambda: api.stats()["dropped"] == dropped + 2)
-            assert other.queue.empty()
+            assert owner.queue.empty() and other.queue.empty()
             return event
         finally:
             await api.aclose()

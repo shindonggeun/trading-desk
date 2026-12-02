@@ -1,0 +1,103 @@
+/* #1236 pages/Settings.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.market-list { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+
+.market-list-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+.market-list-actions button:disabled { opacity: .3; border-color: transparent; }
+
+@media (max-width: 760px) {
+  .market-list-actions { gap: 4px; }
+  .market-list-actions button { min-width: 44px; min-height: 44px; }
+}
+
+.market-add { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
+
+@media (max-width: 480px) {
+  .market-add { grid-template-columns: 1fr; }
+}
+
+.push-markets { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.push-markets .push-mark { font-weight: 700; }
+
+.paper-form { display: grid; gap: 10px; }
+
+.paper-form label { display: grid; gap: 4px; }
+
+.paper-sizing { border: 1px solid var(--border); border-radius: var(--radius-s); padding: 8px 10px; display: grid; gap: 6px; margin: 0; }
+
+.paper-sizing legend { padding: 0 4px; }
+
+.paper-form .paper-radio,
+.paper-form .paper-check { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.paper-small { width: 64px; }
+
+.paper-costs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+
+.notify-channel { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: center;
+  padding: 8px 0; border-top: 1px solid var(--border); }
+
+.notify-channel .settings-actions { grid-column: 1 / -1; }
+
+.src-list,
+.src-sub,
+.src-cool { list-style: none; margin: 0; padding: 0; }
+
+.src-list { display: grid; gap: 2px; margin-top: 8px; }
+
+.src-row { display: grid; grid-template-columns: minmax(0, 1.6fr) 5.5em minmax(0, 1.4fr); gap: 2px 12px; align-items: baseline;
+  padding: 6px 0; border-bottom: 1px solid var(--border); }
+
+.src-name { min-width: 0; overflow-wrap: anywhere; }
+
+.src-part .src-name { padding-left: 1em; }
+
+.src-state { font-weight: 650; white-space: nowrap; }
+
+.src-off { opacity: .7; }
+
+.src-error { grid-column: 1 / -1; color: var(--danger); overflow-wrap: anywhere; }
+
+.src-cool-title { margin: 14px 0 4px; font-size: 1em; }
+
+.src-off-list { margin-top: 8px; }
+
+.src-cool { display: grid; gap: 4px; }
+
+@media (max-width: 480px) {
+  .src-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .src-time { grid-column: 1 / -1; }
+}
+
+.line-watch-on { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+
+.line-watch-tickers { list-style: none; margin: 0; padding: 0; }
+
+.line-watch-tickers .chip { gap: 4px; }
+
+.chip-x { background: none; border: 0; padding: 0 2px; color: var(--muted); font: inherit; cursor: pointer; }
+
+.line-watch-add { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+
+.line-watch-add > :first-child { flex: 1 1 14em; min-width: 0; }
+
+.line-watch-warn { margin: 6px 0 0; color: var(--warn); }
+
+.line-watch-recent { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
+
+.hw-loss { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.hw-loss input { width: 5.5em; }
+
+.hw-tickers { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+
+/* #1220 이름 | 최대 손실 두 칸 — 행마다 입력이 같은 x. 나머지(전체 설정 따르기 · 장세)는 아래 줄 */
+.hw-tickers li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; }
+
+.hw-ticker-on { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
+
+.hw-tickers .hw-loss { flex-wrap: nowrap; }
+
+.hw-off .hw-tickers .hw-loss { color: var(--muted); }

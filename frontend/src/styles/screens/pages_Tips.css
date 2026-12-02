@@ -1,0 +1,50 @@
+/* #1236 pages/Tips.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+@media (max-width: 760px) {
+  .tips-page { padding: 12px 16px; }
+}
+
+.tips-page { padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right)); }
+
+@media (max-width: 760px) {
+  .tips-page { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+}
+
+.tip-card.tip-on { border-color: var(--warn); }
+
+.tip-card.tip-focus { outline: 2px solid var(--accent, var(--warn)); outline-offset: 2px; }
+
+.tip-table-wrap { overflow-x: auto;
+  /* #1220 넘칠 때만 보이는 가장자리 그림자(덮개는 내용과 함께, 그림자는 상자에 붙어 움직인다) */
+  background:
+    linear-gradient(to right, var(--surface) 30%, transparent) left / 20px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 30%, transparent) right / 20px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / .22), transparent) left / 8px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / .22), transparent) right / 8px 100% no-repeat scroll; }
+
+.tip-table { width: 100%; border-collapse: collapse; }
+
+.tip-table th:first-child { text-align: left; }
+
+.tip-exc { margin: 0; padding-left: 1.1em; }
+
+.trend-more[open] > summary { display: none; }
+
+.trend-guide > summary h3 { display: inline; }
+
+.term-q { margin-left: 2px; width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1px solid var(--border); background: none;
+  color: var(--muted); font-size: 11px; line-height: 14px; cursor: help; vertical-align: 1px; }
+
+@media (max-width: 720px) {
+  .trend-rows,
+.trend-guide-cols { grid-template-columns: 1fr; }
+}
+
+.tip-gaps li { margin: 2px 0; }
+
+@media (max-width: 480px) {
+  .tip-table th { white-space: normal; vertical-align: bottom; }
+  .tip-table th,
+.tip-table td { padding: 3px 4px; }
+  .tip-table td .muted { display: block; }
+}

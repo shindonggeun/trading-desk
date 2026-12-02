@@ -1,0 +1,18 @@
+/* #1236 pages/WeeklyMap.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+@media (max-width: 760px) {
+  .wm-chart { height: 220px; }
+}
+
+.wm-charts { margin-left: auto; }
+
+/* #229 주간 지도 — 다른 종목 검색 · 즐겨찾기 종목 */
+.wm-tools { display: grid; gap: 8px; }
+
+.wm-search { display: flex; gap: 8px; align-items: stretch; }
+
+.wm-fav { display: flex; align-items: center; gap: 6px; }
+
+.wm-fav-title { margin: 4px 0 0; }
+
+.wm-todo { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); }

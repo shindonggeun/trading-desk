@@ -1,3 +1,4 @@
+import "../styles/screens/pages_FuturesView.css"; // #1236 이 화면만 쓰는 전역 규칙 — 다른 import 보다 먼저(원래 순서 유지)
 import {
   CandlestickSeries, ColorType, createChart, HistogramSeries, LineStyle,
   type IChartApi, type IPriceLine, type ISeriesApi, type UTCTimestamp,

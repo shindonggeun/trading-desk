@@ -1,0 +1,28 @@
+/* #1236 pages/Review.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+@media (max-width: 640px) {
+  table.review-table td.review-toggle { display: block; }
+  table.review-table tr.open td.review-toggle { grid-column: 1 / -1; text-align: right; }
+}
+
+.review-pnl { grid-column: span 2; }
+
+.review-plan:hover span:first-child { text-decoration: underline; }
+
+@media (max-width: 760px) {
+  .review-title { align-items: flex-start; }
+  .review-pnl { grid-column: 1 / -1; }
+}
+
+@media (max-width: 640px) {
+  .review-table.stack-table tr { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .review-table.stack-table td[data-label="체결가"],
+.review-table.stack-table td[data-label="계획과"],
+.review-table.stack-table td[data-label="진입가 대비"],
+.review-table.stack-table td[data-label="이후 결과"],
+.review-table.stack-table td[data-label="실현 손익"] { grid-column: span 2; }
+}
+
+@media (hover: none) {
+  .review-table tbody tr:hover { background: none; }
+}

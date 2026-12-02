@@ -1,3 +1,4 @@
+import "../styles/screens/pages_RunView.css"; // #1236 이 화면만 쓰는 전역 규칙 — 다른 import 보다 먼저(원래 순서 유지)
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { followRun } from "../api";
 import AgentRail from "../components/AgentRail";

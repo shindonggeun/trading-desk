@@ -1,0 +1,5 @@
+/* #1236 components/HalvingBrief.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.hv-brief:hover { background: var(--surface-2); }
+
+.hv-brief-more { margin-left: auto; color: var(--muted); }

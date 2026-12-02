@@ -1,0 +1,13 @@
+/* #1236 components/RecentRuns.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.recent-run:hover { background: var(--surface-2); }
+
+.recent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.recent-buy .recent-opinion { color: var(--long); }
+
+.recent-sell .recent-opinion { color: var(--short); }
+
+.recent-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.run-queue-detail { color: var(--muted); white-space: normal; }

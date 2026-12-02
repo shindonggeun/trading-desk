@@ -1,0 +1,24 @@
+/* #1236 pages/MiniWindow.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.mini-quiet { filter: grayscale(1); }
+
+.mini-quiet .mini-alert,
+.mini-quiet .mini-name { font-weight: 400; }
+
+.mini-strip .mini-items > li { flex-shrink: 0; }
+
+.mini-muted { color: var(--muted); }
+
+.mini-tools button:hover,
+.mini-tools button[aria-pressed="true"] { color: var(--text); }
+
+.mini-tone { font-weight: 600; }
+
+.mini-tone.tone-positive { color: var(--ok); }
+
+.mini-tone.tone-caution { color: var(--warn); }
+
+.mini-tone.tone-warning { color: var(--danger); }
+
+.mini-tone.tone-neutral,
+.mini-tone.sev-info { color: var(--muted); }

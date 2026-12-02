@@ -1,0 +1,27 @@
+/* #1236 pages/FuturesView.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+.fv-card { display: grid; gap: 10px; min-width: 0; }
+
+.fv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+
+.fv-title { margin: 0; font-size: 1.1rem; flex: 1 1 100%; }
+
+.fv-head .chip .muted { margin-left: 5px; }
+
+/* 세션 이름과 시간 사이(inline-flex 라 공백이 사라진다) */
+.fv-quote { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+
+.fv-price { font-size: 1.8rem; font-weight: 800; }
+
+.fv-stats { display: flex; flex-wrap: wrap; gap: 2px 12px; flex-basis: 100%; }
+
+.fv-chart-wrap { position: relative; }
+
+.fv-chart { height: 440px; min-width: 0; }
+
+.fv-chart-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; pointer-events: none; }
+
+@media (max-width: 760px) {
+  .fv-chart { height: 320px; }
+  .fv-price { font-size: 1.5rem; }
+}

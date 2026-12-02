@@ -1,0 +1,28 @@
+/* #1236 pages/Live.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
+
+/* 실시간 화면은 기본이 큰 차트 */
+.live-chart-box { height: max(420px, calc(100dvh - 330px)); }
+
+@media (max-width: 600px) {
+  .live-chart-box { height: max(320px, calc(100dvh - 300px)); }
+}
+
+@media (max-width: 760px) {
+  .qb-x::after { content: ""; position: absolute; inset: -8px; }
+}
+
+.board-chart { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+
+.bc-box { min-width: 0; }
+
+.bc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+.bc-box { height: max(360px, calc(100dvh - 420px)); }
+
+.bc-note { margin: 0; }
+
+@media (max-width: 600px) {
+  .bc-box { height: 320px; }
+}
+
+.qb-reason { color: var(--warn); line-height: 1.35; }

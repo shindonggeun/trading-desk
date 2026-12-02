@@ -18,6 +18,10 @@ def _blocker(seconds: float) -> None:
     time.sleep(seconds)                     # a synchronous call on the loop - what the monitor must catch
 
 
+def _library_work():
+    return sys._getframe()                  # stands for code outside desk/ (FastAPI's encoder, a library)
+
+
 def test_a_blocking_call_on_the_loop_is_measured_and_named(caplog):
     lag = loop_lag.LoopLag(interval=0.01, stall_ms=200, poll=0.01)
 
@@ -76,6 +80,42 @@ def test_the_site_is_the_innermost_frame_of_this_package():
     site = loop_lag.site_of(outer())
     assert site.startswith("pretend_module.py:") and site.endswith(" inner")
     assert loop_lag.site_of(None) == "?"
+
+
+def test_a_library_frame_under_this_package_is_named_after_it():
+    # #1249 a desk middleware's ``await self.app(...)`` alone named a stall in FastAPI's encoding the same place
+    def middleware():
+        return _library_work()
+
+    path = os.path.join(loop_lag._PACKAGE, "pretend_middleware.py")
+    pretend = types.FunctionType(middleware.__code__.replace(co_filename=path), {"_library_work": _library_work})
+    site = loop_lag.site_of(pretend())
+    desk_part, library_part = site.split(" < ")
+    assert desk_part.startswith("pretend_middleware.py:") and desk_part.endswith(" middleware")
+    assert library_part.startswith("test_loop_lag.py:") and library_part.endswith(" _library_work")
+
+
+def test_a_stall_under_the_screen_middleware_names_what_held_the_loop(caplog):
+    # the real chain: ScreenReads (desk/demand.py) over an app that blocks in code outside this package
+    from desk import demand
+
+    lag = loop_lag.LoopLag(interval=0.01, stall_ms=200, poll=0.01)
+
+    async def blocking_app(scope, receive, send):
+        _blocker(0.5)
+
+    async def scenario():
+        task = asyncio.create_task(lag.run())
+        await asyncio.sleep(0.1)
+        await demand.ScreenReads(blocking_app)({"type": "http"}, None, None)
+        await asyncio.sleep(0.15)
+        task.cancel()
+
+    with caplog.at_level(logging.WARNING, logger="desk.loop_lag"):
+        asyncio.run(scenario())
+    site = next(x["site"] for x in lag.stats()["sites"] if "_blocker" in x["site"])
+    assert site.startswith("demand.py:") and " < test_loop_lag.py:" in site and site.endswith(" _blocker")
+    assert any(site in r.getMessage() for r in caplog.records)                # the warning says the same place
 
 
 def test_a_slow_request_log_ends_with_the_loop_wait(caplog):

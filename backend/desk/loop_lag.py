@@ -48,15 +48,19 @@ def _pct(values: list[float], q: float) -> float:
 
 def site_of(frame) -> str:
     """The innermost frame of this package (``module.py:line function``) on ``frame``'s stack, else the
-    innermost frame itself - where the loop thread stood."""
+    innermost frame itself - where the loop thread stood.
+
+    #1249 when the loop stood outside this package under one of its frames, that innermost frame follows
+    (``demand.py:321 __call__ < encoders.py:300 jsonable_encoder``): a middleware's ``await self.app(...)``
+    alone named every stall in FastAPI's response encoding, Starlette or a library the same place."""
     first = None
     f = frame
     while f is not None:
         code = f.f_code
         here = f"{os.path.basename(code.co_filename)}:{f.f_lineno} {code.co_name}"
-        first = first or here
         if os.path.dirname(os.path.abspath(code.co_filename)).startswith(_PACKAGE):
-            return here
+            return here if first is None else f"{here} < {first}"
+        first = first or here
         f = f.f_back
     return first or "?"
 

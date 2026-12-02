@@ -2249,7 +2249,7 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .dash-columns { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .dash-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 @media (min-width: 1280px) {
-  .dashboard.dashboard-v2 { max-width: 1680px; gap: 14px; }
+  .dashboard.dashboard-v2 { gap: 14px; }   /* 최대 폭은 #1220 화면 틀(--page-max) */
   .dash-columns .dash-head, .dash-grid-wide .dash-head { margin-bottom: 6px; }
   .dash-columns .dash-title, .dash-grid-wide .dash-title { font-size: 14px; }
   .dash-columns .dash-body-inner > .card, .dash-grid-wide .dash-body-inner > .card { padding: 12px; }
@@ -3160,8 +3160,9 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .app-main > :is(.paper-page, .futures-view, .kr-flow-board, .market-watchboard) { padding-top: 16px; padding-bottom: 24px; }
 .app-main > .chips { padding-top: 16px; }
 .app-main > .chips + .page { padding-top: 12px; }
-/* 대시보드 · 차트 목록은 넓은 창에서 더 넓게(#464 의 바깥 1680px) — 변수만 바꾸면 도움말 카드 · 안내 띠도 같은 폭을 따른다 */
-@media (min-width: 1280px) { .shell:has(.app-main > :is(.dashboard, .charts-page)) { --page-max: 1640px; } }
+/* 대시보드 · 차트 목록은 1320 틀이 양옆을 크게 비우는 넓은 창(1720px~)에서 #464 의 넓은 폭(바깥 1680px)으로.
+   변수만 바꾸므로 도움말 카드 · 안내 띠도 같은 폭을 따른다. 그보다 좁은 창에선 모든 화면이 같은 선(1440 에서 x=60) */
+@media (min-width: 1720px) { .shell:has(.app-main > :is(.dashboard, .charts-page)) { --page-max: 1640px; } }
 /* 설정: 가운데 정렬 대신 도움말 카드와 같은 왼쪽 선에서 */
 .app-main > .settings { justify-content: start; }
 @media (max-width: 480px) {

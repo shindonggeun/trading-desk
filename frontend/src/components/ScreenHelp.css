@@ -4,15 +4,12 @@
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 14px;
   align-items: center;
-  margin: 12px max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+  /* #1220 화면 본문과 같은 바깥 여백 · 최대 폭(styles.css 의 --page-gutter · --page-max). 창이 넓으면 그 폭으로 가운데 */
+  margin: 12px max(var(--page-gutter), env(safe-area-inset-right), (100% - var(--page-max)) / 2) 0 max(var(--page-gutter), env(safe-area-inset-left), (100% - var(--page-max)) / 2);
   padding: 10px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
-}
-
-@media (min-width: 1352px) {
-  .screen-help { max-width: 1320px; margin-inline: auto; }
 }
 
 .screen-help-summary {

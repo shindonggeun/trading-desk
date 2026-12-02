@@ -29,6 +29,9 @@
   --team-portfolio: #d48aa8;
   --team-system: #8c939d;
   --radius: 8px;          /* 카드 */
+  /* #1220 화면 틀: 머리줄 · 도움말 카드 · 본문이 같은 바깥 여백과 최대 폭을 쓴다 */
+  --page-gutter: 20px;
+  --page-max: 1320px;
   --radius-s: 5px;        /* 버튼 · 입력 · 세그먼트 */
   --fs-xs: 11px;
   --fs-s: 12px;
@@ -130,7 +133,8 @@ input[type=checkbox], input[type=radio] { width: auto; accent-color: var(--text)
 .topbar-right .logout:hover { color: var(--text); }
 /* #451 헤더 아래 안내: 연결 없음 · 앱으로 설치(닫으면 기억) */
 .app-notice {
-  margin: 8px max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left));
+  /* #1220 화면 본문과 같은 선 — 창이 넓으면 --page-max 폭으로 가운데 */
+  margin: 8px max(var(--page-gutter), env(safe-area-inset-right), (100% - var(--page-max)) / 2) 0 max(var(--page-gutter), env(safe-area-inset-left), (100% - var(--page-max)) / 2);
   padding: 8px 12px; border-radius: 8px; font-size: 13px; line-height: 1.5;
 }
 .app-notice.notice-info { background: var(--surface-2); color: var(--text); }
@@ -754,11 +758,15 @@ a.mb-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px;
 .settings { gap: 16px; }
 .market-list { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
 .market-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.market-list-actions { display: flex; gap: 10px; flex-shrink: 0; }
-/* #433 휴대폰: ↑ ↓ · 빼기 탭 영역 */
+.market-list-actions { display: flex; gap: 6px; flex-shrink: 0; }
+/* #1220 ↑ ↓ · 빼기: 밑줄 글자 대신 테두리 있는 버튼 — 데스크톱 28px, 휴대폰 44px 탭 영역. 끝에 닿은 화살표는 흐리고 테두리를 지운다 */
+.market-list-actions button { min-width: 28px; min-height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-s);
+  color: var(--text); text-decoration: none; display: inline-grid; place-items: center; }
+.market-list-actions button:hover:not(:disabled) { background: var(--surface-2); }
+.market-list-actions button:disabled { opacity: .3; border-color: transparent; }
 @media (max-width: 760px) {
   .market-list-actions { gap: 4px; }
-  .market-list-actions button { min-width: 36px; min-height: 36px; padding: 0 6px; }
+  .market-list-actions button { min-width: 44px; min-height: 44px; }
 }
 .market-add { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
 @media (max-width: 480px) { .mb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .market-add { grid-template-columns: 1fr; } }
@@ -1881,6 +1889,13 @@ a.wmb-row:hover { border-color: var(--accent); }
   box-shadow: 0 6px 18px rgb(0 0 0 / .3); transition: transform .15s ease; }
 .cw-launcher:hover { transform: scale(1.05); }
 .cw-launcher[hidden] { display: none; }
+/* #1220 휴대폰에서 아래로 스크롤하는 동안 내려 둔다(ChatWidget). 버튼을 올려 둔 화면(분석 탭 막대 위 등)까지 화면 밖으로.
+   키보드로 오면 바로 보인다 */
+@media (max-width: 760px) {
+  .shell .cw-launcher.cw-tucked:not(.cw-on) { transform: translateY(calc(100% + 160px + env(safe-area-inset-bottom))); opacity: 0; pointer-events: none;
+    transition: transform .2s ease, opacity .2s ease; }
+  .shell .cw-launcher.cw-tucked:not(.cw-on):focus-visible { transform: none; opacity: 1; pointer-events: auto; }
+}
 .cw-launcher:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 .cw-dot { position: absolute; top: 4px; right: 4px; width: 12px; height: 12px; border-radius: 50%; background: var(--up); border: 2px solid var(--bg, var(--surface)); }
 /* #384 떠 있는 채팅 버튼이 마지막 카드 · 차트 눈금을 덮지 않게:
@@ -2020,7 +2035,13 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .tip-card.tip-focus { outline: 2px solid var(--accent, var(--warn)); outline-offset: 2px; }
 .tip-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .tip-head h3 { margin: 0; flex-basis: 100%; font-size: 1rem; }
-.tip-table-wrap { overflow-x: auto; }
+.tip-table-wrap { overflow-x: auto;
+  /* #1220 넘칠 때만 보이는 가장자리 그림자(덮개는 내용과 함께, 그림자는 상자에 붙어 움직인다) */
+  background:
+    linear-gradient(to right, var(--surface) 30%, transparent) left / 20px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 30%, transparent) right / 20px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / .22), transparent) left / 8px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / .22), transparent) right / 8px 100% no-repeat scroll; }
 .tip-table { width: 100%; border-collapse: collapse; }
 .tip-table th, .tip-table td { padding: 3px 6px; text-align: right; white-space: nowrap; }
 .tip-table th:first-child { text-align: left; }
@@ -2450,9 +2471,8 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .topbar-help { min-width: 28px; min-height: 28px; padding: 0 8px; border-radius: 999px; background: none; border: 1px solid var(--border); color: var(--muted); font-weight: 700; }
 .topbar-help:hover { color: var(--text); border-color: var(--muted); }
 .tour-prompt { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; margin: 8px auto 0; padding: 8px 12px;
-  max-width: 1680px; width: calc(100% - 40px); box-sizing: border-box; border-radius: var(--radius-s); background: var(--surface-2); }
+  max-width: var(--page-max); width: calc(100% - 2 * var(--page-gutter)); box-sizing: border-box; border-radius: var(--radius-s); background: var(--surface-2); }
 .tour-prompt-actions { display: inline-flex; align-items: center; gap: 10px; }
-@media (max-width: 480px) { .tour-prompt { width: calc(100% - 32px); } }
 
 /* #490 주간 지도 위치를 초보자 말로 — 할 일 한 줄 · 카드의 할 일 상자 · ⓘ 그림 */
 .wmb-todo { grid-column: 1 / -1; color: var(--muted); line-height: 1.4; }
@@ -2481,7 +2501,7 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .wph-list { margin: 0; padding-left: 18px; display: grid; gap: 2px; line-height: 1.45; }
 
 /* #496 초보자 리포트 — 블로그 글처럼 넓지 않은 본문 폭 */
-.reports-page { max-width: 760px; margin: 0 auto; padding: 8px max(20px, env(safe-area-inset-right)) 40px max(20px, env(safe-area-inset-left)); }
+.reports-page { max-width: 760px; margin: 0 auto; padding: 8px max(var(--page-gutter), env(safe-area-inset-right)) 40px max(var(--page-gutter), env(safe-area-inset-left)); }
 .rp-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin: 8px 0 12px; }
 .rp-head h1 { margin: 0; font-size: 22px; }
 .rp-make { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -3037,9 +3057,13 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .hw-loss { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .hw-loss input { width: 5.5em; }
 .hw-tickers { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.hw-tickers li { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
-.hw-tickers .hw-line { flex-basis: 100%; }
+/* #1220 이름 | 최대 손실 두 칸 — 행마다 입력이 같은 x. 나머지(전체 설정 따르기 · 장세)는 아래 줄 */
+.hw-tickers li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; }
+.hw-tickers li > :not(.hw-ticker-on, .hw-loss) { grid-column: 1 / -1; justify-self: start; }
 .hw-ticker-on { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
+.hw-ticker-on strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hw-tickers .hw-loss { flex-wrap: nowrap; }
+.hw-off .hw-tickers .hw-loss { color: var(--muted); }
 
 /* #682 리포트 칸의 작은 캔들 차트 — 시간봉 탭, 띠, 여러 시간봉 구역 목록 */
 .rp-candles { margin: 8px 0 12px; }
@@ -3119,3 +3143,32 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .accumulation-bands li { display: grid; gap: 2px; background: var(--surface-2); border-radius: var(--radius-s); padding: 6px 8px; }
 .accumulation-record { display: grid; gap: 2px; }
 .accumulation-legs ol { padding: 4px 0 0 20px; }
+
+/* ── #1220 화면 틀 ─────────────────────────────────────────────
+   본문 루트마다 따로 정하던 바깥 여백 · 최대 폭(20 · 80 · 136 · 140 · 200px, 창 끝까지)을 하나로 —
+   도움말 카드와 같은 선에서 시작한다(1440 에서 x=60, 휴대폰 16). 세로 여백은 화면 것을 그대로 둔다.
+   분석(.run, 토론 · 레일이 넓게 쓴다) · 리포트(.reports-page, 읽기 폭) · 큰 차트(.chart-view)는 뺀다. */
+@media (max-width: 760px) { :root { --page-gutter: 16px; } }
+.app-main > :is(.dashboard, .settings, .page, .history, .live, .sectors, .review, .funds-page, .halving-page, .paper-page, .futures-view, .page-loading) {
+  box-sizing: border-box; width: 100%;
+  max-width: calc(var(--page-max) + 2 * var(--page-gutter));
+  margin-left: auto; margin-right: auto;
+  padding-left: max(var(--page-gutter), env(safe-area-inset-left));
+  padding-right: max(var(--page-gutter), env(safe-area-inset-right));
+}
+/* 세로 여백이 없던 화면(창 위 · 아래에 붙던 것)만 채운다 */
+.app-main > :is(.paper-page, .futures-view, .kr-flow-board, .market-watchboard) { padding-top: 16px; padding-bottom: 24px; }
+.app-main > .chips { padding-top: 16px; }
+.app-main > .chips + .page { padding-top: 12px; }
+/* 대시보드 · 차트 목록은 넓은 창에서 더 넓게(#464 의 바깥 1680px) — 변수만 바꾸면 도움말 카드 · 안내 띠도 같은 폭을 따른다 */
+@media (min-width: 1280px) { .shell:has(.app-main > :is(.dashboard, .charts-page)) { --page-max: 1640px; } }
+/* 설정: 가운데 정렬 대신 도움말 카드와 같은 왼쪽 선에서 */
+.app-main > .settings { justify-content: start; }
+@media (max-width: 480px) {
+  .tip-table th { white-space: normal; vertical-align: bottom; }
+  .tip-table th, .tip-table td { padding: 3px 4px; }
+  .tip-table td .muted { display: block; }
+}
+/* #1220 기관 카드: 운용자는 이름 뒤에, 자리가 모자라면 다음 줄로. 그래도 긴 이름은 한 줄로 줄인다(전체는 title) */
+.fund-card-name { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; min-width: 0; }
+.fund-card-name strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

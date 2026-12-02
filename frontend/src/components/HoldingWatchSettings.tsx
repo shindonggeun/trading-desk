@@ -81,7 +81,7 @@ export default function HoldingWatchSettings() {
   const rows = [...names, ...Object.keys(w.tickers).filter((t) => !names.some((n) => n.ticker === t)).map((t) => ({ ticker: t, name: t }))];
 
   return (
-    <section className="card settings-card holding-watch">
+    <section className={`card settings-card holding-watch${w.enabled ? "" : " hw-off"}`}>
       <h2>보유 종목 알림</h2>
       <p className="muted">
         보유 종목마다 일봉 장세(상승 · 하락 추세, 박스권, 전환)를 보고 손절선 · 익절 후보를 잡아, 장중에 손절선에 가까워지거나 넘으면,
@@ -105,6 +105,7 @@ export default function HoldingWatchSettings() {
       </p>
 
       <h3>종목별</h3>
+      {!w.enabled && <p className="muted small">보유 종목 알림을 켜면 종목별로 정할 수 있어요.</p>}
       {noHoldings && <p className="muted small">보유 종목을 불러오지 못했어요. 따로 정해 둔 종목만 보여요.</p>}
       {rows.length === 0 ? (!noHoldings && <p className="muted small">보유 종목이 없어요.</p>) : (
         <ul className="hw-tickers">
@@ -114,14 +115,14 @@ export default function HoldingWatchSettings() {
             return (
               <li key={ticker}>
                 <label className="hw-ticker-on">
-                  <input type="checkbox" checked={o.enabled} disabled={locked}
+                  <input type="checkbox" checked={o.enabled} disabled={locked || !w.enabled}
                     onChange={() => save({ tickers: { [ticker]: { enabled: !o.enabled } } })} />
                   <strong>{name}</strong> <span className="muted small">{ticker}</span>
                 </label>
                 <label className="hw-loss small">
                   최대 손실
                   <input type="number" inputMode="decimal" min={lo} max={hi} step={0.5} placeholder={String(w.max_loss_pct)}
-                    defaultValue={o.max_loss_pct ?? ""} key={`${ticker}-${o.max_loss_pct ?? ""}`} disabled={locked || !o.enabled}
+                    defaultValue={o.max_loss_pct ?? ""} key={`${ticker}-${o.max_loss_pct ?? ""}`} disabled={locked || !w.enabled || !o.enabled}
                     aria-label={`${name} 최대 손실 %`}
                     onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
                     onBlur={(e) => {
@@ -138,7 +139,7 @@ export default function HoldingWatchSettings() {
                   <span>%</span>
                 </label>
                 {w.tickers[ticker] && (
-                  <button type="button" className="link small" disabled={locked} onClick={() => save({ tickers: { [ticker]: null } })}>
+                  <button type="button" className="link small" disabled={locked || !w.enabled} onClick={() => save({ tickers: { [ticker]: null } })}>
                     전체 설정 따르기
                   </button>
                 )}

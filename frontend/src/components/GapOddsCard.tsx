@@ -27,6 +27,8 @@ export default function GapOddsCard({ rep, gap, onClose }: { rep: GapReport; gap
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     closeRef.current?.focus({ preventScroll: true });
+    // #1217 큰 차트는 차트 높이를 고정하고 스크롤한다 — 카드가 차트 아래 화면 밖에 열리면 보이는 곳까지
+    closeRef.current?.closest("section")?.scrollIntoView?.({ block: "nearest" });
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const t = e.target as HTMLElement | null;

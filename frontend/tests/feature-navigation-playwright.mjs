@@ -90,7 +90,12 @@ try {
     await flowTab.waitFor();
     await urlIs(page, "#/?flow=intraday&view=flow");
     await activeIs(submenu("시장"), "수급·포지셔닝");
-    assert.equal(await submenu("시장").getByRole("link", { name: /현황판|시장 모니터/ }).count(), 0);
+    // #922 · #917 the market monitor and the flow board joined the market menu after #923
+    for (const [label, href] of [["시장 모니터", "#/market-watchboard"], ["수급 현황판", "#/flow-board/kr"]]) {
+      const link = submenu("시장").getByRole("link", { name: label, exact: true });
+      assert.equal(await link.count(), 1);
+      assert.equal(await link.getAttribute("href"), href);
+    }
     await page.goto(`${base}/#/market`);
     await urlIs(page, "#/");
     await flowTab.waitFor();

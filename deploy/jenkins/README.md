@@ -21,6 +21,14 @@ XML 구조는 Jenkins [Pipeline Job](https://javadoc.jenkins.io/plugin/workflow-
 
 ## 운영 연결 전 검증과 등록
 
+> **운영 상태 (2026-12-02, 사용자 승인으로 활성화):** Jenkins 전역 env `TD_SPLIT_DEPLOY_NODE=backend-prod-agent` · `TD_SPLIT_JOBS_ENABLED=true`.
+> 호스트 펜스 `/var/lib/trading-desk/deploy-fence`(uid 1000, mode 700)는 backend-server 에 있고, `backend-prod-agent` 에
+> 같은 경로로 바인드했다(Infra #72 의 `docker-compose-jenkins-deploy-agent.trading-desk-fence.yml`). 역할 잡 3개는 위 명세대로 활성 상태다.
+> 첫 운영 기록: 빌드 #227 `SERVICES=none reason=no-pending-roles`, 빌드 #228 `SERVICES=api` · `FORCE_DEPLOY` 에서
+> api 만 교체되고 collector · analyst 는 ID · 이미지 · 기동 시각이 유지됐다(#776). 아래 비운영 리허설 항목 중 취소 경쟁 · 컨트롤러 재시작 · 노드 단절은
+> 아직 실측 기록이 없다. 끄려면 `TD_SPLIT_JOBS_ENABLED` 를 지우고, 펜스 아래 `active` 인계가 없는지 확인한 뒤 종합 경로로 돌아간다.
+> 이 호스트에서 손 배포는 펜스를 자동으로 잡는다(`backend_fence_configured`). 그래도 `TD_DEPLOY_FENCE_REQUIRED=1` 로 호출한다.
+
 - 실제 Jenkins에서 폴더·잡·트리거·플러그인을 읽기 전용으로 대조하고 아래 비운영 리허설로 정상·취소·실행기 단절을 검증한다. #842 드릴은 격리 Docker에서 API만 교체·복구하고 양쪽 워커의 ID와 시작 시간이 유지됐음을 확인한다. 컨트롤러 큐·권한·호스트 경계에는 별도 증거가 필요하다.
 - [등록 도구](../../scripts/jenkins/register-disabled-backend-jobs.py)는 누락된 잡만 비활성 상태로 생성한다. 기존 자리표시자 잡은 그대로 둔다. 검증과 승인 후 운영자가 기존 정의·비활성 상태를 백업하고 비활성인 동안 위 SCM·트리거·파라미터 계약으로 교체한 뒤 읽기 전용으로 확인한다. 폴더 권한 및 빌드 실행 주체를 설정하고 부모만 하위 잡 읽기·빌드·취소가 가능하게 제한한다.
 - 백엔드 배포 노드와 수동 배포 SSH 실행 주체가 같은 Docker 호스트·같은 UID에서 **같은 파일시스템 디렉터리** `/var/lib/trading-desk/deploy-fence`를 사용해야 한다. 호스트 디렉터리는 배포 계정 소유의 mode 700이며 애플리케이션 컨테이너에는 연결하지 않는다. 해당 경로를 같은 이름으로 전용 에이전트에 연결하고 `flock`·Docker CLI를 사용할 수 있는지 확인한다. 펜스가 설치된 배포는 `unix:///var/run/docker.sock`으로 고정된다. 이 소켓이 전용 에이전트와 수동 호스트에서 동일한 데몬을 가리키는지 확인한다.

@@ -1,12 +1,15 @@
 """#1020 a closed futures session's minute bars outlive a restart or a deploy, and are taken whether a screen looked
 or not: saved to a file on the shared volume (desk.futures_quote.BARS_DIR, a tmp folder here - tests/conftest.py)
-by whoever read them and by the ``futures_close_quote`` job at the close and just after it."""
+by whoever read them, by the ``futures_bars`` job every few minutes while it trades (#1223) and by the
+``futures_close_quote`` job at the close and just after it."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from datetime import timedelta
+
+import pytest
 
 from desk import demand
 from desk import futures_quote as fq
@@ -231,3 +234,137 @@ def test_a_killed_writers_temporary_file_is_dropped_within_the_hour():
     bar = {"t": "2026-11-16T18:00:00+09:00", "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 1}
     assert fq.save_bars("night", "2026-11-16", [bar])
     assert not old.exists() and new.exists()                                    # a writer at work now is left alone
+
+
+# #1223 the collector's ``futures_bars`` job keeps the trading session's bars every few minutes, screen or not
+
+
+class CandlesFail(FakeRest):
+    """KIS answering the minute pages with ``errors`` (one a call, in order; None = an answer) - prices as usual."""
+
+    def __init__(self, errors=()):
+        super().__init__()
+        self.errors = list(errors)
+
+    async def get(self, path, tr_id, params):
+        if tr_id == fq.CANDLE_TR and self.errors:
+            err = self.errors.pop(0)
+            if err is not None:
+                self.calls.append((tr_id, params))
+                raise err
+        return await super().get(path, tr_id, params)
+
+
+def _candle_calls(rest) -> int:
+    return [t for t, _ in rest.calls].count(fq.CANDLE_TR)
+
+
+def _night_passes(job, now, until=("2026-11-17", "05:55")):
+    """The ``futures_bars`` job's passes (x0:40, x5:40) of 2026-11-16's night from 18:00 through ``until``."""
+    t = at("2026-11-16", "18:00") + timedelta(seconds=fq.BARS_KEEP_OFFSET_SEC)
+    last = at(*until) + timedelta(seconds=fq.BARS_KEEP_OFFSET_SEC)
+    n = 0
+    while t <= last:
+        now[0] = t
+        assert asyncio.run(job.keep_session_bars()) == "night"
+        n += 1
+        t += timedelta(seconds=fq.seconds_to_bars_keep(t))
+    return n
+
+
+def test_a_night_nobody_looked_at_is_kept_by_the_bars_job_though_every_close_read_fails():
+    rest = CandlesFail()
+    now = [at("2026-11-16", "18:00")]
+    job = fq.FuturesQuote(rest, now=lambda: now[0], is_open=is_open)
+    passes = _night_passes(job, now)
+    assert passes == 144 and _candle_calls(rest) == passes          # one page a pass: from the last minute kept on
+    rest.errors = [RuntimeError("KIS 500")] * 10                     # 05:59:30 and 06:01: every bars read fails
+    now[0] = at("2026-11-17", "05:59") + timedelta(seconds=30)
+    with pytest.raises(RuntimeError):
+        asyncio.run(job.read_close())
+    now[0] = at("2026-11-17", "06:01")
+    with pytest.raises(RuntimeError):
+        asyncio.run(job.read_close())
+    morning = _restart(BarsGone({"CM"}), at("2026-11-17", "11:37"))  # a deploy in between, KIS empty for the night
+    got = asyncio.run(morning.candles("night", "1m"))
+    assert got["held"] is True and got["bars"][0]["t"].startswith("2026-11-16T18:00")
+    assert got["bars"][-1]["t"].startswith("2026-11-17T05:55") and len(got["bars"]) == 12 * 60 - 4
+    assert len(asyncio.run(morning.candles("night", "5m"))["bars"]) == 144
+
+
+def test_the_close_read_tries_the_bars_again_when_the_first_read_fails():
+    from desk.futures_flow import KisError
+
+    for errors in ([RuntimeError("KIS 500")],                                         # a fault: the next try
+                   [KisError(f"{fq.CANDLE_TR}: HTTP 500 EGW00201")] * 2):            # calls a second: the page again
+        fq.BARS_DIR.joinpath("futures-bars-night.json").unlink(missing_ok=True)
+        rest = CandlesFail(errors)
+        job = fq.FuturesQuote(rest, now=lambda: at("2026-11-17", "05:59") + timedelta(seconds=30), is_open=is_open)
+        assert asyncio.run(job.read_close()) == "night"
+        saved = fq.load_bars("night", "2026-11-16")
+        assert saved[0]["t"].startswith("2026-11-16T18:00") and saved[-1]["t"].startswith("2026-11-17T05:59")
+
+
+def test_the_close_quote_failing_still_reads_the_bars():
+    class QuoteDown(FakeRest):
+        async def get(self, path, tr_id, params):
+            if tr_id == fq.PRICE_TR:
+                raise RuntimeError("KIS 500")
+            return await super().get(path, tr_id, params)
+
+    job = fq.FuturesQuote(QuoteDown(), now=lambda: at("2026-11-17", "05:59") + timedelta(seconds=30), is_open=is_open)
+    with pytest.raises(RuntimeError):
+        asyncio.run(job.read_close())                                  # the job fails: the close quote is tried again
+    assert fq.load_bars("night", "2026-11-16")[-1]["t"].startswith("2026-11-17T05:59")
+
+
+def test_a_stale_answer_is_not_what_the_close_read_keeps():
+    rest = CandlesFail()
+    now, clock = [at("2026-11-16", "20:34")], [0.0]
+    job = fq.FuturesQuote(rest, now=lambda: now[0], clock=lambda: clock[0], is_open=is_open)
+    asyncio.run(job.candles("night"))                                  # a screen in the evening, then nobody
+    rest.errors = [RuntimeError("KIS 500")] * 10
+    now[0], clock[0] = at("2026-11-17", "05:59") + timedelta(seconds=30), 36000.0
+    with pytest.raises(RuntimeError):                                  # not the evening's answer marked stale
+        asyncio.run(job.read_close())
+    assert asyncio.run(job.candles("night"))["stale"] is True          # (what a screen would be answered now)
+    assert fq.load_bars("night", "2026-11-16")[-1]["t"].startswith("2026-11-16T20:34")
+    rest.errors, clock[0] = [], clock[0] + fq.CACHE_FAIL_SEC + 1
+    assert asyncio.run(job.read_close()) == "night"                    # the job's retry: KIS answers again
+    assert fq.load_bars("night", "2026-11-16")[-1]["t"].startswith("2026-11-17T05:59")
+
+
+def test_after_a_restart_the_bars_job_reads_on_from_the_files_last_minute():
+    rest = CandlesFail()
+    now = [at("2026-11-16", "18:00")]
+    _night_passes(fq.FuturesQuote(rest, now=lambda: now[0], is_open=is_open), now, until=("2026-11-16", "22:55"))
+    again = CandlesFail()
+    now[0] = at("2026-11-16", "23:00") + timedelta(seconds=fq.BARS_KEEP_OFFSET_SEC)
+    job = fq.FuturesQuote(again, now=lambda: now[0], is_open=is_open)  # a deploy: nothing in memory
+    assert asyncio.run(job.keep_session_bars()) == "night"
+    asked = [p for t, p in again.calls if t == fq.CANDLE_TR]
+    assert len(asked) == 1 and asked[0]["FID_INPUT_HOUR_1"] == "230040"   # one page: the file has 18:00 ~ 22:55
+    saved = fq.load_bars("night", "2026-11-16")
+    assert saved[0]["t"].startswith("2026-11-16T18:00") and saved[-1]["t"].startswith("2026-11-16T23:00")
+    assert len(saved) == 5 * 60 + 1
+
+
+def test_the_bars_job_does_nothing_while_both_sessions_are_closed():
+    rest = CandlesFail()
+    for when in (at("2026-11-17", "07:00"), at("2026-11-17", "16:30"), at("2026-11-15", "12:00")):
+        assert asyncio.run(fq.FuturesQuote(rest, now=lambda w=when: w, is_open=is_open).keep_session_bars()) is None
+    assert rest.calls == []
+    assert asyncio.run(fq.FuturesQuote(None).keep_session_bars()) is None
+
+
+def test_the_bars_job_runs_on_the_five_minute_grid_off_the_snapshot_and_close_read():
+    assert fq.seconds_to_bars_keep(at("2026-11-16", "22:23")) == 160.0              # 22:25:40
+    assert fq.seconds_to_bars_keep(at("2026-11-16", "22:25") + timedelta(seconds=40)) == 300.0
+    assert fq.seconds_to_bars_keep(at("2026-11-16", "22:25") + timedelta(seconds=39.5)) == 1.0
+
+
+def test_the_bars_job_is_the_collectors():
+    from desk import roles
+
+    assert roles.runs("collector", "futures_bars") and roles.runs("all", "futures_bars")
+    assert not roles.runs("api", "futures_bars") and not roles.runs("analyst", "futures_bars")

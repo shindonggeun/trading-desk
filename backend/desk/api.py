@@ -1554,6 +1554,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         start("futures_close_quote", getattr(futures, "rest", None) is not None, read_futures_close,
               futures_quote.CLOSE_READ_SEC, "futures close quote failed")
 
+        async def keep_futures_bars() -> float:
+            # #1223 the trading session's minute bars into its file every 5 minutes, whether a screen looks or not
+            await futures_quotes.keep_session_bars()
+            return futures_quote.seconds_to_bars_keep(datetime.now(UTC))
+
+        start("futures_bars", getattr(futures, "rest", None) is not None, keep_futures_bars,
+              futures_quote.BARS_KEEP_RETRY_SEC, "futures session bars failed")
+
         # #689 demand-driven collection: the api writes which shared quotes its screens read, the collector
         # fetches those (and only those) into Redis - neither calls a broker with no screen open
         async def write_wants() -> float:

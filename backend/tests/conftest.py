@@ -135,6 +135,9 @@ def earnings_cache_in_tmp(monkeypatch, tmp_path):
     monkeypatch.setattr(news_digest, "CACHE_FILE", tmp_path / "news_digest.json")   # #1004 the digest's
     monkeypatch.setattr(sector_news, "CACHE_FILE", tmp_path / "sector_news.json")   # and the sector news's
     monkeypatch.setattr(futures_quote, "BARS_DIR", tmp_path)   # #1020 and the futures sessions' minute bars
+    # #1223 the bars' retries (the close read's, KIS' calls-a-second refusal) without real waits
+    monkeypatch.setattr(futures_quote, "CLOSE_TRIES_AFTER_SEC", (0.0, 0.0))
+    monkeypatch.setattr(futures_quote, "RATE_RETRY_SEC", 0.0)
     # #338: a Nasdaq failure asks Yahoo's calendar - never the network in a test (nothing stands in)
     monkeypatch.setattr(earnings, "_yahoo_calendar", lambda first, last: {})
 

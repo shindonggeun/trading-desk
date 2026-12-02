@@ -3,7 +3,7 @@
 from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 
 from desk import day_call as dc
 from desk import day_calls, push
@@ -299,3 +299,39 @@ def test_the_scoring_right_after_the_calls_reuses_their_bars(desk):
     desk.run(_et(DAY, 10, 5))                                    # the US round 2, then the Korean scoring
     desk.score(_et(DAY, 10, 5) + timedelta(seconds=20))
     assert len(asked) == n + len(dc.SYMBOLS) + len(dc.HOURLY) + len(dr.HOURLY)    # one fetch for both
+
+
+def test_the_view_is_kept_until_a_call_is_made_or_scored_or_the_minute_turns(desk, monkeypatch):
+    # #1255 the dashboard's card rebuilt the whole record (stats) on every load
+    clock = [datetime(2026, 11, 4, 1, 0, 10, tzinfo=UTC)]                 # 10:00 KST, a Wednesday
+    desk.clock = lambda: clock[0]
+    built = []
+    real = desk.stats
+    monkeypatch.setattr(desk, "stats", lambda *a, **k: built.append(a[0]) or real(*a, **k))
+    day = clock[0].astimezone(dc.KST).date()
+
+    def store(round_, call="prev_close", scored=None):
+        with desk.engine.begin() as conn:
+            conn.execute(insert(t).values(
+                market="kr", trade_date=day, round=round_, call=call, model=call, model_version="dc-x",
+                source="live", called_at=clock[0], cutoff_at=clock[0], stage="weak_long", verdict="long",
+                probs={"strong_long": 10.0, "weak_long": 40.0, "flat": 30.0, "weak_short": 15.0, "strong_short": 5.0},
+                reasons=[], edges_pct={"flat": 0.4, "strong": 1.3}, features={}, scored_at=scored))
+
+    store(1)
+    first = desk.view("kr")
+    assert desk.view("kr") is first and built == ["kr"]                    # the same minute, nothing new: kept
+    assert desk.view("us") is not first and built == ["kr", "us"]          # per market
+    store(2)                                                                # a call made (here or by the collector)
+    second = desk.view("kr")
+    assert len(built) == 3 and second["calls"]["prev_close"]["round"] == 2
+    with desk.engine.begin() as conn:                                       # a call scored
+        conn.execute(update(t).where(t.c.round == 2).values(
+            scored_at=clock[0], brier=0.2, hit_direction=True, hit_stage=False,
+            outcome={"stage": "flat", "label": "x", "open": 100.0, "close": 100.2, "move_pct": 0.2}))
+    desk.view("kr")
+    assert len(built) == 4
+    clock[0] += timedelta(seconds=50)                                       # the minute turns
+    desk.view("kr")
+    assert len(built) == 5
+    assert desk.view("kr", now=clock[0]) == desk.view("kr") and len(built) == 6   # an explicit now: computed

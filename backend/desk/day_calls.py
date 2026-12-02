@@ -14,10 +14,11 @@ them on time, stores them, scores them after the close and reads them back for t
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 
-from sqlalchemy import and_, insert, select, update
+from sqlalchemy import and_, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import day_call as dc
@@ -119,6 +120,8 @@ class DayCalls:
         self._krx_days: set[date] = set()
         self._warned: set[str] = set()
         self._recheck_try: datetime | None = None
+        self._views: dict[str, tuple[tuple, dict]] = {}       # #1255 market -> (key, view)
+        self._views_lock = threading.Lock()                     # the board reads both markets on worker threads
 
     # ------------------------------------------------------------------ making calls
 
@@ -371,10 +374,36 @@ class DayCalls:
                 "verdict": r["verdict"], "probs": probs, "edges_pct": r["edges_pct"], "reasons": r["reasons"],
                 "context": [], "model_version": r["model_version"], "source": r["source"], "outcome": r["outcome"]}
 
+    def _mark(self, market: str, since: date) -> tuple:
+        """#1255 what changes when a call is made or scored (another process, the collector, may write them)."""
+        with self.engine.connect() as conn:
+            got = conn.execute(select(func.count(t.c.id), func.max(t.c.id), func.max(t.c.scored_at))
+                               .where(and_(t.c.market == market, t.c.trade_date >= since))).one()
+        return tuple(got)
+
     def view(self, market: str, now: datetime | None = None) -> dict:
         """GET /api/day-call: the latest session's calls (local today or before), the last round of
-        each call first, with its record."""
-        now = now or self.clock()
+        each call first, with its record.
+
+        #1255 the dashboard's 오늘 방향 card asks it on every load and the record (``stats``) was rebuilt each
+        time: kept per market until a call is made or scored (``_mark``) or the minute turns (the day, the
+        schedule and the missed rounds move with the clock; KRX's re-scoring leaves ``scored_at`` as it was).
+        A ``now`` given (tests, backfills) is always computed. The answer is shared: callers must not change it."""
+        if now is not None:
+            return self._view(market, now)
+        now = self.clock()
+        minute = now.replace(second=0, microsecond=0)
+        key = (minute, self._mark(market, now.astimezone(dc.MARKETS[market].zone).date() - timedelta(days=RECORD_DAYS)))
+        with self._views_lock:
+            hit = self._views.get(market)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        out = self._view(market, now)
+        with self._views_lock:
+            self._views[market] = (key, out)
+        return out
+
+    def _view(self, market: str, now: datetime) -> dict:
         m = dc.MARKETS[market]
         today = now.astimezone(m.zone).date()
         rows = [r for r in self._rows(market, today - timedelta(days=10)) if r["trade_date"] <= today]

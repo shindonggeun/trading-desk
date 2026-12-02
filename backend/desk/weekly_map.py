@@ -441,6 +441,7 @@ class Maps:
         self._clock = clock
         self._lock = threading.Lock()
         self._rows: dict[str, tuple[float, str, list[dict]]] = {}
+        self._maps: dict[str, tuple[list[dict], tuple[str, date], dict | None]] = {}   # built from which bars
 
     def bars(self, symbol: str, ahead: float = 0.0) -> tuple[str, list[dict]]:
         """(the symbol the bars came from, weekly bars oldest first); a fallback symbol stands in.
@@ -475,11 +476,24 @@ class Maps:
 
     def one(self, symbol: str, ahead: float = 0.0) -> dict:
         used, bars = self.bars(symbol, ahead)
-        m = build(symbol, bars)
+        # #1218 the lines, bands and record are rebuilt only for newly received bars (a refetch is a new
+        # list) or a new day (week_complete reads it); a warm call answers the map built for these bars
+        today = datetime.now(UTC).date()
+        with self._lock:
+            hit = self._maps.get(symbol)
+        if hit and hit[0] is bars and hit[1] == (used, today):
+            m = hit[2]
+        else:
+            m = build(symbol, bars)
+            if m is not None and used != symbol:
+                m["source_symbol"] = used
+            with self._lock:
+                self._maps.pop(symbol, None)
+                self._maps[symbol] = (bars, (used, today), m)
+                while len(self._maps) > CACHE_SYMBOLS:
+                    self._maps.pop(next(iter(self._maps)))
         if m is None:
             return {"symbol": symbol, "name": NAMES.get(symbol, symbol), "error": "주봉이 모자라 지도를 만들 수 없습니다"}
-        if used != symbol:
-            m["source_symbol"] = used
         return m
 
     def all(self, ahead: float = 0.0) -> dict:

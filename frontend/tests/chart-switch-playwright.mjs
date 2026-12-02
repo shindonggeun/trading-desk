@@ -56,6 +56,11 @@ async function checkSwitch(browser, kind) {
       if (url.pathname === "/api/candles/live") {
         const held = isStart && ++startReads === 1;
         if (held) await releaseOld.promise;
+        // #1241 the reopened chart paints its own base bar first: a live bar of the same minute answered before that
+        // paint replaces its close, and 106.37 would never be drawn (the check below then waits for nothing)
+        else if (isStart && returning) {
+          await page.waitForFunction(() => window.chartLabels.has("106.37"), null, { timeout: 12_000 }).catch(() => {});
+        }
         const bar = held ? oldBar : isStart ? candle(stamp(20), 120.53)
           : candle(stamp(interval === "15m" ? 30 : 20), 88.43);
         const estimated = held && estimate;

@@ -67,7 +67,14 @@ export class PriceBands implements ISeriesPrimitive<Time> {
   private sideBars: SideBar[] = [];
   private readonly view: IPrimitivePaneView;
 
-  constructor(private readonly font: string) {
+  /**
+   * #1217 `layout.reserve` — 차트 왼쪽 위에 겹쳐 있는 OHLC 줄의 오른쪽 · 아래 끝(CSS px). 띠 · 선 이름표는 그 칸을 피한다.
+   * `layout.avoid` — 제목을 단 가격선(진입 · 손절 · 목표 등)의 가격. 이름표가 그 선 위에 얹히지 않게 비켜 놓는다.
+   */
+  constructor(private readonly font: string, private readonly layout: {
+    reserve?: () => { right: number; bottom: number } | null;
+    avoid?: () => number[];
+  } = {}) {
     const renderer: IPrimitivePaneRenderer = { draw: (target) => this.draw(target) };
     // 캔들 아래(bottom)에 칠해 봉이 가려지지 않게
     this.view = { zOrder: () => "bottom", renderer: () => renderer };
@@ -103,6 +110,8 @@ export class PriceBands implements ISeriesPrimitive<Time> {
       ctx.save();
       ctx.font = this.font.replace(/(\d+(?:\.\d+)?)px/, (_, n) => `${Number(n) * vr}px`);
       ctx.textBaseline = "top";
+      // #1217 이름표는 칠한 뒤 한꺼번에 — 서로 · OHLC 줄 · 제목 단 가격선과 부딪히면 띠 안에서 비키고, 자리가 없으면 숨긴다
+      const labels: LabelWish[] = [];
       for (const b of this.bands) {
         const y1 = s.priceToCoordinate(b.top);
         const y2 = s.priceToCoordinate(b.bottom);
@@ -120,8 +129,9 @@ export class PriceBands implements ISeriesPrimitive<Time> {
           ctx.fillRect(x0, top + Math.round(height / 2), bitmapSize.width - x0, Math.max(1, Math.round(vr)));
         }
         if (b.label) {
-          ctx.fillStyle = b.labelColor ?? b.edge ?? b.fill;
-          ctx.fillText(b.label, x0 + 6 * hr, top + 2 * vr);
+          const y = top + 2 * vr;
+          labels.push({ text: b.label, color: b.labelColor ?? b.edge ?? b.fill, x: x0 + 6 * hr, right: false,
+            ys: [y, ...steps(y, top + height - LABEL_H * vr, LABEL_H * vr)] });
         }
       }
       const maxBar = bitmapSize.width * SIDE_BAR_SHARE;
@@ -145,19 +155,50 @@ export class PriceBands implements ISeriesPrimitive<Time> {
         if (m.solid) ctx.fillRect(0, py, bitmapSize.width, thick);
         else for (let x = 0; x < bitmapSize.width; x += 8 * hr) ctx.fillRect(x, py, 3 * hr, thick);
         if (m.label) {
-          const ly = Math.max(0, py - 13 * vr);   // 맨 위 글자가 잘리지 않게
-          if (m.right) {
-            ctx.textAlign = "right";
-            ctx.fillText(m.label, bitmapSize.width - 6 * hr, ly);
-            ctx.textAlign = "left";
-          } else {
-            ctx.fillText(m.label, 6 * hr, ly);
-          }
+          // 선 바로 위(맨 위 글자가 잘리지 않게), 막히면 선 바로 아래
+          labels.push({ text: m.label, color: m.color, x: m.right ? bitmapSize.width - 6 * hr : 6 * hr, right: !!m.right,
+            ys: [Math.max(0, py - 13 * vr), py + 3 * vr] });
         }
       }
+      this.drawLabels(ctx, labels, bitmapSize, hr, vr);
       ctx.restore();
     });
   }
+
+  private drawLabels(ctx: CanvasRenderingContext2D, labels: LabelWish[], size: { width: number; height: number }, hr: number, vr: number) {
+    const s = this.series;
+    const h = LABEL_H * vr;
+    const taken: Box[] = [];
+    const reserve = this.layout.reserve?.();
+    if (reserve && reserve.bottom > 0) taken.push({ x0: 0, x1: (reserve.right + 4) * hr, y0: 0, y1: (reserve.bottom + 2) * vr });
+    for (const p of this.layout.avoid?.() ?? []) {
+      const y = s?.priceToCoordinate(p);
+      if (y != null) taken.push({ x0: 0, x1: size.width, y0: (y - 7) * vr, y1: (y + 7) * vr });
+    }
+    for (const l of labels) {
+      const w = ctx.measureText(l.text).width;
+      // 오른쪽 끝에 가까운 봉에서 시작한 띠(갭)는 글자를 안쪽으로 당겨 축 쪽으로 잘리지 않게
+      const x0 = Math.max(0, Math.min(l.right ? l.x - w : l.x, size.width - w - 6 * hr));
+      const spot = l.ys.find((y) => y >= 0 && y + h <= size.height
+        && !taken.some((t) => x0 < t.x1 && t.x0 < x0 + w && y < t.y1 && t.y0 < y + h));
+      if (spot == null) continue;   // 자리가 없으면 숨긴다 — 띠 · 선은 그대로, 마우스를 올리면 근거가 뜬다
+      taken.push({ x0, x1: x0 + w, y0: spot, y1: spot + h });
+      ctx.fillStyle = l.color;
+      ctx.fillText(l.text, x0, spot);
+    }
+  }
+}
+
+/** 이름표 한 줄 높이(CSS px, 11px 글자 + 틈) */
+const LABEL_H = 13;
+type Box = { x0: number; x1: number; y0: number; y1: number };
+/** 원하는 자리(`ys` 앞부터)에 이름표 하나 */
+type LabelWish = { text: string; color: string; x: number; right: boolean; ys: number[] };
+/** 띠 안에서 한 줄씩 아래로 비켜 볼 자리(첫 자리 다음부터 `last` 까지) */
+function steps(first: number, last: number, step: number): number[] {
+  const out: number[] = [];
+  for (let y = first + step; y <= last && out.length < 8; y += step) out.push(y);
+  return out;
 }
 
 export interface VolumeProfileLike {
@@ -373,6 +414,60 @@ export function keepAxisLabelsApart(chart: IChartApi, series: ISeriesApi<SeriesT
   scale.subscribeVisibleLogicalRangeChange(schedule);
   scale.subscribeSizeChange(schedule);
   const stopTimer = every(schedule, 1000);   // 새 봉 · 자동 축척은 범위 이벤트 없이도 좌표를 바꾼다
+  return (alive: boolean) => {
+    cancelAnimationFrame(frame);
+    stopTimer();
+    if (alive) {
+      scale.unsubscribeVisibleLogicalRangeChange(schedule);
+      scale.unsubscribeSizeChange(schedule);
+    }
+  };
+}
+
+/**
+ * #1217 가격 패널 선(추세선 · 채널 · 긴 추세선)의 마지막 값 라벨 제목이 오른쪽 축에 겹겹이 붙지 않게 — 위에서부터 놓고, 앞 라벨과
+ * `minGapPx` 안이면 제목을 비운다(값 라벨은 그대로, 선을 누르거나 범례에서 이름을 본다). 제목은 처음 본 값을 기억해 두고
+ * 자리가 나면 되돌린다. 선은 여러 효과가 따로 만들고 지우므로 패널의 시리즈를 1초마다 · 보는 범위가 바뀔 때 다시 훑는다.
+ */
+export function keepSeriesTitlesApart(chart: IChartApi, anchor: ISeriesApi<SeriesType>, minGapPx = 16,
+  alive: () => boolean = () => true) {
+  const titles = new WeakMap<ISeriesApi<SeriesType>, string>();
+  let frame = 0;
+  const lastY = (s: ISeriesApi<SeriesType>): number | null => {
+    const d = s.data();
+    const last = d[d.length - 1] as { value?: number; close?: number } | undefined;
+    const v = last?.value ?? last?.close;
+    return v == null ? null : s.priceToCoordinate(v);
+  };
+  const run = () => {
+    frame = 0;
+    if (!alive()) return;
+    const pane = chart.panes()[0];
+    if (!pane) return;
+    const placed = pane.getSeries()
+      .filter((s) => s !== anchor && s.options().lastValueVisible)
+      .map((s) => {
+        if (!titles.has(s)) titles.set(s, s.options().title);
+        return { s, y: lastY(s) };
+      })
+      .filter((p): p is { s: ISeriesApi<SeriesType>; y: number } => p.y != null && titles.get(p.s) !== "")
+      .sort((a, b) => a.y - b.y);
+    const anchorY = lastY(anchor);
+    const kept: number[] = anchorY == null ? [] : [anchorY];
+    for (const p of placed) {
+      const want = kept.some((y) => Math.abs(y - p.y) < minGapPx) ? "" : (titles.get(p.s) ?? "");
+      if (want) kept.push(p.y);
+      if (p.s.options().title !== want) p.s.applyOptions({ title: want });
+    }
+  };
+  const schedule = () => {
+    if (!frame && alive()) frame = requestAnimationFrame(run);
+  };
+  schedule();
+  const scale = chart.timeScale();
+  scale.subscribeVisibleLogicalRangeChange(schedule);
+  scale.subscribeSizeChange(schedule);
+  const stopTimer = every(schedule, 1000);
   return (alive: boolean) => {
     cancelAnimationFrame(frame);
     stopTimer();

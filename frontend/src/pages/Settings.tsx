@@ -118,11 +118,12 @@ export default function Settings() {
 
   return (
     <div className="settings">
+      {/* #1247 제목은 카드 밖 — 다른 화면 제목 · 도움말 카드와 같은 선 */}
+      <h1 className="screen-title">설정</h1>
       <section className="card settings-card">
-        <h1 className="screen-title">설정</h1>
         <div className="settings-row">
           <div>
-            <strong>2단계 인증 (OTP)</strong>
+            <h2>2단계 인증 (OTP)</h2>
             <p className="muted small">
               로그인할 때 비밀번호 다음에 OTP 앱(Google Authenticator 등)의 6자리 코드를 한 번 더 묻습니다.
             </p>

@@ -180,6 +180,8 @@ async function verifySessionRecovery(browser, width, expired) {
       if (interrupted) return route.continue();
       interrupted = true;
       // Lose the connection after the installed app shell loads, before its first session reply.
+      // #1235 index.html starts this first check while the shell scripts are still downloading, so wait for the shell first.
+      await page.waitForLoadState("load");
       await context.setOffline(true);
       await route.abort("internetdisconnected");
     });

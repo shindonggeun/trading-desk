@@ -99,6 +99,22 @@ export function clearApiCache() {
 // 응답 객체를 화면 여럿이 나눠 쓰면 한쪽이 고친 값이 다른 쪽에 비친다 — 나눠 줄 때는 복사본
 const copy = <T,>(v: T): T => (v == null || typeof v !== "object" ? v : structuredClone(v));
 
+// #1235 index.html 이 미리 띄운 세션 확인 — 모듈을 읽을 때 한 번 꺼내 전역에서 지운다(값은 Promise 일 때만 믿는다).
+// mark 는 그때의 세션 변경 표시 — 쓰기 전에 다시 읽어 다르면 버린다
+/** 다른 탭에 로그인 · 로그아웃을 알리는 localStorage 키(App.tsx). index.html 의 미리 확인 스크립트도 같은 문자열을 쓴다 */
+export const SESSION_CHANGE_KEY = "desk-session-change";
+function sessionMark(): string | null {
+  try { return localStorage.getItem(SESSION_CHANGE_KEY); } catch { return null; }
+}
+let earlyMe: { res: Promise<Response>; mark: string | null } | undefined = (() => {
+  if (typeof window === "undefined") return undefined;
+  const w = window as unknown as { __deskMe?: { res?: unknown; mark?: unknown } };
+  const v = w.__deskMe;
+  delete w.__deskMe;
+  if (!v || !(v.res instanceof Promise) || !(typeof v.mark === "string" || v.mark === null)) return undefined;
+  return { res: v.res as Promise<Response>, mark: v.mark };
+})();
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   if (method !== "GET" || init?.body != null) {
@@ -135,6 +151,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   // 이 화면을 떠난 요청의 늦은 응답은 현재 로그인 상태에 영향을 주면 안 된다.
   init?.signal?.throwIfAborted();
+  return settle<T>(path, res);
+}
+
+/** 응답 하나를 읽는다 — 401 은 로그아웃 처리, 실패는 ApiError. index.html 이 미리 받은 세션 확인(#1235)도 여기를 지난다 */
+async function settle<T>(path: string, res: Response): Promise<T> {
   if (res.status === 401 && path !== "/api/auth/login") {
     clearApiCache();
     onUnauthorized();
@@ -287,6 +308,17 @@ export const api = {
     call<void>("/api/auth/login", { method: "POST", body: JSON.stringify({ challenge, code }) }),
   logout: () => call<void>("/api/auth/logout", { method: "POST" }),
   me: () => call<Me>("/api/auth/me", { cache: "no-store" }),
+  /**
+   * #1235 App 의 세션 확인 전용. index.html 이 JS 다운로드와 함께 미리 띄운 /api/auth/me 응답이 있으면 그것을 한 번만 쓰고
+   * (401 · 오류 처리는 settle 로 같다), 이미 썼거나 없거나 그 사이 세션이 바뀌었으면 me() 와 같다.
+   * 로그인 직후 등 다른 곳은 늘 me() 로 새로 묻는다
+   */
+  sessionMe: (): Promise<Me> => {
+    const early = earlyMe;
+    earlyMe = undefined;
+    if (early && early.mark === sessionMark()) return early.res.then((res) => settle<Me>("/api/auth/me", res));
+    return call<Me>("/api/auth/me", { cache: "no-store" });
+  },
   otpSetup: (password: string) =>
     call<{ secret: string; uri: string }>("/api/auth/otp/setup", { method: "POST", body: JSON.stringify({ password }) }),
   otpEnable: (code: string) =>

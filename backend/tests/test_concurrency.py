@@ -66,14 +66,25 @@ def _desk(db_url, graph, limit=2):
     return client
 
 
-def _tracking(hold=0.3, fail=None):
-    """A scripted graph that records how many runs it had at once (and may fail one ticker)."""
+MEET_SEC = 10.0   # well under RUN_WAIT_SEC: a gate that lets one in at a time fails on peak, not on a timeout
+
+
+def _tracking(hold=0.3, fail=None, meet=None):
+    """A scripted graph that records how many runs it had at once (and may fail one ticker).
+
+    ``meet`` (#1243): a run that comes in waits (up to MEET_SEC) until that many have been in at once, so
+    the overlap does not hang on the other run reaching its graph within ``hold`` - on a loaded CI the event
+    loop was blocked 551ms by an event write and the first run's hold was over before the second came in."""
     fake, lock, state = make_fake_runner(0), threading.Lock(), {"active": 0, "peak": 0}
+    met = threading.Condition(lock)
 
     def graph(request, emit, portfolio):
         with lock:
             state["active"] += 1
             state["peak"] = max(state["peak"], state["active"])
+            met.notify_all()
+            if meet:
+                met.wait_for(lambda: state["peak"] >= meet, MEET_SEC)
         try:
             time.sleep(hold)
             if fail and request.ticker == fail:
@@ -93,14 +104,14 @@ def _together(client, *tickers):
 
 
 def test_two_instruments_run_side_by_side(db_url):
-    graph, state = _tracking()
+    graph, state = _tracking(meet=2)
     with _desk(db_url, graph) as client:
         done = _together(client, "NVDA", "AAPL")
     assert [d["status"] for d in done] == ["done", "done"] and state["peak"] == 2
 
 
 def test_the_same_instrument_waits_even_as_a_leveraged_product(db_url):
-    graph, state = _tracking(hold=0.15)
+    graph, state = _tracking(hold=0.15, meet=2)
     with _desk(db_url, graph) as client:
         done = _together(client, "NVDA", "NVDA", "SOXX", "SOXL")
     assert all(d["status"] == "done" for d in done)

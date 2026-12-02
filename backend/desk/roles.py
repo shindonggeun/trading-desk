@@ -51,6 +51,7 @@ JOBS: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("listing", "종목 목록", "토스", None, COLLECTOR),
     ("futures_snapshot", "코스피200 선물 수급 스냅숏", "한투(KIS)", None, COLLECTOR),
     ("futures_close_quote", "코스피200 선물 세션 마감가", "한투(KIS)", None, COLLECTOR),
+    ("futures_bars", "코스피200 선물 세션 분봉 저장", "한투(KIS)", None, COLLECTOR),   # #1223 화면과 상관없이 5분마다
     ("demand_wants", "화면이 읽는 시세 목록", "Redis", None, API),          # #689 the api writes what screens read
     ("demand", "화면 시세 수집", "토스 · 한투(KIS)", None, COLLECTOR),     # #689 ... the collector keeps it fresh
     ("nq_watch", "나스닥 선물 이상 징후", "야후", None, COLLECTOR),

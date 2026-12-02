@@ -28,6 +28,11 @@ share (``BARS_DIR``, as desk.feed_snapshots' - not Redis, whose keys a deploy em
 answers empty with nothing in memory (a restart, a deploy, or nobody looked while it traded) answers that file's
 bars when they are that very session's (``held``). The ``futures_close_quote`` job reads the bars with the close
 (CLOSE_READ_SEC before the end) and once more CLOSE_BARS_AFTER_SEC after it (the last minute), screen or not.
+#1223 the close read alone lost whole nights (a failed or rate-limited read at 05:59:30 left nothing, or the stale
+answer's evening minutes): the collector's ``futures_bars`` job reads the session trading now every BARS_KEEP_SEC,
+screen or not, and merges it into the file; every read pages back only to the last minute kept (in memory, else in
+the file), a page refused for KIS' calls-a-second limit is asked again, and the close reads try again before the bell.
+What is saved is only what a read just took - never a stale answer.
 A held quote keeps its own ``as_of`` (``held_at``); one taken more than HELD_CLOSE_SEC before its session
 ended is ``held_early`` - not the close. So that the close is what is held, the ``futures_close_quote`` job
 reads each session ``CLOSE_READ_SEC`` before it ends (``seconds_to_close_read``). KIS answering a price
@@ -56,7 +61,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 from . import demand, market_calendar, shared_cache
-from .futures_flow import KST, PRICE_PATH, PRICE_TR, KisRest, _num, _short, front_month
+from .futures_flow import KST, PRICE_PATH, PRICE_TR, KisError, KisRest, _num, _short, front_month
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +94,15 @@ HELD_KEYS = ("held", "held_at", "held_early")
 BARS_DIR = Path.home() / ".tradingagents" / "desk-cache"
 BARS_SAVE_SEC = 300.0             # while a session trades its bars are saved at most this often (each close read too)
 CLOSE_BARS_AFTER_SEC = 60.0       # the close read job reads the bars once more this long after the bell
+# #1223 the collector's ``futures_bars`` job reads the trading session's bars on this wall-clock grid (screen or not),
+# OFFSET past each mark: off the futures snapshot's minute (:00) and the close read (:30)
+BARS_KEEP_SEC = 300.0
+BARS_KEEP_OFFSET_SEC = 40.0
+BARS_KEEP_RETRY_SEC = 60.0        # a failed ``futures_bars`` pass is tried again this soon
+CLOSE_TRIES_AFTER_SEC = (3.0, 8.0)  # #1223 the close read's bars tried again after these (inside CLOSE_READ_SEC)
+RATE_LIMIT_CODE = "EGW00201"      # #1223 KIS' calls-a-second limit: the page is asked again after a short pause
+RATE_RETRY_SEC = 1.0
+RATE_TRIES = 3
 MAX_SAVED_BARS = 2000             # a file with more is not this module's (a night has 721 minutes)
 MAX_BARS_FILE_BYTES = 512 * 1024  # nor a bigger file (a night's 721 bars are ~70 KB): refused unread
 BAR_KEYS = ("o", "h", "l", "c", "v")
@@ -242,6 +256,14 @@ def seconds_to_close_read(now: datetime, is_open=market_calendar.is_open) -> flo
     if not targets:
         return MAX_SLEEP_SEC
     return max(1.0, min((min(targets) - local).total_seconds(), MAX_SLEEP_SEC))
+
+
+def seconds_to_bars_keep(now: datetime) -> float:
+    """#1223 until the next ``futures_bars`` pass: BARS_KEEP_OFFSET_SEC past the next BARS_KEEP_SEC mark of the wall
+    clock (xx:x0:40, xx:x5:40 KST). Outside a session a pass only looks at the clock."""
+    ts = now.timestamp()
+    nxt = ((ts - BARS_KEEP_OFFSET_SEC) // BARS_KEEP_SEC + 1) * BARS_KEEP_SEC + BARS_KEEP_OFFSET_SEC
+    return max(1.0, nxt - ts)
 
 
 def normalize_quote(out1: dict, kind: str) -> dict:
@@ -520,29 +542,53 @@ class FuturesQuote:
         CLOSE_BARS_AFTER_SEC (+ a little) its bars once more. The session read, or None."""
         now = _kst(self._now())
         s = futures_session(now, self._is_open)
+        tries = 1 + len(CLOSE_TRIES_AFTER_SEC)
         if s["now"] != "closed" and s["end"] - now <= timedelta(seconds=CLOSE_READ_SEC + 15):
-            await self.quote(s["now"])
-            await self._keep_bars(s["now"])        # #1020 its minutes with it, whether a screen looked or not
+            failed = None
+            try:
+                await self.quote(s["now"])
+            except Exception as exc:   # noqa: BLE001 - #1223 the bars are read all the same, then the job fails
+                failed = exc
+            await self.keep_bars(s["now"], tries)  # #1020 its minutes with it, whether a screen looked or not
+            if failed is not None:
+                raise failed
             return s["now"]
         # #1020 just after the bell: the bars once more, for the last minute (KIS may answer them empty by now)
         if s["now"] == "closed" and timedelta(0) <= now - s["end"] <= timedelta(seconds=CLOSE_BARS_AFTER_SEC + 30):
-            await self._keep_bars(s["shown"])
+            await self.keep_bars(s["shown"], tries)
             return s["shown"]
         return None
 
-    async def _keep_bars(self, kind: str) -> None:
-        """#1020 the session's bars read (as a screen's read would) and saved to its file now. A failure raises:
-        the job fails and is tried again (desk.jobs, CLOSE_READ_SEC) - on no screen's night these reads are what
-        keeps the bars."""
-        try:
-            await self.candles(kind)
-        except Exception as exc:
-            log.warning("futures %s bars at the close failed: %s", kind, _short(exc))
-            raise
+    async def keep_session_bars(self) -> str | None:
+        """#1223 the collector's ``futures_bars`` job (every BARS_KEEP_SEC): the session trading now has its minutes
+        read from KIS and merged into its file, whether a screen looks or not. The session read, or None (both
+        closed, or no KIS client). A failure raises (the job tries again in BARS_KEEP_RETRY_SEC)."""
+        if self.rest is None:
+            return None
+        s = futures_session(self._now(), self._is_open)
+        if s["now"] == "closed":
+            return None
+        await self.keep_bars(s["now"])
+        return s["now"]
+
+    async def keep_bars(self, kind: str, tries: int = 1) -> list[dict]:
+        """#1020 #1223 the session's bars read fresh from KIS (only the minutes from the last one kept here or in its
+        file: ``_fetch_candles``) and saved to its file now - never a cached or a stale answer, so what is saved is
+        what was just read. Tried ``tries`` times (CLOSE_TRIES_AFTER_SEC apart); the last failure raises: the job
+        fails and runs again - on no screen's night these reads are what keeps the bars."""
         s = self._session(kind)
-        bars = self._good.get(("bars", kind, s["date"]))
-        if bars:
-            await self._save(kind, s["date"], bars, force=True)
+        lock = self._locks.setdefault(("candles", kind, s["date"]), asyncio.Lock())
+        for attempt in range(tries):
+            if attempt:
+                await asyncio.sleep(CLOSE_TRIES_AFTER_SEC[min(attempt, len(CLOSE_TRIES_AFTER_SEC)) - 1])
+            try:
+                async with lock:    # not paging beside a screen's read of the same session
+                    return (await self._fetch_candles(s, force_save=True))["bars"]
+            except Exception as exc:
+                log.warning("futures %s bars not read (%d/%d): %s", kind, attempt + 1, tries, _short(exc))
+                if attempt + 1 >= tries:
+                    raise
+        return []
 
     async def candles(self, session: str | None = None, interval: str = "1m") -> dict:
         if interval not in INTERVALS:
@@ -555,38 +601,54 @@ class FuturesQuote:
                                  lambda: self._fetch_candles(s))
         return {**one, "interval": interval, "bars": resample(one["bars"], INTERVALS[interval], s["start"])}
 
-    async def _fetch_candles(self, s: dict) -> dict:
+    async def _fetch_candles(self, s: dict, force_save: bool = False) -> dict:
         front = front_month(_kst(self._now()).date())
+        key = ("bars", s["shown"], s["date"])
+        # #1020 none here (a restart, a deploy): the ones saved for that session - #1223 and while it trades too, so
+        # that only the minutes after them are read
+        if not self._good.get(key) and (saved := await asyncio.to_thread(load_bars, s["shown"], s["date"])):
+            self._good[key] = saved
+        kept = self._good.get(key)
+        # #1223 paged back to the last minute kept (read again: it may have settled since), else the session's start
+        since = max(s["start"], datetime.fromisoformat(kept[-1]["t"])) if kept else s["start"]
         end = min(_kst(self._now()), s["end"])
         rows: list[dict] = []
         for page_no in range(MAX_PAGES):
             if page_no:
                 await asyncio.sleep(PAGE_PAUSE_SEC)   # KIS counts calls a second, on the key the snapshots share
-            res = await self.rest.get(CANDLE_PATH, CANDLE_TR, {
+            res = await self._candle_page({
                 "FID_COND_MRKT_DIV_CODE": DIVISION[s["shown"]], "FID_INPUT_ISCD": front["code"],
                 "FID_HOUR_CLS_CODE": "60", "FID_PW_DATA_INCU_YN": "Y", "FID_FAKE_TICK_INCU_YN": "N",
                 "FID_INPUT_DATE_1": end.strftime("%Y%m%d"), "FID_INPUT_HOUR_1": end.strftime("%H%M%S")})
             page = res.get("output2") or []
             rows += page
             times = [t for t in (bar_time(r, s) for r in page) if t]
-            if len(page) < PAGE_ROWS or not times or min(times) <= s["start"]:
+            if len(page) < PAGE_ROWS or not times or min(times) <= since:
                 break
             end = min(times) - timedelta(minutes=1)
         bars = normalize_bars(rows, s)
-        key = ("bars", s["shown"], s["date"])
         if bars:
             # #1020 a short read (KIS' page cut short) never drops the minutes already taken
-            bars = merge_bars(self._good[key], bars) if self._good.get(key) else bars
+            bars = merge_bars(kept, bars) if kept else bars
             self._good[key] = bars
-            await self._save(s["shown"], s["date"], bars, force=s["now"] != s["shown"])
-        elif s["now"] != s["shown"]:
+            await self._save(s["shown"], s["date"], bars, force=force_save or s["now"] != s["shown"])
+        elif s["now"] != s["shown"] and kept:
             # #713 KIS answers a closed session's minutes empty (night bars at 11:37, 2026-11-20): the
-            # ones taken while it traded - #1020 or, none here (a restart), the ones saved for that session
-            if key not in self._good and (saved := await asyncio.to_thread(load_bars, s["shown"], s["date"])):
-                self._good[key] = saved
-            if key in self._good:
-                return {**self._base(s, front), "bars": self._good[key], "held": True}
+            # ones taken while it traded, or saved for it
+            return {**self._base(s, front), "bars": kept, "held": True}
         return {**self._base(s, front), "bars": bars}
+
+    async def _candle_page(self, params: dict) -> dict:
+        """One page of minute bars. #1223 KIS' calls-a-second refusal (EGW00201: the snapshots, the screens' quotes
+        and these pages share the key) is asked again after a short pause, RATE_TRIES times in all."""
+        for attempt in range(RATE_TRIES):
+            try:
+                return await self.rest.get(CANDLE_PATH, CANDLE_TR, params)
+            except KisError as exc:
+                if RATE_LIMIT_CODE not in str(exc) or attempt + 1 >= RATE_TRIES:
+                    raise
+                await asyncio.sleep(RATE_RETRY_SEC * (attempt + 1))
+        raise AssertionError("unreachable")
 
     async def _save(self, kind: str, day: str, bars: list[dict], force: bool = False) -> None:
         """#1020 the session's bars to its file: changed ones only, while it trades at most every BARS_SAVE_SEC."""

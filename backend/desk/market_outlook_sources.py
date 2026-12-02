@@ -11,8 +11,8 @@ FILINGS_CHECK_MAX_AGE = timedelta(days=2)
 VIEWS = (
     {
         "id": "druckenmiller-tomorrowx-2026",
-        "expert": "스탠리 드라켄밀러",
-        "organization": "Duquesne Family Office",
+        "expert": "스탠리 드러켄밀러",
+        "organization": "듀케인 패밀리 오피스",
         "source": "iConnections · TomorrowX Summit",
         "source_url": "https://www.youtube.com/watch?v=6r3D-CMJkuI",
         "date_source_url": "https://tomorrowxsummit.com/",

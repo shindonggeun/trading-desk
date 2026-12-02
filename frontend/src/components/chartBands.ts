@@ -433,11 +433,10 @@ export function keepSeriesTitlesApart(chart: IChartApi, anchor: ISeriesApi<Serie
   alive: () => boolean = () => true) {
   const titles = new WeakMap<ISeriesApi<SeriesType>, string>();
   let frame = 0;
+  // 라벨이 실제로 놓이는 값 — 보이는 범위 오른쪽 끝 봉(과거로 끌면 그 시점), 데이터 복사 없이
   const lastY = (s: ISeriesApi<SeriesType>): number | null => {
-    const d = s.data();
-    const last = d[d.length - 1] as { value?: number; close?: number } | undefined;
-    const v = last?.value ?? last?.close;
-    return v == null ? null : s.priceToCoordinate(v);
+    const r = s.lastValueData(false);
+    return r.noData ? null : s.priceToCoordinate(r.price);
   };
   const run = () => {
     frame = 0;

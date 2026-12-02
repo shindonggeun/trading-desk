@@ -1050,10 +1050,12 @@ span.cs-hold-text { color: var(--warn); }
   height: 100vh; height: 100dvh; padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
   max(10px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); background: var(--bg); }
 /* #1217 큰 차트는 높이를 고정하고 화면이 넘치면 스크롤 — 모드를 바꿔 위아래 줄이 늘어도 가격 패널이 줄지 않는다(#/charts 와 같은 방식) */
-.price-chart-expanded { --chart-h: max(420px, calc(100dvh - 250px)); overflow-y: auto; overscroll-behavior: contain; }
+.price-chart-expanded { --chart-h: max(420px, calc(100dvh - 250px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+@supports not (height: 100dvh) { .price-chart-expanded { --chart-h: max(420px, calc(100vh - 250px)); } }
 .price-chart-expanded > * { flex: none; }
-.price-chart-expanded .price-chart-box, .price-chart-expanded .price-chart-box.with-rsi,
-.price-chart-expanded .price-chart-box.with-rsi.with-osc2 { height: var(--chart-h); min-height: 0; }
+/* 틀(.chart-and-fills)까지 적어 #/charts 의 상자 높이 규칙(.charts-page …, 파일 뒤쪽)보다 앞서게 */
+.price-chart-expanded .chart-and-fills > .price-chart-box, .price-chart-expanded .chart-and-fills > .price-chart-box.with-rsi,
+.price-chart-expanded .chart-and-fills > .price-chart-box.with-rsi.with-osc2 { height: var(--chart-h); min-height: 0; }
 /* 모드 · 주기에 따라 생기는 줄(타점 요약 · 과열 경고 · 보관 한도)은 차트 아래로 — 차트 위치도 흔들리지 않게 */
 .price-chart-expanded > .chart-read-wrap { order: 0; }
 .price-chart-expanded > .chart-read-wrap ~ * { order: 2; }
@@ -1067,15 +1069,18 @@ span.cs-hold-text { color: var(--warn); }
 @media (orientation: landscape) and (max-height: 520px) {
   .price-chart-expanded { padding-top: 6px; padding-bottom: 6px; }
   .price-chart-expanded .price-chart-head h3 .muted, .price-chart-expanded .price-chart-legend, .price-chart-expanded .chart-limit { display: none; }
-  .price-chart-expanded { --chart-h: max(220px, calc(100dvh - 90px)); }
-  .price-chart-expanded .price-chart-box, .price-chart-expanded .price-chart-box.with-rsi,
-  .price-chart-expanded .price-chart-box.with-rsi.with-osc2 { height: var(--chart-h); }
+  /* 차트 위는 머리 · 작도 줄만 — 이동평균 칩 · 분석 시작 줄은 접어 차트 높이를 화면에 맞춘다 */
+  .price-chart-expanded .ma-legend, .price-chart-expanded .chart-view-deep { display: none; }
+  .price-chart-expanded .chart-read-wrap.on > .chart-read { order: 1; }   /* 접힌 차트 읽기도 차트 아래로 */
+  .price-chart-expanded { --chart-h: max(200px, calc(100dvh - 110px)); }
+  .price-chart-expanded .chart-and-fills > .price-chart-box, .price-chart-expanded .chart-and-fills > .price-chart-box.with-rsi,
+.price-chart-expanded .chart-and-fills > .price-chart-box.with-rsi.with-osc2 { height: var(--chart-h); }
 }
 /* #1217 휴대폰 큰 차트: 가격 패널 300px 안팎을 먼저 지키고, 머리 · 이동평균 칩은 한 줄씩(넘치면 옆으로 넘김) */
 @media (max-width: 760px) and (min-height: 521px) {
   .price-chart-expanded { --chart-h: max(340px, calc(100dvh - 330px)); }
-  .price-chart-expanded .price-chart-box.with-rsi { height: max(400px, calc(100dvh - 330px)); }
-  .price-chart-expanded .price-chart-box.with-rsi.with-osc2 { height: max(470px, calc(100dvh - 330px)); }
+  .price-chart-expanded .chart-and-fills > .price-chart-box.with-rsi { height: max(400px, calc(100dvh - 330px)); }
+  .price-chart-expanded .chart-and-fills > .price-chart-box.with-rsi.with-osc2 { height: max(470px, calc(100dvh - 330px)); }
 }
 @media (max-width: 760px) {
   .price-chart-expanded .price-chart-head .chart-intervals { flex-wrap: nowrap; overflow-x: auto; }

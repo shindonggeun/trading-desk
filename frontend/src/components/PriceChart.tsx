@@ -1355,6 +1355,8 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
 
   // 계획선 · 마커 · 축 범위 — 차트를 다시 만들지 않고 갈아 끼운다. 끈 선은 축 범위에서도 뺀다.
   const selectedScalePrice = includeHighlightInScale ? highlight : null;
+  const highlightRef = useRef(highlight);
+  highlightRef.current = highlight;
   useEffect(() => {
     if (!drawn?.alive.current) return;
     const { series, markers, rows, intraday, lastClose } = drawn;
@@ -1520,10 +1522,11 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
     const { series, rows, intraday } = drawn;
     // #1217 이름표는 왼쪽 위 OHLC 줄과 제목 단 가격선(진입 · 손절 · 목표 · 덧붙인 선)을 비켜 놓는다
     const titled = [...(show.levels && plan && !levelsContradict(plan) ? [plan.entry_price, plan.stop_loss, plan.price_target] : []),
-      ...(show.levels ? (extraLines ?? []).map((l) => l.price) : []), highlight].filter((v): v is number => v != null);
+      ...(show.levels ? (extraLines ?? []).map((l) => l.price) : [])].filter((v): v is number => v != null);
     const bands = new PriceBands(`11px ${getComputedStyle(document.body).fontFamily}`, {
       reserve: () => ohlcEdge(ohlc.current),
-      avoid: () => titled,
+      // 강조선은 사다리를 훑을 때마다 바뀐다 — 띠를 다시 붙이지 않고 그릴 때 읽는다(강조선이 바뀌면 어차피 다시 그린다)
+      avoid: () => (highlightRef.current == null ? titled : [...titled, highlightRef.current]),
     });
     series.attachPrimitive(bands);
     const time = (k: Key) => (intraday ? (k as UTCTimestamp) : (k as Time));
@@ -1598,7 +1601,7 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
     return () => {
       if (drawn.alive.current) series.detachPrimitive(bands);
     };
-  }, [drawn, srShown, srSource, plan, fib, vp, show.levels, show.pb, tradeDate, show.gaps, nowSr, gapRep, extraLines, highlight]);
+  }, [drawn, srShown, srSource, plan, fib, vp, show.levels, show.pb, tradeDate, show.gaps, nowSr, gapRep, extraLines]);
 
   // #531 누른 자리에서 가장 가까운(10px 안) 추세선 — 계획선 클릭(#466)과 추세선 클릭이 같은 자리면 가까운 쪽만 반응하게 둘이 같이 쓴다
   const nearestTrend = useCallback((param: MouseEventParams<Time>): { line: Trendline; d: number } | null => {

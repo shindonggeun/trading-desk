@@ -128,6 +128,8 @@ Alembic 리비전, 의존성, Dockerfile·Compose·배포 스크립트 변경은
 [`backend-role-preflight.sh`](../scripts/jenkins/backend-role-preflight.sh)로 기존 전용 노드,
 호스트 펜스, 잡·권한 조건을 대조한다. 기존 Jenkins GitHub 조회 자격의 `Pull requests: read`
 가능 여부도 확인한다. 활성화와 실측은 별도 승인으로 진행한다.
+**2026-12-02 사용자 승인으로 운영에서 켰다.** 설정과 첫 기록은 [Jenkins 역할 잡 명세의 운영 상태](../deploy/jenkins/README.md#운영-연결-전-검증과-등록)에 있다.
+`Pull requests: read` 는 아직 따로 확인하지 않았다. 판정 줄에 `github-pr-unverified` 가 나오면 PAT 에 그 권한을 더한다.
 
 운영 기록에는 API 전용 PR 머지 전후 세 컨테이너의 ID·시작 시각·이미지 ID·커밋 라벨을
 남긴다. API만 바뀌고 두 워커가 유지되는지 확인한다. 공용 파일이나 새 리비전이 들어간

@@ -130,6 +130,31 @@ def test_short_volume_history_holidays_recent_misses_and_bad_bodies():
     assert brk[-1]["ratio"] == 0.25                              # BRK-B is BRK.B in FINRA's files
 
 
+def test_a_us_market_holiday_is_never_asked_nor_warned_about(caplog):
+    # #1218 Thanksgiving (2026-11-26) has no file: FINRA answers 403, which warned every MISS_TTL
+    asked, clock = [], Clock()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        name = request.url.path.rsplit("CNMSshvol", 1)[1][:8]
+        asked.append(name)
+        if name == "20261126":
+            return httpx.Response(403)
+        return httpx.Response(200, content=_finra([("NVDA", 400, 1000)]))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            sv = pz.ShortVolume(client, clock=clock)
+            first = await sv.history("NVDA", date(2026, 11, 30))
+            clock.t += pz.MISS_TTL_SEC + 1
+            await sv.history("NVDA", date(2026, 11, 30))
+            return first
+    with caplog.at_level("WARNING", logger=pz.__name__):
+        rows = asyncio.run(go())
+    assert "20261126" not in asked and "2026-11-26" not in [r["date"] for r in rows]
+    assert "20261127" in asked                                     # the early close the day after is a trading day
+    assert not [r for r in caplog.records if "FINRA" in r.getMessage()]
+
+
 def test_a_finra_outage_with_nothing_kept_is_an_error():
     def handler(request):
         return httpx.Response(503)

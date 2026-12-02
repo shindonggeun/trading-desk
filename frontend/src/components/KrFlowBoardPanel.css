@@ -193,3 +193,8 @@
   .kr-flow-favorite-metric { padding: 6px; }
   .kr-flow-board h4 { overflow-wrap: anywhere; }
 }
+
+/* #1219 종목별 원천이 모두 없을 때의 안내 상자 */
+.kr-flow-unwired { display: grid; gap: 4px; }
+.kr-flow-unwired p { margin: 0; }
+.kr-flow-unwired strong { color: var(--text); }

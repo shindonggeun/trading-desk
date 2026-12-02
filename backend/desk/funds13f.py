@@ -90,7 +90,7 @@ FUNDS = (
     Fund("pershing", "퍼싱스퀘어", "빌 애크먼", "0001336528"),
     Fund("bridgewater", "브리지워터", "레이 달리오", "0001350694"),
     Fund("citadel", "시타델 어드바이저스", "켄 그리핀", "0001423053"),
-    Fund("duquesne", "Duquesne Family Office", "Stanley Druckenmiller", "0001536411"),
+    Fund("duquesne", "듀케인 패밀리 오피스", "스탠리 드러켄밀러", "0001536411"),
     # 2026Q3 13F-NT: Brookfield Corp (028-14349, CIK 0001001085, EDGAR 2026-11-18) reports Oaktree's
     # positions - sequence 7 among the eight advisers of its combination report. Sequence 8 (Oaktree Fund
     # Advisors, 028-21340) is left out: Oaktree's own 13F-HRs never included it

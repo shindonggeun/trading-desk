@@ -42,7 +42,7 @@ export const reboundOutlook: MarketOutlookResponse = {
     },
   ],
   filings: [{
-    fund_id: "duquesne", name: "Duquesne Family Office", cik: "0001536411", quarter: "2026Q2",
+    fund_id: "duquesne", name: "듀케인 패밀리 오피스", cik: "0001536411", quarter: "2026Q2",
     period_of_report: "2026-06-30", filed_at: "2026-08-14", form: "13F-HR", accession: "fixture-2026Q2",
     source_url: "https://example.test/outlook/sec", publication_lag_days: 45, holdings_status: "available",
     previous_quarter: "2026Q1",

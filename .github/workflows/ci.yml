@@ -11,16 +11,17 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-permissions:
-  contents: read
-  pull-requests: read   # paths-filter 가 PR 의 바뀐 파일 목록을 읽는다
-  actions: write        # buildx gha 캐시
+# #1302 기본은 권한 없음, 잡마다 필요한 것만 연다
+permissions: {}
 
 jobs:
   # develop push 는 이벤트 before→SHA 를 비교한다(#748). 범위를 확인할 수 없거나 공용·배포 파일이 바뀌면 모두 돈다.
   # PR 에서 이 파일이 바뀌면 모두 돈다. 묶음 판정은 맨 아래 ci-ok 가 한다.
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # paths-filter 가 PR 의 바뀐 파일 목록을 읽는다
     outputs:
       backend: ${{ steps.push-range.outputs.force_all == 'true' && 'true' || steps.f.outputs.backend }}
       frontend: ${{ steps.push-range.outputs.force_all == 'true' && 'true' || steps.f.outputs.frontend }}
@@ -29,12 +30,15 @@ jobs:
       scripts: ${{ steps.push-range.outputs.force_all == 'true' && 'true' || steps.f.outputs.scripts }}
     steps:
       - if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Verify develop push range
         id: push-range
         if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
@@ -44,7 +48,7 @@ jobs:
           PUSH_FORCED: ${{ github.event.forced }}
         run: bash scripts/ci-push-range.sh
       # PR 은 API 로 파일 목록을 읽는다. main 푸시는 액션의 기본 ref · base 를 사용한다.
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: f
         if: steps.push-range.outputs.force_all != 'true'
         with:
@@ -101,6 +105,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -122,14 +128,16 @@ jobs:
         run: |
           docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=desk -e POSTGRES_PASSWORD=desk -e POSTGRES_DB=desk_test \
             postgres:17 -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         id: py
         with:
           python-version: "3.12"
       # 설치된 venv 를 통째로 캐시한다(키 = 파이썬 버전 + pyproject). 맞으면 설치를 건너뛴다.
       # desk 는 편집 설치라 venv 가 작업 폴더를 가리킨다 — 코드가 바뀌어도 캐시를 다시 만들 필요가 없다
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: venv
         with:
           path: backend/.venv
@@ -150,12 +158,16 @@ jobs:
     needs: changes
     if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -182,14 +194,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         id: py
         with:
           python-version: "3.12"
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: venv
         with:
           path: backend/.venv
@@ -197,7 +209,7 @@ jobs:
       - if: steps.venv.outputs.cache-hit != 'true'
         working-directory: backend
         run: python -m venv .venv && .venv/bin/pip install -q -e ".[dev]"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           cache: npm
@@ -212,13 +224,18 @@ jobs:
     needs: changes
     if: needs.changes.outputs.images == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write        # buildx gha 캐시
     env:
       DOCKER_BUILD_SUMMARY: "false"
       DOCKER_BUILD_RECORD_UPLOAD: "false"
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: backend
           file: backend/backend.Dockerfile
@@ -226,7 +243,7 @@ jobs:
           load: true
           cache-from: type=gha,scope=backend
           cache-to: type=gha,scope=backend,mode=max
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: frontend
           file: frontend/frontend.Dockerfile
@@ -257,8 +274,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.scripts == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: shellcheck -S warning scripts/*.sh scripts/jenkins/*.sh scripts/tests/*.sh
       - run: bash scripts/tests/deploy-compose.test.sh
       - run: bash scripts/tests/jenkins-scripts.test.sh
@@ -280,6 +301,7 @@ jobs:
     needs: [changes, backend, frontend, market-redis, images, deploy-scripts, backend-role-labels]
     if: always()
     runs-on: ubuntu-latest
+    permissions: {}
     steps:
       - name: every job passed or was skipped
         env:

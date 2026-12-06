@@ -40,6 +40,7 @@ from . import (
     chart_read,
     chat,
     credit,
+    crypto_liquidations,
     daily_resistance,
     day_calls,
     day_sectors,
@@ -1060,6 +1061,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 raise RuntimeError(f"renewal failed: {', '.join(failed)}")
             return TOKEN_TICK_SEC
 
+        liquidation_collector = crypto_liquidations.Collector(engine)   # #1268 sockets start on its first pass
+
         async def keep_listing_fresh() -> float:
             await universe.refresh_if_stale(broker)
             return 3600
@@ -1540,6 +1543,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         start("tokens", tokens.minter and bool(token_owners or kis_feed), keep_tokens, TOKEN_TICK_SEC,
               "broker token renewal failed")
+        start("btc_liquidations", feeds_on, liquidation_collector.step, crypto_liquidations.FLUSH_SEC * 3,
+              "BTC liquidation collection failed")
+
         start("listing", True, keep_listing_fresh, 3600, "listing refresh failed")
         start("futures_snapshot", interval_min(settings.futures_snapshot_min) > 0
               and getattr(futures, "rest", None) is not None,
@@ -1690,6 +1696,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             await kis_feed.aclose()
         for task in started:
             task.cancel()
+        await liquidation_collector.aclose()
         day_calls.bind(None)
         pictures.stop.set()              # a report being drawn takes no next picture
         for task in list(report_tasks):  # a manual report still being written
@@ -2552,6 +2559,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if fear_gauges is None:
             return {"items": [], "error": "fake runs: no outside requests"}
         return await fear_gauges.get()
+
+    @app.get("/api/crypto/liquidations")
+    async def crypto_liquidations_summary(window: Literal["1h", "4h", "12h", "24h"] = "4h",
+                                          symbol: Literal["BTC"] = "BTC"):
+        """#1268: long / short liquidations summed over the last 1 · 4 · 12 · 24 h from the exchanges' public
+        websockets (desk.crypto_liquidations). Reads what the collector stored, so a dead socket shows as
+        ``coverage.gap_minutes``, never as a failed request."""
+        return await asyncio.to_thread(crypto_liquidations.read, engine, window)
 
     @app.get("/api/crypto/halving")
     async def crypto_halving():

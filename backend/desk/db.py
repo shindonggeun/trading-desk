@@ -336,6 +336,24 @@ report_deliveries = Table(
     Index("ix_report_deliveries_status_due_at", "status", "due_at"),
 )
 
+# #1268 bitcoin liquidations (desk.crypto_liquidations): minute buckets per exchange and side, and the minutes a
+# socket was connected (a hole in these is a gap, not a quiet market). Seven days kept.
+crypto_liq_minutes = Table(
+    "crypto_liq_minutes", metadata,
+    Column("symbol", String(8), primary_key=True),
+    Column("minute", Timestamp, primary_key=True),
+    Column("exchange", String(12), primary_key=True),
+    Column("side", String(5), primary_key=True),                  # long | short: the liquidated position
+    Column("usd", Float, nullable=False),
+    Column("n", Integer, nullable=False),
+)
+crypto_liq_alive = Table(
+    "crypto_liq_alive", metadata,
+    Column("symbol", String(8), primary_key=True),
+    Column("minute", Timestamp, primary_key=True),
+    Column("exchange", String(12), primary_key=True),
+)
+
 # #571 the morning market briefs: one or more a Korean day (the automatic one at 07:00, manual reruns)
 morning_briefs = Table(
     "morning_briefs", metadata,

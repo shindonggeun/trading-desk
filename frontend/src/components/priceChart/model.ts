@@ -1,10 +1,10 @@
+import type { ReactNode } from "react";
+import type { ChartPattern, ChartReadRef, FibLevel, Fibonacci, OutlookPeriodId, Plan, RunOutlook, SrLevel, SupportResistance, Trendline, VolumeProfile } from "../../types";
 import { type IChartApi, type ISeriesApi, type ISeriesMarkersPluginApi, type Time } from "lightweight-charts";
 import { type CandleInterval, type Candles, type LineAlertInterval, type OscReading, type ReviewRow } from "../../api";
 import { price } from "../../format";
 import { withAlpha } from "../chartBands";
 import { type MaOn } from "../chartIndicators";
-import type { ChartReadRef } from "../../types";
-import type { ChartPattern, FibLevel, Fibonacci, OutlookPeriodId, SrLevel, SupportResistance, Trendline, VolumeProfile } from "../../types";
 import type { WeeklyDrawdownObservation } from "../../weeklyDrawdownTypes";
 
 export type WeeklyPriceLine = { price: number; title: string; overlap: boolean };
@@ -383,3 +383,56 @@ export interface ExtraLine {
   dashed?: boolean;
 }
 
+
+export interface ChartProps {
+  ticker: string;
+  tradeDate: string;
+  plan: Plan | null;
+  /** 머리글 이름(기본 "가격 차트") — 분석 결과 차트가 본주 · 레버리지를 구분한다. */
+  title?: string;
+  extraLines?: ExtraLine[];
+  /** 처음 봉 주기 — 분석 결과 차트는 계획의 시간축에 맞춘다. 없으면 마지막으로 고른 주기. */
+  initialInterval?: Interval;
+  /** 차트 아래 지지 · 저항 · 추세선 · 피보나치 글 목록. 분석 화면(#99)은 근거 탭에 따로 보여 주고 끈다. */
+  lists?: boolean;
+  /** 크게 보기(#97)로 연다 — 차트 주소(#/chart/…) 화면. */
+  startExpanded?: boolean;
+  /** 크게 보기를 닫을 때(차트 주소 화면은 이전 화면으로 돌아간다). 없으면 카드로 접힌다. */
+  onClose?: () => void;
+  /** 머리줄 아래 한 줄 안내(차트 주소 화면: 분석 기록을 못 찾았을 때 등). */
+  notice?: string;
+  /** #539 머리줄 아래 자리(차트 주소 화면: 상세 분석 시작 · 최근 분석 보기) — 크게 보기 안에서도 보인다 */
+  banner?: ReactNode;
+  /** #220 봉 주기를 바꿀 때마다 — 차트 탭이 주소(iv=)를 맞춘다 */
+  onIntervalChange?: (interval: Interval) => void;
+  /** #440 가격 사다리에서 고른 가격 — 같은 가격에 굵은 강조선을 잠깐 긋는다 */
+  highlight?: number | null;
+  includeHighlightInScale?: boolean;
+  lineAlert?: { interval: LineAlertInterval; at: string | null; fallbackHref: string; fallbackLabel: string };
+  /** #438 run 의 1주 · 1개월 방향 전망 — 일봉에서 마지막 봉 오른쪽에 원뿔 · 경로를 그리고 아래에 한 줄 요약 */
+  outlook?: RunOutlook | null;
+  /** #466 진입 · 손절 · 목표 선 제목 · 색(시나리오 · 근거 한 단어) — 없으면 "진입" · "손절" · "목표" */
+  planLabels?: Partial<Record<"entry_price" | "stop_loss" | "price_target", { title: string; color?: string }>>;
+  /** #466 계획선(진입 · 손절 · 목표 · extraLines) 가까이를 누르면 그 선의 가격 — 해설 패널이 근거를 펼친다 */
+  onLineClick?: (price: number) => void;
+  /**
+   * #531 추세선을 누르면 그 선(빈 곳 · Esc 면 null) — 주면 바깥(분석 화면 오른쪽 자리)이 선 카드를 그리고 trendPick 으로 고른 선을 알려 준다.
+   * 없으면 차트가 제 아래에 카드를 그린다(큰 차트 화면).
+   */
+  trendPick?: string | null;
+  /** when: 그 선 값의 기준("지금" · "분석 당시") — 카드가 같은 기준으로 말하게 */
+  onTrendPick?: (line: Trendline | null, when?: string) => void;
+  /** #632 · #672 '지금 이 차트 읽기' 칸(차트만 분석 /api/chart-read · 번호 표식 · 초보 모드)을 둔다 — 큰 차트 · 차트 탭 */
+  readable?: boolean;
+  /** 그 칸을 켜고 연다(#/chart/…?read=1 — 분석 결과의 "차트만 다시 보기") */
+  readOpen?: boolean;
+
+}
+
+/** 기본값을 채운 props — 훅과 화면 조각이 같은 이름으로 받는다 */
+export type ChartCtxProps = Omit<ChartProps, "lists" | "startExpanded" | "highlight" | "includeHighlightInScale" | "outlook" | "readable" | "readOpen"> & { [K in "lists" | "startExpanded" | "highlight" | "includeHighlightInScale" | "outlook" | "readable" | "readOpen"]-?: Exclude<ChartProps[K], undefined> };
+
+export function chartCtxProps(props: ChartProps): ChartCtxProps {
+  const { lists = true, startExpanded = false, highlight = null, includeHighlightInScale = false, outlook = null, readable = false, readOpen = false } = props;
+  return { ...props, lists, startExpanded, highlight, includeHighlightInScale, outlook, readable, readOpen };
+}

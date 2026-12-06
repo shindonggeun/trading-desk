@@ -53,6 +53,16 @@ class Favorites:
             ).scalars().all()
         return list(dict.fromkeys(rows))[:limit]
 
+    def tickers_of(self, user_id: int, limit: int) -> list[str]:
+        """#1230 one account's starred tickers, first ones first: what the prewarm may ask the KIS feed for on that
+        account's behalf (only the owner's - another account's stars never take the owner's seats)."""
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                select(favorites.c.ticker).where(favorites.c.user_id == user_id)
+                .order_by(favorites.c.position, favorites.c.ticker).limit(limit)
+            ).scalars().all()
+        return list(rows)
+
     def add(self, user_id: int, ticker: str, name: str | None = None) -> bool:
         """Append ``ticker`` at the end. False when it was already there (left as is).
         Raises TooMany at the cap."""

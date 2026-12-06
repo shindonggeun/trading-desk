@@ -2009,7 +2009,7 @@ export interface FuturesCandles {
 export type FearBand = "extreme_fear" | "fear" | "neutral" | "greed" | "extreme_greed";
 export interface FearRelativePoint {
   as_of: string | null;
-  status: "available" | "missing_value" | "estimate" | "unconfirmed_source" | "stale" | "history_delayed" | "insufficient_history";
+  status: "available" | "missing_value" | "estimate" | "unconfirmed_source" | "stale" | "history_delayed" | "insufficient_history" | "no_krx_key";
   percentile: number | null;
   samples: number;
   baseline_from: string | null;
@@ -2030,6 +2030,7 @@ export interface FearItem {
   relative?: {
     window_sessions: number;
     min_history: number;
+    history_origin?: "krx" | "kis" | "mixed" | null; // #1267 종가 이력의 출처
     points: Record<"value" | "prev_day" | "prev_week", FearRelativePoint>;
   };
 }

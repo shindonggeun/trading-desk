@@ -79,7 +79,11 @@ const RELATIVE_REASON: Record<Exclude<FearRelativePoint["status"], "available">,
   stale: "최신 거래일 지연",
   history_delayed: "KRX 종가 누락·지연",
   insufficient_history: "종가 표본 부족",
+  no_krx_key: "KRX 키 없음 · 수집 꺼짐 (한투 이력도 부족)",
 };
+
+// #1267 백분위 기준 이력의 출처 — KRX 키가 없으면 한국투자증권 일별 종가로 채운다
+const HISTORY_KO = { krx: "KRX", kis: "한국투자증권", mixed: "KRX · 한국투자증권" } as const;
 
 function VkospiGauge({ item }: { item: FearItem }) {
   const basis = item.relative;
@@ -88,7 +92,7 @@ function VkospiGauge({ item }: { item: FearItem }) {
     <div className="fear-cell fear-gauge" title={item.error ?? item.source}>
       <span className="fear-name">{item.name}</span>
       <span className="muted small">
-        {basis ? `KRX 종가 ${basis.window_sessions}거래일 기준 · 최소 ${basis.min_history}표본` : "KRX 종가 백분위"}
+        {basis ? `${basis.history_origin ? HISTORY_KO[basis.history_origin] : "KRX"} 종가 ${basis.window_sessions}거래일 기준 · 최소 ${basis.min_history}표본` : "KRX 종가 백분위"}
       </span>
       <dl className="fg-relative small">
         {periods.map(([label, key]) => {

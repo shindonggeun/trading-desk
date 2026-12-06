@@ -168,6 +168,28 @@ def test_api_sector_movers(db_url, monkeypatch):
         assert client.get("/api/sectors").status_code == 200                # the user's own sectors still answer
 
 
+def test_api_sector_movers_names_us_members_too(db_url, monkeypatch):
+    # #1290 a US member shows its listed (Korean) name like a Korean one; an unlisted one keeps its ticker
+    from desk.broker.mock import MockBroker
+    from desk.db import make_engine
+    from desk.universe import Universe
+    from tests.test_api import _client
+
+    names: dict[str, str | None] = {}
+
+    async def read(key, prices, causes=None, name_of=None, day=None):
+        names.update({t: name_of(t) for t in ("NVDA", "005930.KS", "MRVL")})
+        return {"sector": key, "big": False, "sentence": None}
+
+    monkeypatch.setattr(sector_movers, "read", read)
+    with _client(db_url) as client:
+        engine = make_engine(db_url)
+        asyncio.run(Universe(engine).refresh(MockBroker()))
+        engine.dispose()
+        assert client.get("/api/sectors/movers", params={"sector": "sox"}).status_code == 200
+    assert names == {"NVDA": "엔비디아", "005930.KS": "삼성전자", "MRVL": None}
+
+
 
 def test_a_big_day_is_on_the_timeline_and_its_push_opens_the_sectors_page(db_url):
     # #740 the timeline shows the kind beside the others (a holding's alert: the owner's, #756)

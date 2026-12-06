@@ -75,11 +75,16 @@ class Hyperliquid:
                 marks[name] = mark
         return listed, marks
 
-    async def _load(self, dex: str, max_age: float) -> tuple[set[str], dict[str, float]]:
+    async def _load(self, dex: str, max_age: float, listing: bool = False) -> tuple[set[str], dict[str, float]]:
+        """The dex's listing and marks, read again when the marks are ``max_age`` old - or, ``listing`` (#858), only
+        when the listing is LISTING_TTL_SEC old: callers that queued on the lock behind a read take its answer
+        instead of each reading again."""
         async with self._lock:
             now = self._clock()
             listed, marks = self._listed.get(dex), self._marks.get(dex)
-            if listed is None or marks is None or now - marks[0] >= max_age:
+            stale = (now - listed[0] >= LISTING_TTL_SEC) if listing and listed is not None \
+                else marks is None or now - marks[0] >= max_age
+            if listed is None or marks is None or stale:
                 names, prices = await self._read(dex)
                 listed, marks = (now, names), (now, prices)
                 self._listed[dex], self._marks[dex] = listed, marks
@@ -91,7 +96,7 @@ class Hyperliquid:
         hit = self._listed.get(dex)
         if hit is not None and self._clock() - hit[0] < LISTING_TTL_SEC:
             return contract in hit[1]
-        return contract in (await self._load(dex, 0.0))[0]
+        return contract in (await self._load(dex, 0.0, listing=True))[0]
 
     def known(self, contract: str) -> bool:
         """From what is already read, no call."""

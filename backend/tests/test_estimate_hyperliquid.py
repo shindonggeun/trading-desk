@@ -193,3 +193,47 @@ def test_estimated_bars_come_from_hyperliquid_when_that_is_the_source(monkeypatc
 def test_estimated_bars_by_index_beta_carry_the_sample_count():
     out = asyncio.run(_estimator(CLOSES, hl=FakeHyperliquid(listed=())).candles("035720.KS", "5m"))
     assert out["method"] == "index_beta" and out["beta_samples"] == 30
+
+
+def test_resolve_stops_at_the_first_source_without_reading_the_later_ones():
+    """#858 the quote board's change base (last_close -> resolve): a stock with its own Binance contract reads neither
+    Hyperliquid's listing nor its beta's closes; one on Hyperliquid not its beta's - candidates() still lists all."""
+    hl, read = FakeHyperliquid(), []
+
+    def closes(ticker):
+        read.append(ticker)
+        return (CLOSES | {"005930.KS": BETA_STOCK})[ticker]
+
+    est = _estimator({}, hl=hl)
+    est._daily_closes = closes
+
+    async def go():
+        assert await est.resolve("005930.KS") == ("SAMSUNGUSDT", "binance_perp_mark", None, 1.0)
+        assert hl.bodies == [] and read == []
+        assert [m for _c, m, _b, _x in await est.candidates("005930.KS")] == [
+            "binance_perp_mark", "hyperliquid_perp_mark", "index_beta", "index_beta"]
+    asyncio.run(go())
+
+
+def test_resolve_on_hyperliquid_skips_the_beta(monkeypatch):
+    monkeypatch.setitem(hyperliquid.KR_CONTRACTS, "123456", "xyz:TEST")
+    read = []
+    est = _estimator(CLOSES)
+    est._daily_closes = lambda t: read.append(t) or CLOSES[t]
+    assert asyncio.run(est.resolve("123456.KS")) == ("xyz:TEST", "hyperliquid_perp_mark", None, 1.0)
+    assert read == []
+
+
+def test_a_board_of_stocks_reads_hyperliquid_listing_once():
+    """#858 callers that queued on the listing's lock take the read ahead of them, not one read each."""
+    hl = FakeHyperliquid()
+    client = Hyperliquid(httpx.AsyncClient(base_url="https://hl.test", transport=httpx.MockTransport(hl)),
+                         clock=lambda: 0.0)
+
+    async def go():
+        got = await asyncio.gather(*(client.listed(c) for c in ("xyz:SMSN", "xyz:KR200", "xyz:NOPE", "xyz:SMSN")))
+        assert got == [True, True, False, True]
+        assert [b["type"] for b in hl.bodies] == ["metaAndAssetCtxs"]
+        assert await client.mark("xyz:SMSN", max_age=0.0) == 150.0      # the marks keep their own age
+        assert len(hl.bodies) == 2
+    asyncio.run(go())

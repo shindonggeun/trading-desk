@@ -1291,3 +1291,40 @@ def test_a_guests_estimate_never_takes_the_owners_cached_or_shared_one(monkeypat
     assert computed == [False, True] and guest is not owner and again is guest
     assert reads == ["005930.KS", "005930.KS"]                         # the owner's two reads only
     assert marked == [False, False]                                    # the owner's closed-market hits only
+
+
+def test_board_close_reads_the_daily_closes_beside_a_cold_contract_list():
+    """#858 the quote board's change base after a restart: the daily closes are read while Binance's contract list is
+    still loading, not after it. A ticker without a contract still answers None (its closes read once, for nothing),
+    and once the list is in memory a ticker's closes wait for its contract as before."""
+    listing, closes_read = asyncio.Event(), []
+
+    async def binance(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/fapi/v1/exchangeInfo":
+            await asyncio.wait_for(listing.wait(), 5)       # held until a close has been read
+        return FakeBinance()(request)
+
+    rows = CLOSES | {"AAPL": [(date(2026, 11, 6), 270.0)]}
+
+    def closes(ticker):
+        closes_read.append(ticker)
+        return rows[ticker]
+
+    http = httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(binance))
+    est = BinanceEstimator(http=http, daily_closes=closes, now=lambda: SATURDAY_KST_10AM, clock=Clock(),
+                           after_hours=None)
+
+    async def go():
+        nvda = asyncio.ensure_future(est.last_close("NVDA"))
+        aapl = asyncio.ensure_future(est.last_close("AAPL"))
+        for _ in range(500):
+            if len(closes_read) == 2:
+                break
+            await asyncio.sleep(0.01)
+        assert sorted(closes_read) == ["AAPL", "NVDA"] and not nvda.done()     # read before the list came
+        listing.set()
+        got, none = await nvda, await aapl
+        assert (got.last_close, got.contract) == (204.2, "NVDAUSDT") and none is None
+        closes_read.clear()
+        assert await est.last_close("AAPL") is None and closes_read == []       # list known: no contract, no read
+    asyncio.run(go())

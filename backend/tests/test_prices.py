@@ -569,9 +569,11 @@ def test_one_symbols_counts_share_one_read_and_each_takes_its_last_bars():
     assert [b["close"] for b in small["bars"]] == [145.0, 146.0, 147.0, 148.0, 149.0]
     clock.t += CANDLE_TTL_SEC + 1
     assert len(asyncio.run(source.candles("^KS11", "1d", 5))["bars"]) == 5 and calls == [200, 200]   # the widest
-    clock.t += MERGE_REMEMBER_SEC                      # nobody asked 200 lately: 5 is read as 5 again
+    clock.t += MERGE_REMEMBER_SEC                      # nobody asked 200 lately: 5 alone is read ...
     asyncio.run(source.candles("^KS11", "1d", 5))
-    assert calls == [200, 200, 5]
+    assert calls == [200, 200, 200]                    # ... at the Yahoo daily floor (#858 YAHOO_WIDTH_FLOOR)
+    asyncio.run(source.candles("^KS11", "1w", 5))
+    assert calls == [200, 200, 200, 5]                 # a family without a floor reads what was asked
 
 
 def _gated_yahoo(calls):
@@ -617,26 +619,60 @@ def test_a_narrower_ask_takes_its_bars_from_a_wider_read_under_way():
 
 def test_a_narrower_read_ending_last_never_takes_a_fresh_wider_ones_place():
     """#874 좁은 읽기가 진행 중일 때 넓은 요청은 기다리지 않고 넓게 읽는다. 좁은 읽기가 나중에 끝나도(이벤트로 순서를
-    정한다) 신선한 넓은 항목을 덮지 않는다 — 그 뒤 좁은 요청 · 넓은 요청 모두 원천 없이 넓은 결과에서 잘라 쓴다."""
+    정한다) 신선한 넓은 항목을 덮지 않는다 — 그 뒤 좁은 요청 · 넓은 요청 모두 원천 없이 넓은 결과에서 잘라 쓴다.
+    (주봉: 일봉은 #858 부터 야후에서 200 아래로 읽지 않는다)"""
     calls = []
     yahoo_candles, gate, begun = _gated_yahoo(calls)
     source = PriceSource(MockBroker(), yahoo_candles=yahoo_candles, clock=Clock())
 
     async def main():
-        narrow = asyncio.ensure_future(source.candles("ES=F", "1d", 63))
+        narrow = asyncio.ensure_future(source.candles("ES=F", "1w", 63))
         await begun("ES=F", 63)
-        wide = asyncio.ensure_future(source.candles("ES=F", "1d", 200))
+        wide = asyncio.ensure_future(source.candles("ES=F", "1w", 200))
         await begun("ES=F", 200)                         # a second read: the narrow one could not answer it
         gate("ES=F", 200).set()
         wide = await wide                                # the wider read lands first ...
         gate("ES=F", 63).set()
         narrow = await narrow                            # ... the narrower one after it
-        return narrow, wide, await source.candles("ES=F", "1d", 63), await source.candles("ES=F", "1d", 200)
+        return narrow, wide, await source.candles("ES=F", "1w", 63), await source.candles("ES=F", "1w", 200)
 
     narrow, wide, after63, after200 = asyncio.run(main())
     assert calls == [("ES=F", 63), ("ES=F", 200)]
     assert len(narrow["bars"]) == 63 and len(wide["bars"]) == 200
     assert after63["bars"] == wide["bars"][-63:] and after200["bars"] == wide["bars"]
+
+
+def test_the_board_and_the_levels_daily_asks_after_a_restart_share_one_yahoo_read():
+    """#858 재시작 직후(기억된 count 없음) 시세판의 1d 63 과 타일 지지 · 저항의 1d 200 이 같이 와도 야후는 한 번 — 야후 일봉은
+    200 아래로 읽지 않는다(요청 한 번의 값은 count 와 무관). 토스 쪽 일봉은 묻는 대로 읽는다."""
+    from desk.prices import YAHOO_WIDTH_FLOOR
+
+    class Toss(MockBroker):
+        name = "toss"
+
+        def __init__(self):
+            self.calls = []
+
+        async def candles(self, symbol, interval, count):
+            self.calls.append((symbol, interval, count))
+            return _days(count)
+
+    calls, broker = [], Toss()
+    yahoo_candles, gate, begun = _gated_yahoo(calls)
+    source = PriceSource(broker, yahoo_candles=yahoo_candles, clock=Clock())
+
+    async def main():
+        board = asyncio.ensure_future(source.candles("NQ=F", "1d", 63))
+        await begun("NQ=F", YAHOO_WIDTH_FLOOR["1d"])       # the board's read is the floor's width
+        levels = asyncio.ensure_future(source.candles("NQ=F", "1d", 200))
+        await asyncio.sleep(0)
+        gate("NQ=F", 200).set()
+        return await board, await levels, await source.candles("NVDA", "1d", 63)
+
+    board, levels, toss = asyncio.run(main())
+    assert calls == [("NQ=F", 200)]
+    assert board["bars"] == levels["bars"][-63:] and len(levels["bars"]) == 200
+    assert toss["source"] == "toss" and broker.calls == [("NVDA", "1d", 63)]
 
 
 def test_the_brokers_counts_and_yahoos_longer_ones_are_never_merged():
@@ -688,7 +724,7 @@ def test_a_chart_scrolled_far_back_never_widens_the_small_reads():
     asyncio.run(source.candles("^KS11", "1d", 63))
     clock.t += CANDLE_TTL_SEC + 1
     asyncio.run(source.candles("^KS11", "1d", 63))
-    assert calls == [2000, 63, 63]
+    assert calls == [2000, 200, 200]                   # the Yahoo daily floor (#858), never the 2,000
 
 
 def test_a_nearly_stale_entry_answers_at_once_and_is_read_again_behind_it():

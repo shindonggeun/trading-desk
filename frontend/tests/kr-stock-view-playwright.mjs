@@ -1,0 +1,173 @@
+// #1272 국장 종목 한 화면 — node tests/kr-stock-view-playwright.mjs <origin> <playwright/index.mjs>
+// 장중(수 10:00 KST): 실시간 현재가 · 정규장 배지 · 차트 · 투자자 동향 · 시간대별.
+// 주말(토 11:00 KST): 같은 화면이 추정가 · 휴장 배지 · 원천 배지로, 시간대별은 직전 거래일.
+// 원천 실패: 투자자 · 추정이 503 이어도 차트는 그려지고 비는 구역에 이유. 390 · 1440 모두.
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const [base, driver, shotDir] = process.argv.slice(2);
+assert.ok(base && driver, "supply a Vite origin and Playwright index.mjs");
+const { chromium } = await import(pathToFileURL(resolve(driver)));
+const origin = new URL(base).origin;
+const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
+const TICKER = "005930.KS";
+
+const SCENES = {
+  open: { now: "2026-12-02T01:00:00Z", session: "2026-12-02", item: { state: "live", session: "regular", quote_source: "kis", price: 71_200, change_pct: 1.71, close: 70_000, close_date: "2026-12-01", source: null } },
+  weekend: { now: "2026-12-05T02:00:00Z", session: "2026-12-04", item: { state: "estimate", session: "closed", quote_source: "binance-estimate", price: 69_300, change_pct: -1, close: 70_000, close_date: "2026-12-04",
+    source: { kind: "binance_perp_mark", contract: "SAMSUNGUSDT", basis: null, multiple: 1 } } },
+  // 추정 계약이 없는 종목의 주말: 시세판 칸이 비고 마지막 시세(/api/quote)로 채운다
+  priceless: { now: "2026-12-05T02:00:00Z", session: "2026-12-04", item: { state: "unavailable", session: "closed", quote_source: null, price: null, change_pct: null, close: null, close_date: null, source: null }, nullFetched: true },
+};
+
+function days(n) {
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(Date.UTC(2026, 11, 2 - i));
+    const s = (k) => (i % 2 ? -1 : 1) * k * (i + 1);
+    return { date: d.toISOString().slice(0, 10), confirmed: i > 0,
+      individual: { qty: s(-120_000), amount: s(-120_000) * 70_000 }, foreign: { qty: s(90_000), amount: s(90_000) * 70_000 },
+      institution: { qty: s(30_000), amount: null } };
+  });
+}
+const slots = [{ time: "09:30", foreign: 120_000, institution: -40_000 }, { time: "10:00", foreign: 310_000, institution: -20_000 }];
+
+async function scene(width, name, { failSources = false, nameless = false } = {}) {
+  const sc = SCENES[name];
+  const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: "block", colorScheme: width === 390 ? "light" : "dark" });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.clock.setFixedTime(new Date(sc.now));
+  const fetched = sc.now;
+  await page.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort("blockedbyclient");
+    if (!url.pathname.startsWith("/api/")) return route.continue();
+    const p = url.pathname;
+    if (p === "/api/auth/me") return route.fulfill({ json: { username: "fixture", otp_enabled: false } });
+    if (p === "/api/estimates") return route.fulfill({ json: { items: [{ ticker: TICKER, fetched_at: sc.nullFetched ? null : fetched, ...sc.item }] } });
+    if (p === "/api/quote") return route.fulfill({ json: { ticker: TICKER, price: 70_100, currency: "KRW", source: "yahoo", fetched_at: fetched } });
+    if (p === "/api/instruments") {
+      assert.equal(url.searchParams.get("q"), "005930");
+      return route.fulfill({ json: [{ symbol: "005930", ticker: "005930.KS", name: "삼성전자", market: "KOSPI", security_type: "stock" }] });
+    }
+    if (failSources && (p.startsWith("/api/stock/investors") || p === "/api/estimate")) {
+      return route.fulfill({ status: 503, json: { detail: "fixture down" } });
+    }
+    if (p === "/api/estimate") {
+      return route.fulfill({ json: { ticker: TICKER, supported: true, estimate: 69_300, change_pct: -1, last_close: 70_000, last_close_date: "2026-12-04",
+        close_at: "2026-12-04T06:30:00Z", contract: "xyz:SMSN", market_state: "closed", fetched_at: fetched, method: "hyperliquid_perp_mark",
+        basis: null, multiple: 1, beta_samples: null, beta_window: null } });
+    }
+    if (p === "/api/stock/investors") {
+      assert.equal(url.searchParams.get("ticker"), TICKER);
+      return route.fulfill({ json: { ticker: "005930", source: "kis", unit: "KRW", as_of: fetched, days: days(20) } });
+    }
+    if (p === "/api/stock/investors/intraday") {
+      return route.fulfill({ json: { ticker: "005930", source: "kis", provisional: true, session: sc.session, as_of: fetched, unit: "shares", slots } });
+    }
+    if (p === "/api/candles") {
+      const interval = url.searchParams.get("interval");
+      const bars = Array.from({ length: 60 }, (_, i) => {
+        const close = 68_000 + i * 50;
+        return { at: new Date(Date.UTC(2026, 9, 1 + i)).toISOString(), open: close - 100, high: close + 300, low: close - 300, close, volume: 1_000 };
+      });
+      return route.fulfill({ json: { ticker: TICKER, interval, source: "kis", fetched_at: fetched, bars } });
+    }
+    if (p === "/api/runs") return route.fulfill({ json: { items: [], total: 0 } });
+    return route.fulfill({ status: 503, json: { detail: "fixture unavailable" } });
+  });
+  await page.goto(`${origin}/#/chart/${TICKER}?${nameless ? "" : `name=${encodeURIComponent("삼성전자")}&`}interval=1d`);
+  const head = page.locator("header.krs-head");
+  await head.waitFor();
+  await head.getByText({ open: "71,200", weekend: "69,300", priceless: "70,100" }[name]).waitFor();
+  // 차트는 원천과 상관없이 그려진다
+  await page.locator(".price-chart canvas").first().waitFor({ timeout: 15_000 });
+  return { page, head, errors };
+}
+
+const order = async (page, selectors) => {
+  const ys = [];
+  for (const s of selectors) ys.push((await page.locator(s).first().boundingBox()).y);
+  return ys;
+};
+
+try {
+  for (const width of [1440, 390]) {
+    // 장중
+    {
+      const { page, head, errors } = await scene(width, "open");
+      assert.equal(await head.locator(".krs-phase").innerText(), "정규장");
+      assert.match(await head.locator(".krs-change").innerText(), /▲1,200 \(\+1\.71%\)/);
+      assert.equal(await head.getByText(/추정가/).count(), 0, "장중에는 추정 배지가 없다");
+      const side = page.getByRole("region", { name: "삼성전자 수급" });
+      const table = side.getByRole("table", { name: "일별 투자자 순매수" });
+      await table.waitFor();
+      assert.equal(await table.locator("tbody tr").count(), 20);
+      assert.equal(await table.locator("tbody tr").first().locator(".krs-tag").innerText(), "잠정");
+      assert.equal(await table.locator("tbody tr").nth(1).locator(".krs-tag").count(), 0);
+      assert.match(await table.locator("tbody tr").first().innerText(), /-84억/);   // 개인 -120,000주 × 70,000원
+      if (shotDir) await side.screenshot({ path: `${shotDir}/kr-investors-${width}.png` });
+      await side.getByRole("tab", { name: "시간대별" }).click();
+      await side.getByText("오늘 12-02", { exact: false }).waitFor();
+      assert.match(await side.getByRole("table", { name: "시간대별 누적 순매수" }).innerText(), /10:00\s+\+31만주\s+-2만주/);
+      if (width === 390) {
+        const [h, c, s] = await order(page, [".krs-head", ".price-chart", ".krs-side"]);
+        assert.ok(h < c && c < s, "390: 머리줄 → 차트 → 탭");
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "390: 가로 스크롤 없음");
+      } else {
+        const chart = await page.locator(".price-chart").boundingBox();
+        const sideBox = await page.locator(".krs-side").boundingBox();
+        assert.ok(sideBox.x > chart.x + chart.width - 1 && Math.abs(sideBox.y - chart.y) < 4, "1440: 탭은 차트 옆");
+      }
+      if (shotDir) await page.screenshot({ path: `${shotDir}/kr-open-${width}.png`, fullPage: width === 390 });
+      // 크게 보기: 차트만 화면을 채우고, 닫으면(Esc) 이 화면 그대로(주소 · 머리줄)
+      const hash = await page.evaluate(() => location.hash);
+      await page.getByRole("button", { name: "차트 크게 보기" }).click();
+      await page.locator(".price-chart-expanded").waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator(".price-chart-expanded").waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => location.hash), hash);
+      assert.ok(await head.isVisible(), "크게 보기를 닫으면 국장 화면으로 돌아온다");
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+    // 주말
+    {
+      const { page, head, errors } = await scene(width, "weekend");
+      assert.equal(await head.locator(".krs-phase").innerText(), "휴장");
+      await head.getByText("하이퍼리퀴드").waitFor();   // #1271 method: hyperliquid_perp_mark
+      assert.match(await head.locator(".krs-change").innerText(), /▼700 \(-1\.00%\)/);
+      const side = page.getByRole("region", { name: "삼성전자 수급" });
+      await side.getByRole("tab", { name: "시간대별" }).click();
+      await side.getByText("직전 거래일 12-04", { exact: false }).waitFor();
+      if (shotDir) await page.screenshot({ path: `${shotDir}/kr-weekend-${width}.png`, fullPage: width === 390 });
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+    // 원천 실패: 차트 · 시세는 그대로, 구역에 이유, 원천 배지는 시세판 칸으로
+    {
+      const { page, head, errors } = await scene(width, "weekend", { failSources: true });
+      await head.getByText("바이낸스").waitFor();
+      const side = page.getByRole("region", { name: "삼성전자 수급" });
+      await side.getByText(/투자자 동향을 읽지 못했습니다/).waitFor();
+      await side.getByRole("tab", { name: "시간대별" }).click();
+      await side.getByText(/시간대별 동향을 읽지 못했습니다/).waitFor();
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  }
+  // 이름 없이 들어온 경로(섹터 · 알림 …)와 가격 없는 칸: 종목 목록의 이름, 마지막 시세, 이유
+  for (const width of [1440, 390]) {
+    const { page, head, errors } = await scene(width, "priceless", { nameless: true });
+    await head.getByRole("heading", { name: "삼성전자" }).waitFor();
+    assert.equal(await head.locator(".krs-phase").innerText(), "휴장");
+    await head.getByText(/마지막 시세 · yahoo/).waitFor();
+    assert.equal((await head.locator(".krs-change").innerText()).trim(), "", "기준 종가를 모르면 등락을 감춘다");
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  console.log("kr-stock-view: ok");
+} finally {
+  await browser.close();
+}

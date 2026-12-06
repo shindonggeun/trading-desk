@@ -286,4 +286,58 @@ new_case
 change unknown-root-runtime-file
 expect all shared-path
 
+# #965 a migration or a shared file deploys api, collector and analyst whatever the PR's role labels say.
+for labels in '[]' '["backend-api"]' '["backend-collector"]' '["backend-analyst"]' \
+  '["backend-analyst","backend-api","backend-collector"]'; do
+  for path in backend/desk/migrations/versions/9998_shared.py backend/desk/migrations/env.py; do
+    new_case
+    change "$path"
+    pr "$commit" "$commit" 31 "$labels"
+    expect all migration
+    grep -qF '#31:' "$tmp/stderr"
+  done
+  for path in backend/desk/settings.py backend/desk/db.py backend/desk/roles.py backend/desk/api.py \
+    backend/pyproject.toml backend/backend.Dockerfile backend/docker-compose-backend.yml; do
+    new_case
+    change "$path"
+    pr "$commit" "$commit" 32 "$labels"
+    expect all shared-path
+    grep -qF '#32:' "$tmp/stderr"
+  done
+done
+
+# A migration or shared file in the same commit as a role-only path still selects all three roles.
+new_case
+mkdir -p backend/desk/migrations/versions
+printf 'mixed\n' > backend/desk/prewarm.py
+printf 'mixed\n' > backend/desk/migrations/versions/9997_mixed.py
+git add -- backend/desk/prewarm.py backend/desk/migrations/versions/9997_mixed.py
+git commit -qm 'role path with a migration'
+commit=$(git rev-parse HEAD)
+pr "$commit" "$commit" 33 '["backend-api"]'
+expect all migration
+new_case
+printf 'mixed\n' > backend/desk/nq_fast.py
+printf 'mixed\n' > backend/desk/settings.py
+git add -- backend/desk/nq_fast.py backend/desk/settings.py
+git commit -qm 'role path with a shared file'
+commit=$(git rev-parse HEAD)
+pr "$commit" "$commit" 34 '["backend-collector"]'
+expect all shared-path
+
+# An earlier migration or shared PR in the pending range wins over a later role-only PR,
+# also when one role is already running the later commit's parent.
+for path in backend/desk/migrations/versions/9996_earlier.py backend/desk/db.py; do
+  new_case
+  change "$path"
+  shared_commit=$commit
+  pr "$commit" "$commit" 35 '[]'
+  change backend/desk/events.py
+  pr "$commit" "$commit" 36 '["backend-analyst"]'
+  if [[ $path == */migrations/* ]]; then reason=migration; else reason=shared-path; fi
+  expect all "$reason"
+  export FAKE_API=$shared_commit
+  expect all "$reason"
+done
+
 echo 'backend-deploy-targets fixture passed'

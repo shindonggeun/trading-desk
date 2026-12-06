@@ -605,8 +605,9 @@ unset REDISCLI_AUTH
    `fills` · `list_stocks` · `accounts`), KIS 는 TR id(`FHKIF03020100` 꼴). 그 밖의 이름은 전부 `other` 로 세서 종목 · 시장 · 계좌 · 조회 값이
    들어가지 않는다. 제공자마다 종류의 합은 같은 응답의 합계와 같다(보호 모드에서는 소유자에게만 보인다, 위 #995).
 4. 수요 수집(#689): api 의 `/api/status` `demand` 는 `wanted`(최근 30초에 읽힌 키 수) · `flushes`, collector 의 `demand` 는
-   `collecting` · `served` · `failed` 다. 화면을 닫으면 1분 안에 둘 다 0 이 된다. collector 의 `shared_cache.misses` 에는 want 조회(쉬는 동안 분당 12번)가 들어간다.
+   `collecting` · `served` · `failed` 다. 화면을 닫으면 1분 안에 둘 다 0 이 된다. collector 의 `shared_cache.misses` 에는 want 조회(쉬는 동안 분당 12번, #1262 계정 경로의 `w2` 조회가 분당 최대 12번 더)가 들어간다.
    수집 뒤에도 api 에 남는 직접 호출: 포트폴리오의 보유(`holdings`, 계좌 데이터라 공유하지 않는다 — 스트림이 열려 있으면 10초마다),
+   보유 종목 시세(#1262: collector 의 소유자 전용 수집 `q2` 가 있으면 0, 없거나 물러난 동안은 라운드마다 묶음 1번 — 이 수집은 `demand` 카운터에 들어가지 않는다),
    키마다 처음 한 번(콜드: 수집이 시작되기 전 첫 읽기, `quote` · `candles_1m` · `usd_krw`), 수집이 실패해 물러난 동안의 읽기.
    환율(`fx`)은 수집 대상이라 api 의 `usd_krw` 는 첫 읽기 뒤 0 에 가까워야 한다. `candles_1m` 은 장중 라이브 차트 · 1분봉 차트만 열려 있으면
    0 에 가깝지만, 5분–240분봉 차트만 열려 있거나 장외면 지금처럼 api 가 직접 읽는다(그래야 합계가 `all` 한 프로세스보다 늘지 않는다).

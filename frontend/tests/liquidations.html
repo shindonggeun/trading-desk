@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>비트코인 청산 카드 브라우저 검증</title>
+  <style>main { max-width: 1320px; margin: 0 auto; padding: 16px; }</style>
+</head>
+<body>
+  <main>
+    <h1>비트코인 청산 카드 브라우저 검증</h1>
+    <div id="root"></div>
+  </main>
+  <script type="module">
+    import { mount } from "./liquidations-fixture.tsx";
+    mount(document.getElementById("root"));
+  </script>
+</body>
+</html>

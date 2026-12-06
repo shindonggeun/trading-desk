@@ -30,6 +30,7 @@ const TESTS = [
   ["kr-flow-board", "dev", "--menu"],
   ["kr-short-sale", "loopback"],
   ["line-alert-chart", "dev"],
+  ["liquidations", "dev"],
   ["line-watch-settings", "loopback"],
   ["market-diagnosis", "dev"],
   ["market-watchboard", "dev"],

@@ -172,8 +172,16 @@
   - **참고 등급**: 선의 우위는 얇다(#679: 장기 지지 반등 40% 대 아무 선 35~36%). 그래서 모든 선 신호는 제목에 "참고" 를 붙이고, `line_signal` 과 함께 `tone_neutral` 로 보낸다. "경고만" 받는 기기 · 채널은 선 신호를 받지 않는다.
   - 과거 비율이 같은 자리 아무 선과 5%p(`lines_bt.WEAK_EDGE`, 보이는 정수 % 로 비교) 안이면 " · 차이 작음" 을 붙인다(장기 선도 같다).
   - 알림을 누르면 그 종목 · 시간봉 차트(`/#/charts?t=…&iv=…`, 2시간봉은 1시간봉 차트)로 간다.
+- **보유 종목 · 나스닥 선물 자동 포함**(#1284): 감시가 켜져 있으면 감시 대상은 설정의 종목(또는 종목별 규칙) ∪ `NQ=F` ∪ 소유자의 보유 종목이다.
+  - 자동으로 들어온 종목은 공통 설정이면 공통 시간봉(비었으면 기본 1시간봉) · 이벤트를, 종목별 규칙이면(공통 칸이 화면에 없으므로) 1시간봉 닿음만 쓴다. 양방향이다(`auto_rule`). 설정에 이미 있는 종목(꺼 둔 규칙 포함)은 설정을 따른다 — NQ=F 규칙을 꺼 두면 NQ=F 도 꺼진다.
+  - 보유 목록은 브로커의 보유 목록(`desk.portfolio` 와 같은 원천, 시세는 읽지 않는다)에서 **종목 코드만** 5분(`HELD_REFRESH_SEC`)마다 다시 읽는다. 판 종목은 다음 읽기에서 빠진다. 실패하면 직전 목록을 쓰고 `IDLE_SEC` 뒤 다시 읽되, 1시간(`HELD_STALE_SEC`) 넘게 실패하면(토스 403 등) 목록을 비운다. 감시가 읽는 시장(`line_watch_bars.market_of`)의 종목만, 코드 순(국장 먼저)으로 최대 20종목(`MAX_HELD`)이고, 한 번의 읽기 상한(`PASS_MAX`)은 설정 종목이 먼저 쓴다.
+  - 목록은 감시 프로세스의 메모리에만 둔다(공유 캐시 · 시장 스트림에 쓰지 않는다). 발송된 신호는 다른 선 신호처럼 소유자 범위의 `line_signals` 행으로 남는다. 보유 종목 감시(#694)와 같이 레거시 모드에서만 읽고, 보호 모드에서는 읽지 않는다.
+  - 분할 역할(`DESK_BACKEND_SPLIT`)에서는 감시가 collector 에서 돌아 api 의 `auto.held` 가 비어 있다(`/api/holding-watch` 와 같은 한계). 알림은 그대로 간다.
+  - 알림 문구 · 중복 방지는 다른 종목과 같다. 수량 · 평단 · 수익률은 넣지 않는다(#694 규칙). 하루 상한은 자동 종목이 `DAILY_MAX − AUTO_RESERVE`(8)에서 멈춰, 설정에 적은 종목 몫 4개를 남긴다.
+  - 설정의 `holdings`(기본 켬)로 끈다. `NQ=F` 는 감시가 켜져 있으면 늘 본다.
+  - `NQ=F` 의 저항 닿음(`touch_resistance` · `long_resistance`)은 끝에 " · 추격 매수 조심" 을 붙인다. 지지 쪽은 그대로다.
 - **API**(세션 필요):
-  - `GET /api/notify/line-watch`는 소유자에게 `{enabled, tickers, timeframes, events, rules, can_edit, allowed, limits, recent}`를 반환한다. 다른 로그인 사용자는 `can_edit: false`와 공개 지원 정보만 받으며 감시 종목·규칙·최근 신호는 빈 배열이다.
+  - `GET /api/notify/line-watch`는 소유자에게 `{enabled, tickers, timeframes, events, rules, holdings, auto, can_edit, allowed, limits, recent}`를 반환한다. `auto` 는 `{always, held, holdings_available, timeframes, events}` — `always` 는 설정에 없어 스스로 보는 `NQ=F`, `held` 는 감시가 켜져 있고 `holdings` 가 참일 때 마지막으로 읽은 보유 종목, `timeframes` · `events` 는 자동 종목이 쓰는 값이다. 다른 로그인 사용자는 `can_edit: false`와 공개 지원 정보만 받으며 감시 종목·규칙·최근 신호·`auto.held` 는 빈 배열이다.
   - 새 10분·2시간 알림 링크에는 종목·시간봉과 저장된 신호 ID가 들어간다.
     `GET /api/notify/line-watch?signal_id=<id>`는 발송 당시 소유자와 현재 소유자가 일치할 때만
     `{signal: {ticker, timeframe, line_price, at}}`을 반환한다. 소유자는 보호 모드에서 바인딩 세대로,
@@ -186,7 +194,7 @@
     해당 봉을 확인할 수 없는 차트에는 대체 시간봉으로 여는 링크를 표시한다. 예전 알림에 이미 들어간
     하위 시간봉 링크는 계속 열린다.
   - `PUT /api/notify/line-watch` 는 주인 계정만 쓸 수 있고, 아니면 403 이다.
-    - 본문은 `{enabled, tickers(최대 10), timeframes(5m · 15m · 1h/60m · 2h/120m · 4h/240m), events}` 다.
+    - 본문은 `{enabled, tickers(최대 10), timeframes(5m · 15m · 1h/60m · 2h/120m · 4h/240m), events, holdings}` 다.
     - 빠진 필드는 지금 값을 유지한다(`events` 도 키마다).
     - 잘못된 값, 켰는데 종목 · 시간봉이 비어 있으면 422 다.
   - 채널별 켬 · 끔은 기존 `/api/notify/channels` 의 kind `line_signal` 이고, 웹 푸시는 구독의 `line_signal` 이다. 둘 다 `tone_neutral` 도 켜져 있어야 받는다.

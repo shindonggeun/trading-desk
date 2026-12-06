@@ -1,0 +1,54 @@
+# #1302 의존성 갱신 PR. 작업 PR 과 같이 develop 이 base 이고, 머지는 사람이 CI 를 보고 Rebase and merge 한다.
+# 라벨은 저장소에 있는 영역 라벨만 쓴다(기본 dependencies 라벨은 저장소에 없다).
+# pip(backend/pyproject.toml) 는 잠금 파일이 생긴 뒤에 더한다 — 지금은 범위 지정뿐이라 PR 이 실제 설치를 고정하지 못한다.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Seoul
+    cooldown:
+      default-days: 7   # 막 나온 버전(공급망 사고 직후)을 바로 올리지 않는다
+    labels: [infra]
+    commit-message:
+      prefix: "[INFRA] chore"
+    groups:
+      actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # backend · frontend Dockerfile 은 `ARG …_IMAGE` 뒤 `FROM ${…}` 라 Dependabot 이 베이스 이미지를 읽지 못한다 — 지금은 수동 관리.
+  # web-rollback 리허설은 태그 · digest 고정이 없어 올릴 대상이 없다. 고정된 리허설 이미지만 맡긴다.
+  - package-ecosystem: docker
+    directory: /deploy/jenkins/rehearsal/hosted
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Seoul
+    cooldown:
+      default-days: 7   # 막 나온 버전(공급망 사고 직후)을 바로 올리지 않는다
+    labels: [infra]
+    commit-message:
+      prefix: "[INFRA] chore"
+
+  - package-ecosystem: npm
+    directory: /frontend
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Asia/Seoul
+    cooldown:
+      default-days: 7   # 막 나온 버전(공급망 사고 직후)을 바로 올리지 않는다
+    labels: [frontend]
+    commit-message:
+      prefix: "[FE] chore"
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]

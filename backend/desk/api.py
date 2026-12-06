@@ -804,10 +804,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     # #620 today's strong / weak sectors per market, from the sector ETFs' daily bars (the same switch)
     sector_candles = None if settings.fake_runs or settings.macro_interval_sec <= 0 else day_sectors.yahoo_adjusted
     sector_cache = day_sectors.Cache()
-    # #680 a big day's culprits: a Korean member's listed name, and why a member moved (an earnings report)
+    # #680 a big day's culprits: a member's listed name, and why a member moved (an earnings report)
+    # #1290 US members too: Toss lists US stocks with a Korean name (NVDA → 엔비디아); unlisted stays the ticker
 
     def mover_name(t: str) -> str | None:
-        return listing_name(t) if t.upper().endswith((".KS", ".KQ")) else None
+        return listing_name(t)
 
     def mover_causes(tickers: set[str], day) -> dict[str, str]:
         rows = earnings.CACHE.for_days(day - timedelta(days=1), day, set(tickers))

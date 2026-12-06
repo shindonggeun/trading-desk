@@ -198,7 +198,7 @@ def test_without_kis_or_when_it_fails_the_gauge_shows_the_estimate_and_asks_kis_
     kis.error = None
     kis.body = KIS_BODY
     vk = {x["key"]: x for x in asyncio.run(down.get())["items"]}["vkospi"]
-    assert len(kis.calls) == 2 and vk["name"] == "VKOSPI" and vk["value"] == 24.51 and "estimated" not in vk
+    assert len(kis.calls) >= 2 and vk["name"] == "VKOSPI" and vk["value"] == 24.51 and "estimated" not in vk
     # anything but a KisError says its class only (its text could carry anything)
     odd = fear.Fear(candles=lambda s, i, n: _kodex(), get=_get(routes),
                     kis=lambda: FakeKis(error=RuntimeError("Bearer abc")))
@@ -246,7 +246,7 @@ def test_a_refetch_ahead_that_only_gets_the_estimate_keeps_kis_value_in_date():
     kis.error = KisError("FHPUP02120000: HTTP 500 EGW00201")
     now[0] = fear.TTL_SEC["vkospi"] - 30                  # due within the prewarm's lead, still in date
     vk = {x["key"]: x for x in asyncio.run(f.get(ahead=60))["items"]}["vkospi"]
-    assert vk["name"] == "VKOSPI" and vk["value"] == 24.51 and len(kis.calls) == 2
+    assert vk["name"] == "VKOSPI" and vk["value"] == 24.51 and len(kis.calls) >= 2
 
 
 # #602 the VKOSPI's real history from KRX (desk.krx, krx_daily); the fixture is the hand-made one of #601
@@ -377,7 +377,7 @@ def test_a_refetch_ahead_that_only_gets_krx_keeps_kis_value_in_date():
     kis.error = KisError("FHPUP02120000: HTTP 500 EGW00201")
     now[0] = fear.TTL_SEC["vkospi"] - 30
     vk = _vkospi(f, ahead=60)
-    assert vk["origin"]["value"] == "kis" and vk["value"] == 24.51 and len(kis.calls) == 2
+    assert vk["origin"]["value"] == "kis" and vk["value"] == 24.51 and len(kis.calls) >= 2
 
 
 def test_kis_with_only_its_day_takes_both_days_before_from_krx_and_no_value_still_has_the_fields():
@@ -468,3 +468,96 @@ def test_kis_undated_quote_does_not_inherit_the_daily_row_date():
     assert item["value"] == 25.0
     current = item["relative"]["points"]["value"]
     assert (current["as_of"], current["status"], current["percentile"]) == (None, "unconfirmed_source", None)
+
+
+# #1267 without a KRX key the year of closes is paged back from KIS
+class PagedKis:
+    """KIS index daily price over a closes table: 30 rows a page up to FID_INPUT_DATE_1, newest first;
+    ``refuse`` pages are answered with the calls-a-second refusal first."""
+
+    def __init__(self, rows, refuse=0, now="25.00"):
+        self.rows, self.refuse, self.now, self.calls = dict(rows), refuse, now, []
+
+    async def get(self, path, tr_id, params):
+        from desk.futures_flow import KisError
+
+        self.calls.append(params["FID_INPUT_DATE_1"])
+        if self.refuse:
+            self.refuse -= 1
+            raise KisError("FHPUP02120000: HTTP 500 EGW00201")
+        upto = date.fromisoformat(params["FID_INPUT_DATE_1"][:4] + "-" + params["FID_INPUT_DATE_1"][4:6] + "-"
+                                  + params["FID_INPUT_DATE_1"][6:])
+        days = sorted((d for d in self.rows if d <= upto.isoformat()), reverse=True)[:30]
+        return {"output1": {"bstp_nmix_prpr": self.now},
+                "output2": [{"stck_bsop_date": d.replace("-", ""), "bstp_nmix_prpr": str(self.rows[d])} for d in days]}
+
+
+async def _nosleep(_):
+    return None
+
+
+def _kis_fear(kis, history=None, **kw):
+    return fear.Fear(candles=lambda *a: (_ for _ in ()).throw(AssertionError("no estimate")),
+                     get=_get({fear.CNN_URL: CNN, fear.CRYPTO_URL: CRYPTO}), kis=lambda: kis, history=history,
+                     now=lambda: datetime(2026, 11, 18, 9, tzinfo=fear.KST), sleep=_nosleep, **kw)
+
+
+def test_kis_history_pages_back_through_the_rate_limit_to_a_year_of_closes():
+    rows = dict(_hist(300))
+    kis = PagedKis(rows, refuse=2)
+    got = asyncio.run(fear.kis_history(kis, date(2026, 11, 18), sleep=_nosleep))
+    assert len(got) >= fear.PCT_WINDOW + 5 and got == sorted(got)
+    assert kis.calls[0] == kis.calls[1] == kis.calls[2] == "20261118"      # the refused page is asked again
+    assert len(set(kis.calls)) == len(kis.calls) - 2 and len(kis.calls) <= fear.KIS_MAX_PAGES + 2
+
+
+def test_kis_history_keeps_what_it_read_when_a_later_page_fails_and_raises_when_the_first_does():
+    from desk.futures_flow import KisError
+
+    class Flaky(PagedKis):
+        async def get(self, path, tr_id, params):
+            if len(self.calls) == 2:
+                raise KisError("FHPUP02120000: HTTP 500")
+            return await super().get(path, tr_id, params)
+
+    got = asyncio.run(fear.kis_history(Flaky(dict(_hist(300))), date(2026, 11, 18), sleep=_nosleep))
+    assert 30 < len(got) <= 60
+    with pytest.raises(KisError):
+        asyncio.run(fear.kis_history(FakeKis(error=KisError("x")), date(2026, 11, 18), sleep=_nosleep))
+
+
+def test_without_a_krx_key_kis_closes_give_the_percentile_and_say_where_they_came_from():
+    kis = PagedKis(dict(_hist(300)), now="24.51")
+    item = _vkospi(_kis_fear(kis, krx_no_key=True))
+    basis = item["relative"]
+    assert basis["history_origin"] == "kis"
+    assert basis["points"]["value"]["status"] in ("available", "unconfirmed_source")
+    assert basis["points"]["prev_day"]["status"] == "available"
+    assert basis["points"]["prev_day"]["percentile"] is not None
+
+
+def test_the_kis_history_is_paged_once_and_krx_wins_where_the_two_differ():
+    rows = dict(_hist(300))
+    kis = PagedKis(rows)
+    krx_rows = [("2026-11-16", 99.0)]
+    f = _kis_fear(kis, history=lambda: krx_rows)
+    _vkospi(f)
+    n = len(kis.calls)
+    f._cache.clear()
+    item = _vkospi(f)
+    assert len(kis.calls) == n + 1                                         # the quote again, not the year
+    assert item["relative"]["history_origin"] == "mixed"
+    merged, origin = fear.merge_history(krx_rows, [("2026-11-16", 20.0), ("2026-11-13", 21.0)])
+    assert merged == [("2026-11-13", 21.0), ("2026-11-16", 99.0)] and origin == "mixed"
+    assert fear.merge_history([], []) == ([], None)
+
+
+def test_no_krx_key_and_no_kis_history_says_the_key_is_missing():
+    from desk.futures_flow import KisError
+
+    item = _vkospi(_kis_fear(FakeKis(KIS_BODY), krx_no_key=True))          # KIS gives one page of 3 days
+    assert item["relative"]["points"]["value"]["status"] == "no_krx_key"
+    down = _vkospi(_kis_fear(FakeKis(error=KisError("x")), krx_no_key=True))
+    assert down["relative"]["points"]["value"]["status"] in ("no_krx_key", "missing_value")
+    keyed = _vkospi(_kis_fear(FakeKis(KIS_BODY)))
+    assert keyed["relative"]["points"]["value"]["status"] == "insufficient_history"

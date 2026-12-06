@@ -259,7 +259,8 @@ span.cs-hold-text { color: var(--warn); }
 
 .hz-fit { margin: 0; }
 
-.hz-cell.hz-best .hz-fit-chip { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+/* #1286 바탕 12% — 18% 면 점선(손익비 낮음) 칸에서 글자 대비가 4.5:1 아래로 */
+.hz-cell.hz-best .hz-fit-chip { background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok); }
 
 /* 손익비 낮은 칸 — 글자 대비를 떨어뜨리는 opacity 대신 점선 테두리 · 옅은 바탕 */
 .hz-cell.hz-low { border-style: dashed; background: color-mix(in srgb, var(--muted) 8%, var(--surface)); }

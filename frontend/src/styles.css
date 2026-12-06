@@ -11,11 +11,11 @@
   --surface-3: #2c323c;   /* 선택된 세그먼트 */
   --border: #2a3038;      /* 구분선 */
   --text: #e8eaed;
-  --muted: #8c939d;
+  --muted: #959ca6;       /* #1286 --surface-2 5.4:1 · 진행 줄(#2b3036) 4.8:1 */
   --accent: #c9d1db;      /* 링크 · 진입선 — 색이 아니라 밝기로 구분 */
   --focus: #e8eaed;
-  --up: #f2464b;          /* 오름 */
-  --down: #3a86f8;        /* 내림 */
+  --up: #f45a5e;          /* 오름 — #1286 --surface-2 위 작은 글자 4.6:1 */
+  --down: #4a90f9;        /* 내림 — #1286 --surface-2 4.75:1 */
   --long: var(--up);
   --short: var(--down);
   --flat: #8c939d;
@@ -57,9 +57,10 @@
     --focus: #191f28;
     --up: #d42030;          /* #1215 흰 바탕 5.2:1 · 바탕(--bg) 4.75:1 — 4.5:1 이상 */
     --down: #2563c9;
-    --ok: #18825c;
-    --warn: #9a6416;
-    --danger: #d9480f;
+    --flat: #5f6b7a;        /* #1286 관망 = 라이트 --muted 와 같은 회색. 다크 값(#8c939d)은 흰 바탕 3.1:1 이라 다시 정한다 */
+    --ok: #12704d;          /* #1286 아래 세 색: --surface-2 · 옅은 자기 색 바탕 위에서도 4.5:1 이상 */
+    --warn: #865710;
+    --danger: #bf3d0a;
     color-scheme: light;
   }
 }
@@ -778,7 +779,7 @@ button.secondary { background: none; color: var(--text); border: 1px solid var(-
 .cs-level { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-s);
   font-variant-numeric: tabular-nums; min-width: 0; }
 
-.cs-ref { margin-top: 8px; opacity: 0.8; }
+.cs-ref { margin-top: 8px; }   /* #1286 참고 줄은 글자색(--muted)으로만 낮춘다 — opacity 는 대비를 4.5:1 아래로 내린다 */
 .cs-triggers { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
 .cs-conclusion { margin: 10px 0 0; font-weight: 600; }
 .cs-votes-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
@@ -1485,7 +1486,7 @@ h1 .fav-star { font-size: var(--fs-xl); }
 
 .bz-name { font-weight: 600; min-width: 7em; }
 
-.bz-ladder-ref { opacity: 0.6; }
+.bz-ladder-ref { color: var(--muted); }   /* #1286 opacity .6 은 대비 2.5:1 — 참고표는 회색 글자로 */
 
 /* #444 코스피200 선물 주간 · 야간 시세 — 대시보드 카드(fq-) · 전용 화면(fv-) */
 .fq-card { display: grid; gap: 8px; color: inherit; text-decoration: none; min-width: 0; }
@@ -2062,7 +2063,7 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .trend-chip { display: inline-flex; align-items: baseline; gap: 4px; font-size: var(--fs-s); padding: 2px 10px; border-radius: 999px;
   border: 1px solid currentColor; text-decoration: none; white-space: nowrap; }
 .trend-chip strong { font-weight: 650; }
-.trend-chip-pend { font-size: 11px; opacity: .8; }
+.trend-chip-pend { font-size: 11px; }   /* #1286 opacity 를 빼 칩 색 그대로 4.5:1 */
 
 /* #484 기관 포트폴리오(13F) */
 .funds-page { max-width: 1200px; margin: 0 auto; padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right)); }

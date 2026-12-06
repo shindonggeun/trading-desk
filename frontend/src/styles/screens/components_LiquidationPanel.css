@@ -2,9 +2,10 @@
    넓으면 총 · 롱 · 숏 · 비중 한 줄(비중이 가장 넓다), 중간 폭은 총 청산 한 줄 + 롱 · 숏 두 칸 + 비중 막대, 좁으면 세로로 쌓는다.
    폭은 화면이 아니라 이 구역의 폭으로 정한다(대시보드 3열 안처럼 좁은 칸에도 놓인다). */
 
-:root { --liq-long: #2fb36b; --liq-short: #e5484d; }
+/* #1286 글자로도 쓰여 --surface-2 위 4.5:1 이상(다크 숏 4.7 · 라이트 롱 4.7 · 숏 4.9) */
+:root { --liq-long: #2fb36b; --liq-short: #ef6266; }
 @media (prefers-color-scheme: light) {
-  :root { --liq-long: #16884f; --liq-short: #d1343a; }
+  :root { --liq-long: #107a43; --liq-short: #c22e33; }
 }
 
 .liq { container-type: inline-size; margin: 2px 0 12px; }

@@ -164,7 +164,7 @@ function TopStrikes({ title, rows, total }: { title: string; rows: UsOptionsRank
 function Timing({ data, totals }: { data: UsOptionsResponse; totals: UsOptionsTotals }) {
   return (
     <dl className="us-opt-timing">
-      <div><dt>출처</dt><dd>{data.source ?? "미제공"}</dd></div>
+      <div><dt>출처</dt><dd>{data.source_label ?? data.source ?? "미제공"}</dd></div>
       <div><dt>기준일</dt><dd>{totals.trade_date ?? "미제공"}</dd></div>
       <div><dt>기준 시각 (뉴욕)</dt><dd><Timestamp value={totals.as_of} /></dd></div>
       <div><dt>지연</dt><dd>{formatDelay(totals.delay_sec)}</dd></div>
@@ -231,6 +231,8 @@ export default function UsOptionsDistribution({ loadOptions }: { loadOptions: Lo
           ))}
         </div>
       </div>
+      {/* #887 지연 견적임을 수치보다 먼저 밝힌다 */}
+      {data?.source_label && <p className="us-opt-source small">{data.source_label}</p>}
       {!current && <p className="muted small" role="status">옵션 데이터를 불러오는 중…</p>}
       {current && !data && <p className="error small" role="alert">옵션 데이터를 불러오지 못했습니다.</p>}
       {/* #1219 원천이 없으면 다시 해도 같다 — 한 줄 문구 대신 빈 상태 상자로 무엇이 빠졌는지 알린다 */}

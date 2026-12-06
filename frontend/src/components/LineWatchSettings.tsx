@@ -14,7 +14,7 @@ import type { Favorite } from "../types";
 import { loadExtraKinds } from "./FlowAlertToast";
 import InstrumentSearch, { type Picked } from "./InstrumentSearch";
 import LineSignalLink from "./LineSignalLink";
-import { channelStatus, ruleProblem, rulesFromCommon } from "./lineWatchSettingsModel";
+import { autoWatch, channelStatus, ruleProblem, rulesFromCommon } from "./lineWatchSettingsModel";
 import "./LineWatchSettings.css";
 
 const EXAMPLES = [
@@ -145,6 +145,36 @@ function CommonConfig({ watch, favorites, save, warn }: {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+/** #1284 설정에 적지 않아도 보는 종목: 나스닥 선물과 보유 종목(주인에게만 온다) */
+function AutoWatch({ watch, save }: { watch: LineWatch; save: Save }) {
+  const view = autoWatch(watch);
+  if (!view) return null;
+  return (
+    <div className="line-watch-auto">
+      <label className="line-watch-on">
+        <input type="checkbox" checked={view.on && view.available} disabled={!view.available}
+          onChange={() => void save({ holdings: !view.on }, view.on ? "보유 종목 자동 포함을 껐어요." : "보유 종목 자동 포함을 켰어요.")} />
+        <strong>보유 종목 자동 포함</strong>
+        <span className="muted small">{view.available ? (view.on ? "켜짐" : "꺼짐") : "사용 안 함"}</span>
+      </label>
+      {view.always.length > 0 && (
+        <p className="muted small">항상 보는 종목: {view.always.join(", ")} — 저항에 닿으면 "추격 매수 조심"을 덧붙여요.</p>
+      )}
+      <p className="muted small">
+        자동으로 넣은 종목은 {view.timeframes.map(termOf).join(" · ") || "1시간봉"}
+        {view.events.length > 0 && <> · {view.events.map(event => eventOf(event as LineWatchEvent)).join(" · ")}</>}
+        으로 보고, 수량 · 평단 · 수익률은 알림에 넣지 않아요. 설정에 직접 적은 종목은 그 설정을 따라요.
+      </p>
+      {view.held.length > 0 && (
+        <ul className="chips line-watch-held" aria-label="자동으로 넣은 보유 종목">
+          {view.held.map(ticker => <li className="chip" key={ticker}>{ticker}</li>)}
+        </ul>
+      )}
+      {view.note && <p className="muted small" role="status">{view.note}</p>}
     </div>
   );
 }
@@ -384,7 +414,8 @@ export default function LineWatchSettings() {
       if (signal.aborted) return false;
       if (error instanceof ApiError && error.status === 403) {
         // 권한 변경 뒤 도착한 응답에서 이전 설정과 읽기 결과를 계속 보여 주지 않는다.
-        setWatch({ ...watch, can_edit: false, enabled: false, tickers: [], timeframes: [], events: {}, rules: [], recent: [] });
+        setWatch({ ...watch, can_edit: false, enabled: false, tickers: [], timeframes: [], events: {}, rules: [], recent: [],
+          auto: undefined });
         setDraft(null); setSupportCache({}); setFavorites([]); setSelected("");
       } else if (error instanceof ApiError && error.status === 422) {
         warn("사용할 종목과 시간봉 또는 지원 범위를 확인해 주세요.");
@@ -446,6 +477,7 @@ export default function LineWatchSettings() {
             onChange={() => void save({ enabled: !watch.enabled }, watch.enabled ? "선 알림을 껐어요." : "선 알림을 켰어요.")} />
           <strong>선 알림 받기</strong><span className="muted small">{watch.enabled ? "켜짐" : "꺼짐"}</span>
         </label>
+        <AutoWatch watch={watch} save={save} />
         {hasDraft && (
           <p className="muted small" role="status">
             현재 적용 설정: {watch.rules === null ? "공통 설정" : "종목별 규칙"} · {watch.enabled ? "켜짐" : "꺼짐"}

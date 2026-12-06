@@ -1,5 +1,25 @@
 import type { LineWatch, LineWatchRule, LineWatchSupport, LineWatchChannels, NotifyChannelId } from "../api";
 
+export interface AutoWatchView {
+  on: boolean; available: boolean; always: string[]; held: string[]; note: string | null;
+  timeframes: string[]; events: string[];
+}
+
+/** #1284 자동으로 보는 종목(NQ=F · 보유 종목)을 보여 줄 모양. 예전 서버(auto 없음)면 null. */
+export function autoWatch(watch: Pick<LineWatch, "enabled" | "holdings" | "auto">): AutoWatchView | null {
+  const auto = watch.auto;
+  if (!auto) return null;
+  const on = watch.holdings !== false;
+  const held = on && auto.holdings_available ? auto.held : [];
+  const note = !auto.holdings_available ? "보호 모드에서는 보유 종목을 읽지 않아요."
+    : !on ? null
+    : !watch.enabled ? "선 알림을 켜면 보유 종목을 읽어 와요."
+    : held.length === 0 ? "아직 읽어 온 보유 종목이 없어요. 몇 분 안에 다시 읽어요." : null;
+  const events = Object.entries(auto.events ?? {}).filter(([, value]) => value).map(([event]) => event);
+  return { on, available: auto.holdings_available, always: auto.always, held, note,
+    timeframes: auto.timeframes ?? [], events };
+}
+
 /** Seed an editable copy. Common settings remain on the server until a save explicitly switches modes. */
 export function rulesFromCommon(watch: Pick<LineWatch, "tickers" | "timeframes" | "events">): LineWatchRule[] {
   return watch.tickers.map(ticker => ({

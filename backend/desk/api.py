@@ -55,6 +55,7 @@ from . import (
     feed_snapshots,
     filings,
     flow_intraday,
+    fred_credit,
     funds13f,
     futures_quote,
     gap_fill,
@@ -834,6 +835,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         candles=None if settings.fake_runs else getattr(prices, "candles", None),
         filing=None if settings.fake_runs else partial(market_outlook_sources.read_duquesne, funds),
         views=market_outlook_sources.read_views,
+        credit=None if settings.fake_runs else fred_credit.Baa10y(),   # #903 FRED BAA10Y, keyless public CSV
     )
     # #460: the indices' primary trend (^KS11 ^NDX ^GSPC ^SOX, about ten years of dailies, cached 3 h)
     trend_cache = primary_trend.Cache(fetcher=lambda symbols: risk_regime.fetch(

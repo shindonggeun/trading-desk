@@ -51,9 +51,29 @@
 `age_days`, `status`, `reason`을 담는다. `index_trend`, `index_drawdown`,
 `index_rebound`는 S&P 500 일봉을 사용한다. `volatility`는 Cboe VIX의 5거래일 변화이며,
 −2pt 이하는 개선, +3pt 이상은 악화로 본다. 지수와 VIX는 기존 가격 조회의 공급자 표기와
-마감 일봉을 사용한다. `breadth`와 `credit_spread`는 승인된 실측 공급자가 연결되기 전
-`disabled/source_unconfigured`로 받는다. 지수의 상대 수익률을 시장 폭이나 회사채
-신용 스프레드의 실측치로 대입하지 않는다.
+마감 일봉을 사용한다. `breadth`는 승인된 무료 공식 원천이 없어 `disabled/source_unconfigured`로
+둔다(사용자 결정 2026-12-01). 지수의 상대 수익률을 시장 폭이나 회사채 신용 스프레드의
+실측치로 대입하지 않는다.
+
+`credit_spread`는 FRED **BAA10Y**(Moody's Baa 회사채 수익률 − 10년 만기 국채 수익률, 일별, %)다
+(`desk/fred_credit.py`). 키가 필요 없는 공개 CSV
+`https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAA10Y`를 읽으므로 새 환경 변수가 없다
+(`FRED_API_KEY`는 쓰지 않는다). `DESK_FAKE_RUNS=true`이면 꺼져 `disabled`다.
+
+- `value`는 bp(% × 100), `details.percent`는 원 값(%), `details.change5_bps`는 5개 앞 미국 개장일
+  관측과의 차이다. 10bp 이상 축소는 `positive`(개선), 10bp 이상 확대는 `negative`, 그 사이와
+  비교 표본이 부족하면 `neutral`이다.
+- `source`는 `FRED BAA10Y (…)`, `observed_at`은 기준일(관측 거래일)의 16:00 ET, `fetched_at`은
+  데스크가 CSV를 실제로 내려받은 시각이다. CSV에는 공표 시각이 없으므로 `observed_at`은
+  공표 시각이 아니다. FRED는 보통 다음 영업일에 전일 값을 올리며, 직전 개장일까지는
+  `available`, 더 오래되면 `stale/publication_lag`다.
+- 빈칸·`.`(FRED 결측), NYSE 휴장일의 채권 시장 값(성금요일 등), 수집 시각까지 마감하지 않은
+  거래일은 버린다. 머리글이 `BAA10Y`가 아니면(차단 페이지 등) 오류로 본다.
+- 한 시간 동안 같은 내려받기를 재사용하고 동시 요청은 한 번만 받는다. 실패하면 5분 동안
+  다시 부르지 않고 마지막 성공 표본을 원래 수집 시각 그대로 낸다. 성공한 적이 없으면
+  `error/source_error`이며 다른 섹션은 그대로 응답한다.
+- 원천 연결이 켜져 있으면 승인 관측 파일의 `credit_spread`보다 실측 원천이 우선한다.
+  [FRED BAA10Y](https://fred.stlouisfed.org/series/BAA10Y)
 
 신선한 `available` 지표만 판정에 쓴다. 세션 마감에 뒤처진 `stale`, 관측이 없거나 표본이
 짧은 `missing`, 원천 오류·시간 초과 `error`, 미설정 `disabled`도 이유와 함께 표시한다.

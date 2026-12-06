@@ -1,13 +1,30 @@
-# Keep the exclusive paths aligned with scripts/jenkins/backend-deploy-targets.sh.
-# Every other path outside docs/ and frontend/ is treated as shared.
+# Keep the exclusive paths aligned with scripts/jenkins/backend-deploy-targets.sh: backend-deploy-targets.test.sh
+# and backend/tests/test_role_exclusive_paths.py check both lists against the code (#1227).
+# backend/tests/ is not in the image, so it carries no role. Every other path outside docs/ and frontend/ is shared.
 backend-api:
   - changed-files:
-      - any-glob-to-any-file: backend/desk/prewarm.py
+      - any-glob-to-any-file:
+          - backend/desk/prewarm.py
+          - backend/desk/chart_memos.py
+          - backend/desk/daily_resistance.py
+          - backend/desk/earnings_preview.py
+          - backend/desk/line_basis.py
+          - backend/desk/market_watchboard.py
+          - backend/desk/regime.py
+          - backend/desk/review.py
       - all-globs-to-any-file: &shared-paths
           - '**'
           - '!docs/**'
           - '!frontend/**'
+          - '!backend/tests/**'
           - '!backend/desk/prewarm.py'
+          - '!backend/desk/chart_memos.py'
+          - '!backend/desk/daily_resistance.py'
+          - '!backend/desk/earnings_preview.py'
+          - '!backend/desk/line_basis.py'
+          - '!backend/desk/market_watchboard.py'
+          - '!backend/desk/regime.py'
+          - '!backend/desk/review.py'
           - '!backend/desk/nq_fast.py'
           - '!backend/desk/events.py'
 

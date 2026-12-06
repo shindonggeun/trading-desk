@@ -10,7 +10,7 @@ import type { FundingRateResponse, LoadFundingRate } from "./fundingRateTypes";
 import type { StockSocialResponse } from "./stockSocial";
 import type { DayCallSectorsResponse } from "./components/DayCallSectors";
 import type { ChartRead, GapReport, LinesReport, LineTf } from "./types";
-import type { RunRead } from "./types";
+import type { RunRead, StockInvestors, StockInvestorsIntraday } from "./types";
 import { reviewPath } from "./chartFills";
 import type { DayCallHistory, DayCallMarket, DayCallStats, DayCallToday, MorningBrief, MorningBriefEmpty, MorningBriefList } from "./types";
 import type { EarningsPreview, FuturesCandles, FuturesInterval, FuturesQuote, FuturesSession, PaperEquity, PaperSettings, PaperSettingsPatch, PaperSummary, PaperTrades, RunExplain, TipsView } from "./types";
@@ -403,6 +403,12 @@ export const api = {
       `/api/quote?ticker=${encodeURIComponent(ticker)}`,
     ),
   estimate: (ticker: string) => call<Estimate>(`/api/estimate?ticker=${encodeURIComponent(ticker)}`),
+  /** #1270 종목별 개인 · 외국인 · 기관 일별 순매수(최신 먼저) */
+  stockInvestors: (ticker: string, days = 20) =>
+    call<StockInvestors>(`/api/stock/investors?ticker=${encodeURIComponent(ticker)}&days=${days}`),
+  /** #1270 오늘(장 전 · 휴장이면 직전 거래일) 시간대별 외국인 · 기관 순매수 추정 */
+  stockInvestorsIntraday: (ticker: string) =>
+    call<StockInvestorsIntraday>(`/api/stock/investors/intraday?ticker=${encodeURIComponent(ticker)}`),
   /** #123 시세판: 여러 종목(최대 30)의 실시간 · 추정가 */
   board: (tickers: string[]) =>
     call<{ items: BoardItem[] }>(`/api/estimates?tickers=${encodeURIComponent(tickers.join(","))}`),

@@ -2,6 +2,8 @@ import "../styles/screens/pages_ChartView.css"; // #1236 이 화면만 쓰는 �
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import DeepRunConfirm from "../components/DeepRunConfirm";
+import KrStockScreen from "../components/KrStockScreen";
+import { isKrStock } from "../krStock";
 import { navigation } from "../nav";
 import type { Interval } from "../components/PriceChart";
 import { sameTicker } from "../ticker";
@@ -80,12 +82,37 @@ export default function ChartView({ ticker, query }: { ticker: string; query: UR
     return <div className="chart-view"><h1 className="sr-only">차트</h1><p role="status">{statusOnlyNotice(response)}</p></div>;
   }
   if (runId && !run && !error) return <div className="chart-view"><h1 className="sr-only">차트</h1><p className="muted">불러오는 중…</p></div>;
+  const chartTicker = run?.ticker ?? ticker;
+  // #1272 국장 종목: 머리줄(현재가 · 거래 구간 · 추정 원천) → 차트 → 투자자 동향 · 시간대별을 한 화면에.
+  // 차트는 카드로 두고(크게 보기는 차트의 "크게" 로, 닫으면 이 화면으로 돌아온다) 화면 닫기는 머리줄의 ← 가 맡는다
+  if (isKrStock(chartTicker)) {
+    return (
+      <div className="chart-view chart-view-kr">
+        <KrStockScreen ticker={chartTicker} name={name} onClose={close} chart={
+          <Suspense fallback={<p className="muted">차트를 여는 중…</p>}>
+            <PriceChart
+              ticker={chartTicker}
+              tradeDate={run?.trade_date ?? today()}
+              plan={plan}
+              title={name}
+              initialInterval={interval}
+              lists={false}
+              notice={error ? "분석 기록을 찾지 못해 타점선 없이 보여 줍니다." : undefined}
+              banner={banner}
+              readable
+              readOpen={query.get("read") === "1"}
+            />
+          </Suspense>
+        } />
+      </div>
+    );
+  }
   return (
     <div className="chart-view">
       <h1 className="sr-only">{name} 차트</h1>
       <Suspense fallback={<p className="muted">차트를 여는 중…</p>}>
         <PriceChart
-          ticker={run?.ticker ?? ticker}
+          ticker={chartTicker}
           tradeDate={run?.trade_date ?? today()}
           plan={plan}
           title={run?.options.name ?? undefined}

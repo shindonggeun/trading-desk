@@ -13,6 +13,7 @@ from desk import shared_cache as sc
 from desk.auth import Auth
 from desk.db import make_engine
 from tests.test_api import OWNER, PASSWORD, _client
+from tests.test_nq_fast import _minutes, _watch
 
 OTHER = "latest-other@example.com"
 
@@ -94,9 +95,10 @@ def test_what_is_not_a_public_nq_reading_is_neither_kept_nor_shared(redis, kind,
 
 def test_with_redis_off_a_process_reads_its_own_pass():
     assert not sc.enabled()
-    asyncio.run(lv.publish("nq_watch", _watch_note()))
+    now = datetime.now(UTC).replace(microsecond=0)
+    asyncio.run(lv.publish("nq_watch", _watch_note(now)))
     got = lv.read("nq_watch")
-    assert got["source"] == "yahoo" and got["checked_at"] == _iso(NOW) and "shared" not in got
+    assert got["source"] == "yahoo" and got["checked_at"] == _iso(now) and "shared" not in got
     rows = lv.fill([{"name": "nq_watch", "note": None}, {"name": "nq_fast", "note": None},
                     {"name": "line_signals", "note": None}])
     assert rows[0]["note"] == got and rows[1]["note"] is None and rows[2]["note"] is None
@@ -104,7 +106,7 @@ def test_with_redis_off_a_process_reads_its_own_pass():
 
 def test_with_redis_down_the_pass_is_still_kept_in_the_process():
     sc.use(_Down(), _Down())
-    assert asyncio.run(lv.publish("nq_fast", _fast_note())) is not None
+    assert asyncio.run(lv.publish("nq_fast", _fast_note(datetime.now(UTC)))) is not None
     assert lv.read("nq_fast")["source"] == "binance"
 
 
@@ -189,3 +191,70 @@ def test_a_check_from_a_clock_run_ahead_is_not_kept(redis):
     ahead = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
     assert asyncio.run(lv.publish("nq_fast", _fast_note(ahead))) is None
     assert redis.dbsize() == 0
+
+
+def test_the_real_nq_fast_notes_fit_the_contract(monkeypatch):
+    # desk.nq_fast.NqFast.last as a pass leaves it, from both sources (a new source name would blank a split api)
+    now = datetime(2026, 11, 17, 15, 0, 10, tzinfo=UTC)
+    fresh = {"price": 600.0, "at": (now - timedelta(seconds=4)).isoformat(), "live": True, "estimated": False}
+    marks = _minutes(301, start=datetime(2026, 11, 17, 10, 0, tzinfo=UTC))
+    for live, regular in ((fresh, True), (RuntimeError("down"), True)):
+        w, _seen = _watch(monkeypatch, now, live, regular, marks)
+        source, _ = asyncio.run(w.run_pass())
+        got = lv.observation("nq_fast", {**w.last, "checked_at": _iso(now + timedelta(seconds=2))})
+        assert got is not None and got["source"] == source
+        assert got["checked_at"] == _iso(now + timedelta(seconds=2))
+
+
+def test_the_check_time_is_the_read_not_the_pass_start(redis):
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=30)
+    read_at = start + timedelta(seconds=25)                       # a slow Yahoo call between them
+    got = asyncio.run(lv.publish("nq_watch", _watch_note(start), checked_at=read_at))
+    assert got["checked_at"] == _iso(read_at) and got["at"] == _iso(read_at)
+    assert got["delay_sec"] == 620 + 25
+
+
+def test_the_same_or_a_too_old_pass_is_not_written_again(redis):
+    now = datetime.now(UTC).replace(microsecond=0)
+    assert asyncio.run(lv.publish("nq_fast", _fast_note(now))) is not None
+    assert asyncio.run(lv.publish("nq_fast", _fast_note(now))) is None           # a closed market's repeated note
+    redis.flushall()
+    old = now - timedelta(seconds=lv.TTL_SEC + 60)
+    assert asyncio.run(lv.publish("nq_fast", _fast_note(old))) is None
+    assert redis.dbsize() == 0
+
+
+def test_a_stored_check_from_a_fast_clock_is_replaced_by_the_next_pass(redis):
+    now = datetime.now(UTC).replace(microsecond=0)
+    ahead = lv.observation("nq_fast", _fast_note(now + timedelta(minutes=10), source="qqq"))
+    sc.put("latest", "nq_fast", ahead, 600)                      # written before NTP set the clock back
+    asyncio.run(lv.publish("nq_fast", _fast_note(now)))
+    lv.reset()
+    got = lv.read("nq_fast")
+    assert got is not None and got["source"] == "binance" and got["checked_at"] == _iso(now)
+
+
+def test_every_role_shows_the_same_note_shape(redis):
+    now = datetime.now(UTC).replace(microsecond=0)
+    note = _fast_note(now)
+    asyncio.run(lv.publish("nq_fast", note))
+    row = lv.fill([{"name": "nq_fast", "note": note}])[0]        # role=all: the job's own legacy note
+    assert row["note"]["checked_at"] == _iso(now) and row["note"]["source_at"] == note["price_at"]
+
+
+def test_the_shared_copy_lives_a_few_seconds_and_a_loop_thread_miss_is_not_kept(redis, monkeypatch):
+    now = datetime.now(UTC).replace(microsecond=0)
+
+    async def on_loop():
+        return lv.read("nq_fast")
+
+    assert asyncio.run(on_loop()) is None                        # the loop's thread: Redis skipped, nothing kept
+    asyncio.run(lv.publish("nq_fast", _fast_note(now)))
+    lv.reset()
+    asked = []
+    real = sc.get
+    monkeypatch.setattr(sc, "get", lambda *a: asked.append(a) or real(*a))
+    assert lv.read("nq_fast")["shared"] is True and lv.read("nq_fast")["shared"] is True
+    assert len(asked) == 1                                       # the second read: the memory copy
+    lv._copies.clear()                                           # past LOCAL_SEC
+    assert lv.read("nq_fast") is not None and len(asked) == 2

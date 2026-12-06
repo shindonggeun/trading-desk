@@ -1252,7 +1252,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                         "price_at": end.astimezone(UTC).isoformat(timespec="seconds"),
                         "delay_sec": round((now_ - end).total_seconds())}     # the bar's real end: lag included
                     # #689 the same note, as the source / check time contract, for the api's status in a split desk
-                    await latest_values.publish("nq_watch", jobs.get("nq_watch").note)
+                    await latest_values.publish("nq_watch", jobs.get("nq_watch").note, checked_at=observed_at)
             return nq_watch.seconds_to_next(datetime.now(UTC))
 
         async def qqq_live() -> dict:
@@ -1274,7 +1274,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 await asyncio.to_thread(app.state.market_alerts.dispatch, got)
             if nq_fast_watch.last is not None:
                 jobs.get("nq_fast").note = nq_fast_watch.last
-                await latest_values.publish("nq_fast", nq_fast_watch.last)   # #689 as nq_watch's above
+                # #689 as nq_watch's above; checked once the pass's source calls and judgement are done
+                await latest_values.publish("nq_fast", nq_fast_watch.last, checked_at=datetime.now(UTC))
             return nq_fast.TICK_SEC
 
         movers_said: set[tuple[str, str, str]] = set()     # (sector, date, rule) alerted: not read again

@@ -29,6 +29,7 @@ Redis each time.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import threading
@@ -56,6 +57,7 @@ MAX_ALERTS = 1000
 _lock = threading.Lock()
 _own: dict[str, dict] = {}                     # this process's own passes, kind -> observation
 _copies: TTLCache = TTLCache(8, LOCAL_SEC)       # kind -> (observation | None) read from Redis
+_rejected: set[str] = set()                   # kinds whose bad note was logged once
 
 
 def _when(text) -> datetime | None:
@@ -95,22 +97,37 @@ def observation(kind: str, note: dict | None) -> dict | None:
 
 
 def _rank(value) -> float | None:
+    """``aput_newer``'s order: the check time. A stored check ahead of this clock past the skew (written before NTP
+    set a fast clock back) ranks as nothing, so the next real pass replaces it instead of waiting it out."""
     checked = _when(value.get("checked_at")) if isinstance(value, dict) else None
-    return checked.timestamp() if checked is not None else None
+    if checked is None or (checked - datetime.now(UTC)).total_seconds() > shared_cache.SKEW_SEC:
+        return None
+    return checked.timestamp()
 
 
-async def publish(kind: str, note: dict | None) -> dict | None:
+async def publish(kind: str, note: dict | None, checked_at: datetime | None = None) -> dict | None:
     """Keep a pass's note as this process's latest ``kind`` and share it (a newer check is never replaced by an
-    older one: two collectors after a restart). Returns the observation kept, None when the note is not one."""
+    older one: two collectors after a restart). ``checked_at``: when the source was really read and judged (the
+    note's ``at`` is the pass start, before its source calls); the note's own ``at`` without it. Returns the
+    observation kept, None when the note is not one - or is the same pass already kept (a closed market's
+    passes keep the last note), or older than the shared lifetime (not written again with a fresh TTL)."""
+    if checked_at is not None and isinstance(note, dict):
+        note = {**note, "checked_at": checked_at.astimezone(UTC).isoformat(timespec="seconds")}
     value = observation(kind, note)
     if value is None:
         if kind not in KINDS:
             log.warning("latest value %r is not a shared kind - not kept", kind)
+        elif kind not in _rejected:
+            _rejected.add(kind)
+            log.warning("latest value %s: a note outside the contract - not kept", kind)
         return None
     checked = _when(value["checked_at"])
-    if checked is None or (checked - datetime.now(UTC)).total_seconds() > shared_cache.SKEW_SEC:
-        return None                          # a clock run ahead: its rank would hold newer checks off for hours
+    age = (datetime.now(UTC) - checked).total_seconds() if checked is not None else None
+    if age is None or age < -shared_cache.SKEW_SEC or age > TTL_SEC:
+        return None                          # a clock run ahead, or a pass too old to share again
     with _lock:
+        if _own.get(kind) == value:
+            return None
         _own[kind] = value
     if shared_cache.enabled():
         await shared_cache.aput_newer(NAMESPACE, kind, value, TTL_SEC, rank=_rank)
@@ -118,7 +135,7 @@ async def publish(kind: str, note: dict | None) -> dict | None:
 
 
 def _shared(kind: str, now: datetime) -> dict | None:
-    hit = shared_cache.get(NAMESPACE, kind)                # None on the event loop's thread, with Redis off or down
+    hit = shared_cache.get(NAMESPACE, kind)                # None with Redis off or down
     if hit is None:
         return None
     raw, age, _left = hit
@@ -134,9 +151,18 @@ def _shared(kind: str, now: datetime) -> dict | None:
     return {**value, "shared": True}
 
 
+def _on_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 def read(kind: str, now: datetime | None = None) -> dict | None:
-    """The latest ``kind``: this process's own pass first, else the shared one (call from a worker thread - on
-    the event loop's thread the shared tier is skipped). None when neither has one."""
+    """The latest ``kind``: this process's own pass first, else the shared one. Call from a worker thread: on the
+    event loop's thread the shared tier is skipped (and that miss is not remembered). A miss while Redis is down
+    is remembered for ``LOCAL_SEC`` like any other. None when neither has one."""
     if kind not in KINDS:
         return None
     with _lock:
@@ -146,20 +172,31 @@ def read(kind: str, now: datetime | None = None) -> dict | None:
     hit = _copies.get(kind)
     if hit is not None:
         return dict(hit[0]) if hit[0] is not None else None
-    value = _shared(kind, now or datetime.now(UTC)) if shared_cache.enabled() else None
+    if not shared_cache.enabled() or _on_loop():
+        return None
+    value = _shared(kind, now or datetime.now(UTC))
     _copies.put(kind, (value,))
     return dict(value) if value is not None else None
 
 
 def fill(rows: list[dict]) -> list[dict]:
-    """``GET /api/status``'s job rows: a kind's row with no note of its own (the job runs in another process)
-    takes the latest shared observation. Rows that have a note keep it."""
+    """``GET /api/status``'s job rows: a kind's row takes this process's own observation when it ran the job
+    (the same shape in every role), else the latest shared one (the job runs in another process). A row whose
+    note is not a kept observation keeps its note."""
     for row in rows:
-        if row.get("name") in KINDS and row.get("note") is None:
-            try:
-                row["note"] = read(row["name"])
-            except Exception:  # noqa: BLE001 - the shared tier never breaks the status page
-                log.warning("latest value %s unreadable", row["name"])
+        kind = row.get("name")
+        if kind not in KINDS:
+            continue
+        if row.get("note") is not None:              # this process ran the job: never another process's value
+            with _lock:
+                own = _own.get(kind)
+            if own is not None:
+                row["note"] = dict(own)
+            continue
+        try:
+            row["note"] = read(kind)
+        except Exception:  # noqa: BLE001 - the shared tier never breaks the status page
+            log.warning("latest value %s unreadable", kind)
     return rows
 
 
@@ -168,3 +205,4 @@ def reset() -> None:
     with _lock:
         _own.clear()
     _copies.clear()
+    _rejected.clear()

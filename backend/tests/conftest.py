@@ -125,6 +125,9 @@ def no_yahoo_network(monkeypatch):
     # source (test_all_horizons' MissingFrames) answered the next test on the same worker with its ValueError
     from desk import playbook_live
     playbook_live._CACHE.clear()
+    # #689 the NQ passes this process kept (desk.latest_values): a role=all test's must not show in a later split one
+    from desk import latest_values
+    latest_values.reset()
 
 
 @pytest.fixture(autouse=True)

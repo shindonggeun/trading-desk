@@ -1,28 +1,16 @@
+import { lazy, Suspense } from "react";
 import { price } from "../../format";
 import FillsTable from "../FillsTable";
 import EntrySummary from "../EntrySummary";
 import { MA_PERIODS, type PaneId } from "../chartIndicators";
 import { ALL_ON, KIND_KO, SCALE_KO, STATUS_KO, trendKey, trendLabel } from "../../trendLines";
-import TrendLineCard from "../TrendLineCard";
-import GapOddsCard from "../GapOddsCard";
-import ChannelLineCard from "../ChannelLineCard";
-import { isLineTf, TF_KO } from "../../channelLines";
-import PatternCard, { patternKey } from "../PatternCard";
+import { isLineTf } from "../../channelLines";
 import { delayText } from "../../liveBar";
-import ChartReadPanel from "../ChartReadPanel";
 import ChartDrawingPanel from "../ChartDrawingPanel";
-import WeeklyDrawdownGuide from "../WeeklyDrawdownGuide";
-import NqWeeklyOversoldPanel from "../NqWeeklyOversoldPanel";
 import NqWeeklyOversoldMarkers from "../NqWeeklyOversoldMarkers";
-import DailyResistancePanel from "../DailyResistancePanel";
-import { isDailyResistanceExample } from "../../dailyResistance";
-import TrendFollowPanel from "../TrendFollowPanel";
-import { trendSummaryLine } from "../../trendFollow";
 import { sameTicker } from "../../ticker";
-import AccumulationPanel from "../AccumulationPanel";
 import { MARKS } from "../../chartRead";
 import {
-  Interval,
   INTERVALS,
   ALERT_INTERVALS,
   LOG_SCALE,
@@ -44,38 +32,24 @@ import {
   signed,
   srNote,
   tipPosition,
-  type ChartCtxProps,
+  patternKey,
 } from "./model";
-import type { useChartExpand } from "./useChartExpand";
-import type { useChartDerived } from "./useChartDerived";
-import type { useReadingState } from "./useReadingState";
-import type { useChartFeeds } from "./useChartFeeds";
-import type { useReadOverlays } from "./useReadOverlays";
-import type { useChartLayers } from "./useChartLayers";
-import type { useChartMeasure } from "./useChartMeasure";
-import type { useChartPlanLines } from "./useChartPlanLines";
-import type { useChartPicks } from "./useChartPicks";
-import type { useChartOutlook } from "./useChartOutlook";
-import type { useChartFetch } from "./useChartFetch";
+import type { ChartAll } from "./ctx";
 import { OutlookSummary, PaneTag, LineList } from "./parts";
 import { LiveBarTag } from "./LiveBarTag";
 
-type Ctx = Pick<ChartCtxProps, "title" | "ticker" | "lineAlert" | "readable" | "notice" | "banner" | "plan" | "outlook" | "onTrendPick" | "lists"> &
-  Pick<ReturnType<typeof useReadingState>, "alertFrame" | "interval" | "setBarInterval" | "preset" | "readOn" | "pickRead" | "show" | "weeklyRead" | "nqSelected" | "readMarks" | "readPick" | "chartRead" | "readFailed" | "readFrame" | "readPrefs" | "beginner" | "readId" | "readExpanded" | "setReadExpanded" | "weeklyObservation" | "weeklyLines" | "weeklyOverlay" | "setWeeklyOverlay" | "nqOversold" | "nqMarkersOn" | "setNqMarkersOn" | "setNqPicked" | "nqDetailId" | "outlookPrefs" | "pickOutlook"> &
-  Pick<ReturnType<typeof useChartFeeds>, "candles" | "recordDrawingQuote" | "captureDrawing" | "drawn" | "failed" | "drawingActive" | "pickedFill" | "gapPick" | "gapRep" | "closeGap" | "linePick" | "closeLine" | "setLinePick" | "fills" | "osc"> &
-  Pick<ReturnType<typeof useReadOverlays>, "reloadBars" | "box" | "nqMarkerPoints" | "pickNqMarker" | "selectedAccumulation" | "trendObservation" | "trendTargets" | "trendActive" | "pickTrendFollow" | "setTrendPractice" | "dailyObservation" | "dailyEvidence" | "dailyTarget" | "dailyActive" | "toggleDailyResistance" | "dailyRead" | "dailyResponse" | "selectAccumulationView"> &
-  Pick<ReturnType<typeof useChartLayers>, "pickPreset" | "toggle" | "wantSr" | "saved" | "mode" | "setSrMode" | "entry" | "entryFailed" | "maOn" | "flipMa" | "legendId" | "paneTops" | "paneHelp" | "setPaneHelp" | "hover" | "when" | "projFor" | "projFailed" | "proj" | "allTrends" | "trendFilter" | "setTrendFilter" | "trendLines" | "pickedId" | "pickTrend" | "pickedLine" | "srSource" | "vp" | "srFailed" | "nowSr" | "fib" | "sr" | "patterns" | "patSel" | "setPatSel" | "picked"> &
-  Pick<ReturnType<typeof useChartExpand>, "section" | "expanded" | "menu" | "close" | "open"> &
-  Pick<ReturnType<typeof useChartMeasure>, "maShown" | "maValues" | "ohlc"> &
-  Pick<ReturnType<typeof useChartFetch>, "lines" | "wantLines"> &
-  Pick<ReturnType<typeof useChartPlanLines>, "alertAt" | "alertBarIndex"> &
-  Pick<ReturnType<typeof useChartPicks>, "markPos" | "pickMark"> &
-  Pick<ReturnType<typeof useChartOutlook>, "outlookPeriod" | "outlookOutside" | "outlookFar"> &
-  Pick<ReturnType<typeof useChartDerived>, "currency" | "drawingChart" | "product" | "drawingUnit" | "drawingCandles" | "readDrawingQuote" | "focusDrawingChart" | "trendGuided" | "clearTrendPractice" | "oscLines" | "hot" | "limited" | "tableFills" | "rsiOn" | "stochOn" | "hasLevels" | "pickFill" | "trendPractices" | "outOfRange" | "stopWarn">;
+// #1256 눌러야 뜨는 설명 카드와 읽기 칸은 첫 그리기에 필요 없어 그때 받는다
+const TrendLineCard = lazy(() => import("../TrendLineCard"));
+const GapOddsCard = lazy(() => import("../GapOddsCard"));
+const ChannelLineCard = lazy(() => import("../ChannelLineCard"));
+const PatternCard = lazy(() => import("../PatternCard"));
+const ChartReadSection = lazy(() => import("./ChartReadSection"));
+
+type Ctx = ChartAll;
 
 /** 차트 카드의 화면 조각 — 상태 · 효과는 use* 훅이 맡고 여기서는 그리기만 한다 */
 export default function ChartLayout({ c }: { c: Ctx }) {
-  const { section, expanded, title, ticker, currency, alertFrame, candles, interval, drawingChart, reloadBars, recordDrawingQuote, lineAlert, setBarInterval, preset, pickPreset, readable, readOn, pickRead, menu, show, toggle, wantSr, saved, mode, setSrMode, close, open, notice, banner, product, drawingUnit, drawingCandles, readDrawingQuote, focusDrawingChart, captureDrawing, trendGuided, clearTrendPractice, entry, entryFailed, plan, oscLines, hot, limited, maShown, maValues, drawn, maOn, flipMa, tableFills, failed, alertAt, alertBarIndex, box, drawingActive, rsiOn, stochOn, hasLevels, legendId, ohlc, weeklyRead, nqMarkerPoints, nqSelected, pickNqMarker, markPos, readMarks, readPick, pickMark, paneTops, paneHelp, setPaneHelp, hover, when, pickedFill, pickFill, chartRead, readFailed, readFrame, readPrefs, beginner, readId, readExpanded, setReadExpanded, selectedAccumulation, trendObservation, trendTargets, trendActive, pickTrendFollow, trendPractices, setTrendPractice, dailyObservation, dailyEvidence, dailyTarget, dailyActive, toggleDailyResistance, dailyRead, dailyResponse, weeklyObservation, weeklyLines, weeklyOverlay, setWeeklyOverlay, nqOversold, nqMarkersOn, setNqMarkersOn, setNqPicked, nqDetailId, selectAccumulationView, outOfRange, stopWarn, projFor, projFailed, proj, outlook, outlookPeriod, outlookPrefs, pickOutlook, outlookOutside, outlookFar, allTrends, trendFilter, setTrendFilter, trendLines, pickedId, pickTrend, onTrendPick, pickedLine, gapPick, gapRep, closeGap, linePick, lines, closeLine, lists, wantLines, setLinePick, fills, osc, srSource, vp, srFailed, nowSr, fib, sr, patterns, patSel, setPatSel, picked } = c;
+  const { section, expanded, title, ticker, currency, alertFrame, candles, interval, drawingChart, reloadBars, recordDrawingQuote, lineAlert, setBarInterval, preset, pickPreset, readable, readOn, pickRead, menu, show, toggle, wantSr, saved, mode, setSrMode, close, open, notice, banner, product, drawingUnit, drawingCandles, readDrawingQuote, focusDrawingChart, captureDrawing, trendGuided, clearTrendPractice, entry, entryFailed, plan, oscLines, hot, limited, maShown, maValues, drawn, maOn, flipMa, tableFills, failed, alertAt, alertBarIndex, box, drawingActive, rsiOn, stochOn, hasLevels, legendId, ohlc, weeklyRead, nqMarkerPoints, nqSelected, pickNqMarker, markPos, readMarks, readPick, pickMark, paneTops, paneHelp, setPaneHelp, hover, when, pickedFill, pickFill, outOfRange, stopWarn, projFor, projFailed, proj, outlook, outlookPeriod, outlookPrefs, pickOutlook, outlookOutside, outlookFar, allTrends, trendFilter, setTrendFilter, trendLines, pickedId, pickTrend, onTrendPick, pickedLine, gapPick, gapRep, closeGap, linePick, lines, closeLine, lists, wantLines, setLinePick, fills, osc, srSource, vp, srFailed, nowSr, fib, sr, patterns, patSel, setPatSel, picked } = c;
   return (
     <section ref={section} data-tour="price-chart" className={`card price-chart${expanded ? " price-chart-expanded" : ""}`}
       {...(expanded ? { role: "dialog", "aria-modal": true, "aria-label": `${title ?? ticker} 큰 차트` } : {})}>
@@ -266,50 +240,7 @@ export default function ChartLayout({ c }: { c: Ctx }) {
       )}
       {tableFills.length > 0 && <FillsTable fills={tableFills} picked={pickedFill} onPick={pickFill} />}
       </div>
-      {readOn && (
-        <ChartReadPanel read={chartRead} failed={readFailed} frame={readFrame} interval={interval}
-          onInterval={(tf) => setBarInterval(tf as Interval)} marks={readMarks} picked={readPick} onPick={(n) => pickMark(n, "panel")}
-          beginner={readPrefs.beginner} applied={beginner} onBeginner={(b) => pickRead({ beginner: b })} idPrefix={readId}
-          open={readExpanded} onToggle={setReadExpanded} selectedAccumulation={selectedAccumulation}
-          trendLine={trendObservation ? `${interval !== "1d" ? "일봉 " : ""}${trendSummaryLine(trendObservation)}` : null}
-          trendFollow={trendObservation ? (
-            <TrendFollowPanel observation={trendObservation} interval={interval} intervalKo={TF_KO[interval] ?? interval}
-              focus={{
-                available: (key) => trendTargets.has(key),
-                coverage: (key) => {
-                  const t = trendTargets.get(key);
-                  return t ? { shown: t.target.anchors.length, total: t.total } : null;
-                },
-                active: trendActive,
-                onPick: pickTrendFollow,
-                canPractice: (id) => trendPractices.has(id),
-                onPractice: (id) => {
-                  const practice = trendPractices.get(id);
-                  if (practice) setTrendPractice({ key: `${id}:${Date.now()}`, ticker, interval, practice });
-                },
-              }} />
-          ) : undefined}
-          dailyResistance={dailyObservation ? (
-            <DailyResistancePanel observation={dailyObservation}
-              focus={dailyEvidence ? { available: dailyTarget !== null, active: dailyActive, onToggle: toggleDailyResistance } : undefined} />
-          ) : dailyRead && isDailyResistanceExample(ticker) && (readFailed || dailyResponse) ? (
-            <p className="muted small" role="status">일봉 저항 반응 자료를 받지 못했어요. 차트 읽기를 다시 확인해 주세요.</p>
-          ) : undefined}
-          weeklyDrawdown={weeklyRead && (readFailed || sameTicker(ticker, chartRead?.ticker)) ? (
-            <WeeklyDrawdownGuide observation={weeklyObservation ?? {
-              status: "unavailable", reason: readFailed ? "차트 읽기 자료를 다시 받아야 합니다." : null,
-            }} overlay={weeklyLines.length ? { enabled: weeklyOverlay, onChange: setWeeklyOverlay } : undefined} />
-          ) : undefined}
-          weeklyOversold={weeklyRead && <NqWeeklyOversoldPanel state={nqOversold}
-            markersOn={nqMarkersOn} onMarkers={setNqMarkersOn} selectedWeek={nqSelected} onSelectWeek={setNqPicked} detailId={nqDetailId} />}
-          accumulation={chartRead && (
-            <AccumulationPanel read={chartRead} selected={selectedAccumulation} onSelect={(view) => {
-              selectAccumulationView(view);
-              const target = chartRead.accumulation?.[view];
-              if (target && target.error === undefined) setBarInterval(target.timeframe);
-            }} />
-          )} />
-      )}
+      {readOn && <Suspense fallback={null}><ChartReadSection c={c} /></Suspense>}
       </div>
       {plan && hasLevels && show.levels && (
         <p id={legendId} className="muted small price-chart-legend">
@@ -378,9 +309,9 @@ export default function ChartLayout({ c }: { c: Ctx }) {
           </span>
         </div>
       )}
-      {!onTrendPick && pickedLine && <TrendLineCard line={pickedLine} when={when} onClose={() => pickTrend(null)} />}
-      {gapPick && gapRep && <GapOddsCard rep={gapRep} gap={gapPick} onClose={closeGap} />}
-      {linePick && lines && <ChannelLineCard rep={lines} pick={linePick} onClose={closeLine} />}
+      {!onTrendPick && pickedLine && <Suspense fallback={null}><TrendLineCard line={pickedLine} when={when} onClose={() => pickTrend(null)} /></Suspense>}
+      {gapPick && gapRep && <Suspense fallback={null}><GapOddsCard rep={gapRep} gap={gapPick} onClose={closeGap} /></Suspense>}
+      {linePick && lines && <Suspense fallback={null}><ChannelLineCard rep={lines} pick={linePick} onClose={closeLine} /></Suspense>}
       {/* #1217 굵은 긴 추세선은 비율(로그 가격) 기준 직선 — 일봉의 일반 눈금에서는 휘어 보여 따로 그린 선처럼 읽혔다 */}
       {show.long && interval === "1d" && drawn?.interval === "1d" && (lines?.long_lines?.length ?? 0) > 0 && (
         <p className="muted small long-line-note">
@@ -497,8 +428,8 @@ export default function ChartLayout({ c }: { c: Ctx }) {
         )
       )}
       {show.pattern && picked && (
-        <PatternCard p={picked} last={drawn ? drawn.rows[drawn.rows.length - 1].bar.close : null}
-          sameTf={!!drawn && picked.timeframe === drawn.interval} onClose={() => setPatSel(null)} />
+        <Suspense fallback={null}><PatternCard p={picked} last={drawn ? drawn.rows[drawn.rows.length - 1].bar.close : null}
+          sameTf={!!drawn && picked.timeframe === drawn.interval} onClose={() => setPatSel(null)} /></Suspense>
       )}
       {fib && (
         <p className="muted small fib-note">

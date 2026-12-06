@@ -140,6 +140,7 @@ export default function DayCallRecord() {
       {st && (
         <section className="card">
           <h3>단계별 · {KIND_KO[kind]}</h3>
+          {st.per_stage.length === 0 ? <p className="muted small">아직 채점한 판정이 없어요. 판정이 채점되면 단계별 적중이 여기에 쌓여요.</p> : (
           <div className="table-wrap">
             <table className="stats-table">
               <thead><tr><th>단계</th><th className="num">판정한 번</th><th className="num">그중 맞음</th><th className="num">실제로 나온 번</th></tr></thead>
@@ -150,8 +151,10 @@ export default function DayCallRecord() {
               ))}</tbody>
             </table>
           </div>
+          )}
           <h3>확률 보정</h3>
           <p className="muted small">다섯 단계 확률을 10% 구간으로 모아, 그 구간에서 실제로 그 단계가 나온 비율이에요. 두 숫자가 가까울수록 확률을 믿을 만해요.</p>
+          {!st.calibration.some((c) => c.n > 0) ? <p className="muted small">아직 기록이 없어요. 채점한 판정이 쌓이면 구간별 비율이 보여요.</p> : (
           <div className="table-wrap">
             <table className="stats-table">
               <thead><tr><th>확률 구간</th><th className="num">개수</th><th className="num">평균 확률</th><th className="num">실제로 나옴</th></tr></thead>
@@ -160,6 +163,7 @@ export default function DayCallRecord() {
               ))}</tbody>
             </table>
           </div>
+          )}
         </section>
       )}
 

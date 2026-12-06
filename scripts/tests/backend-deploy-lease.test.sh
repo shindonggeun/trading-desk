@@ -154,6 +154,18 @@ expect 0 lease deploy analyst
 test "$(cat "$TD_RECORD")" = $'build\ncollector\nanalyst'
 expect 0 lease finish
 
+# #965 a selector "all" (migration or shared file) deploys every role, whatever role was requested.
+for requested in auto api collector analyst; do
+  : > "$TD_RECORD"
+  TD_ROLES=$requested TD_SELECTOR=all begin_release
+  test "$selected" = api,collector,analyst
+  expect 0 lease deploy api
+  expect 0 lease deploy collector
+  expect 0 lease deploy analyst
+  test "$(cat "$TD_RECORD")" = $'build\napi\ncollector\nanalyst'
+  expect 0 lease finish
+done
+
 # Selector failure cannot bypass work required by another role.
 : > "$TD_RECORD"
 TD_ROLES=api TD_SELECTOR_CODE=1 begin_release

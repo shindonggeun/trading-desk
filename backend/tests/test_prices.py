@@ -572,8 +572,26 @@ def test_one_symbols_counts_share_one_read_and_each_takes_its_last_bars():
     clock.t += MERGE_REMEMBER_SEC                      # nobody asked 200 lately: 5 alone is read ...
     asyncio.run(source.candles("^KS11", "1d", 5))
     assert calls == [200, 200, 200]                    # ... at the Yahoo daily floor (#858 YAHOO_WIDTH_FLOOR)
-    asyncio.run(source.candles("^KS11", "1w", 5))
-    assert calls == [200, 200, 200, 5]                 # a family without a floor reads what was asked
+
+
+def test_a_wide_count_asked_once_stops_widening_the_reads_after_a_while():
+    """#874 넓은 count 를 한 번 물으면 MERGE_REMEMBER_SEC 동안만 그 폭으로 읽고, 그 뒤엔 묻는 count 로 읽는다
+    (바닥이 없는 5분봉 — 일봉은 #858 부터 야후에서 200 아래로 읽지 않는다)."""
+    from desk.prices import CANDLE_TTL_SEC, MERGE_REMEMBER_SEC
+
+    calls, clock = [], Clock()
+
+    def yahoo_candles(ticker, interval, count):
+        calls.append(count)
+        return _days(count)
+
+    source = PriceSource(MockBroker(), yahoo_candles=yahoo_candles, clock=clock)
+    asyncio.run(source.candles("^KS11", "5m", 200))
+    clock.t += CANDLE_TTL_SEC + 1
+    assert len(asyncio.run(source.candles("^KS11", "5m", 5))["bars"]) == 5 and calls == [200, 200]   # the widest
+    clock.t += MERGE_REMEMBER_SEC
+    asyncio.run(source.candles("^KS11", "5m", 5))
+    assert calls == [200, 200, 5]
 
 
 def _gated_yahoo(calls):

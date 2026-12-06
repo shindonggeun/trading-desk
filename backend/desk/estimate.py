@@ -642,6 +642,24 @@ class BinanceEstimator:
             return own(base) or (base in PROXIES and own(PROXIES[base]))
         return False
 
+    def _waits_for_list(self, ticker: str) -> bool:
+        """#858 whether ``resolve`` waits on Binance's contract list for ``ticker`` and may find a contract there: a US
+        name (its own, its proxy's or a leveraged ETF's base's). Not the tables' answers (Korean, commodity, an
+        index or FX: no call), nor a crypto pair (``BTC-USD``: it waits, but the list's TradFi names never match)."""
+        from .related import LEVERAGED
+
+        def listed(t: str) -> bool:
+            return self._fixed_contract(t) is True and not t.endswith("-USD")
+
+        if listed(ticker):
+            return True
+        if (proxy := PROXIES.get(ticker)) is not None:
+            return listed(proxy)
+        if (lever := LEVERAGED.get(ticker)) is not None:
+            base = lever[0]
+            return listed(base) or (base in PROXIES and listed(PROXIES[base]))
+        return False
+
     async def contract_for(self, ticker: str) -> str | None:
         """The Binance perpetual tracking this Yahoo ticker, or None."""
         ticker = ticker.upper()
@@ -788,9 +806,10 @@ class BinanceEstimator:
         if hit is not None and not isinstance(hit[1], Exception):   # an estimate's failure may be Binance's
             return hit[1]  # type: ignore[return-value]
         early = None
-        if not ticker.endswith((".KS", ".KQ")) and self._clock() - self._us_loaded >= CONTRACTS_TTL_SEC:
-            # #858 the contract list not read yet (a restart's first board): the close beside it, not after it -
-            # a ticker without a contract has its daily closes read for nothing, once
+        if self._waits_for_list(ticker) and self._clock() - self._us_loaded >= CONTRACTS_TTL_SEC:
+            # #858 the contract list not read yet (a restart's first board): the close beside it, not after it.
+            # Only a ticker whose answer waits on that list: a US name without a contract (known only from the
+            # list) has its daily closes read for nothing while the list loads - the trade-off taken
             early = asyncio.ensure_future(
                 asyncio.to_thread(self._anchor_close, ticker, session_of(ticker), self._now()))
         try:
@@ -927,6 +946,8 @@ class BinanceEstimator:
             log.warning("Hyperliquid listing unavailable", exc_info=True)
         if (beta := await self._beta(ticker)) is not None:
             out.append((KR_CONTRACTS[BETA_INDEX[:-3]], "index_beta", BETA_INDEX, beta[0]))
+            if first:
+                return out
             try:
                 if await self._hl.listed(hyperliquid.KOSPI200_CONTRACT):
                     out.append((hyperliquid.KOSPI200_CONTRACT, "index_beta", BETA_INDEX, beta[0]))

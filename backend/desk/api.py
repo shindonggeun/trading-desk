@@ -1924,10 +1924,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         what the owner is looking at. The page reads only now · jobs · cooldowns."""
         full = sees_diagnostics(request)         # before the stamp: its DB read must not skew `now`
         response.headers.update(_RUN_READ_CACHE)  # the body differs by account
+        # #689 a job run by the collector (NQ alarms) shows its last pass from the shared tier, not this process -
+        # read before the stamp too (a Redis round trip)
+        rows = latest_values.fill(jobs.status())
         # now to the millisecond: the browser's latency probe (#690 marketLatency.ts) sets its clock skew by it
-        # #689 a job run by the collector (NQ alarms) shows its last pass from the shared tier, not this process
-        body = {"now": datetime.now(UTC).isoformat(timespec="milliseconds"), "jobs": latest_values.fill(jobs.status()),
-                "cooldowns": cooldowns()}
+        body = {"now": datetime.now(UTC).isoformat(timespec="milliseconds"), "jobs": rows, "cooldowns": cooldowns()}
         if not full:
             return body
         calls, calls_by_kind = outbound.report()

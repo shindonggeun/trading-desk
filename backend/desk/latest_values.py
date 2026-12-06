@@ -63,9 +63,9 @@ def _when(text) -> datetime | None:
         return None
     try:
         at = datetime.fromisoformat(text)
-    except ValueError:
+        return at.astimezone(UTC) if at.tzinfo is not None else None
+    except (ValueError, OverflowError):      # e.g. year 1 at +14:00: a miss, never an error on a page
         return None
-    return at.astimezone(UTC) if at.tzinfo is not None else None
 
 
 def _iso(at: datetime) -> str:
@@ -107,6 +107,9 @@ async def publish(kind: str, note: dict | None) -> dict | None:
         if kind not in KINDS:
             log.warning("latest value %r is not a shared kind - not kept", kind)
         return None
+    checked = _when(value["checked_at"])
+    if checked is None or (checked - datetime.now(UTC)).total_seconds() > shared_cache.SKEW_SEC:
+        return None                          # a clock run ahead: its rank would hold newer checks off for hours
     with _lock:
         _own[kind] = value
     if shared_cache.enabled():
@@ -153,7 +156,10 @@ def fill(rows: list[dict]) -> list[dict]:
     takes the latest shared observation. Rows that have a note keep it."""
     for row in rows:
         if row.get("name") in KINDS and row.get("note") is None:
-            row["note"] = read(row["name"])
+            try:
+                row["note"] = read(row["name"])
+            except Exception:  # noqa: BLE001 - the shared tier never breaks the status page
+                log.warning("latest value %s unreadable", row["name"])
     return rows
 
 

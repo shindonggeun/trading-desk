@@ -10,6 +10,7 @@ import { agoText, BOARD_POLL_MS, boardLive } from "../boardLive";
 import { useNow } from "../poll";
 import LiveBadge from "./LiveBadge";
 import { splitView } from "../changeSplit";
+import { boardStatus, boardStatusText, failureReason, type BoardFailure } from "../quoteBoardStatus";
 
 export type BoardTicker = { ticker: string; name?: string };
 
@@ -122,7 +123,7 @@ export default function QuoteBoard({ watch, selected, onPick, onPrice }: {
   const [bundle, setBundle] = useState<BoardTicker[]>(() => renamed(load(BUNDLE_KEY, WEEKEND_DEFAULT, isList)));
   const [bundleOpen, setBundleOpen] = useState<boolean>(() => load(OPEN_KEY, true, (v) => typeof v === "boolean"));
   const [items, setItems] = useState<Record<string, BoardItem>>({});
-  const [failedAt, setFailedAt] = useState<string | null>(null);
+  const [failure, setFailure] = useState<BoardFailure | null>(null);
   const [editing, setEditing] = useState(false);
   // #1000 추정 칸의 "n초 전" — 추정 칸이 있을 때만 1초마다
   const now = useNow(1_000, Object.values(items).some((it) => it.state === "estimate"));
@@ -154,9 +155,9 @@ export default function QuoteBoard({ watch, selected, onPick, onPrice }: {
         lastPrice.current[t] = { p: it.price, at: Date.now() };
         onPriceRef.current?.(t, it.price);
       }
-      setFailedAt(null);
+      setFailure(null);
     },
-    onError: () => setFailedAt(new Date().toISOString()),
+    onError: (e) => setFailure({ at: new Date().toISOString(), reason: failureReason(e) }),
   }, liveSpec);
 
   const flipBundle = () => {
@@ -172,19 +173,16 @@ export default function QuoteBoard({ watch, selected, onPick, onPrice }: {
     save(BUNDLE_KEY, WEEKEND_DEFAULT);
     setBundle(WEEKEND_DEFAULT);
   };
-  // Cache rows across subscription changes, but report the time of the current board only.
-  const updated = tickers.map((ticker) => items[ticker]?.fetched_at)
-    .filter((at): at is string => !!at && Number.isFinite(Date.parse(at)))
-    .sort((a, b) => Date.parse(a) - Date.parse(b)).pop();
+  // Cache rows across subscription changes, but report the state of the current board only (#1287 quoteBoardStatus.ts).
+  const status = boardStatus(tickers, items, failure);
 
   return (
     <section className="card quote-board" aria-label="시세판">
       <div className="qb-head">
         <h2>시세판</h2>
         {tickers.length > 0 && <LiveBadge channel="quote" keys={tickers} on={boardPoll.live} />}
-        <span className="muted small">
-          {updated ? `${time(updated)} 갱신` : "불러오는 중"}
-          {failedAt && ` · ${time(failedAt)} 갱신 실패 — 마지막 값`}
+        <span className={`small qb-status ${status.kind === "failed" ? "error" : "muted"}`} data-status={status.kind}>
+          {boardStatusText(status, time)}
         </span>
         <LongShortToggle shown={lsShown} onFlip={flipLs} />
       </div>
@@ -217,17 +215,20 @@ export default function QuoteBoard({ watch, selected, onPick, onPrice }: {
           )}
         </div>
       )}
-      <div className="qb-group">
-        <div className="qb-group-head"><span className="small">관심 종목</span></div>
-        <div className="qb-grid">
-          {watch.map((w) => (
-            <div key={w.ticker} className="qb-cell">
-              <Tile it={items[w.ticker]} name={w.name ?? w.ticker} on={selected === w.ticker} onPick={() => onPick(w)} now={now} />
-              {lsShown && <LongShortBar it={ls[w.ticker]} />}
-            </div>
-          ))}
+      {/* #1287 관심 종목이 없으면 묶음 머리만 홀로 남지 않게 숨긴다(빈 상태 안내는 화면이 따로 낸다) */}
+      {watch.length > 0 && (
+        <div className="qb-group">
+          <div className="qb-group-head"><span className="small">관심 종목</span></div>
+          <div className="qb-grid">
+            {watch.map((w) => (
+              <div key={w.ticker} className="qb-cell">
+                <Tile it={items[w.ticker]} name={w.name ?? w.ticker} on={selected === w.ticker} onPick={() => onPick(w)} now={now} />
+                {lsShown && <LongShortBar it={ls[w.ticker]} />}
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
       <p className="muted small qb-note">
         추정가는 바이낸스 주식 · 원자재 무기한 선물이 기준 종가 이후 움직인 비율로 낸 값이며 실제 체결가가 아닙니다.
         지수는 ETF 계약, 바이낸스에 없는 레버리지는 기초 자산 × 배수로 환산한 근사치입니다.

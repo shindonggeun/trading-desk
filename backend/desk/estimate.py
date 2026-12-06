@@ -36,6 +36,12 @@ Beyond the stock contracts (issue #123):
 ticker (5m / 10m / 15m / 1h / 1d / 1w), the same ratio bar by bar, so a chart can continue past
 the last real bar.
 
+Beyond Binance (issue #1271), a Korean stock with no Binance contract falls through ``candidates``:
+Binance own contract -> Hyperliquid own contract (HIP-3, desk.hyperliquid) -> the KOSPI 200 contract (Binance
+KODEX 200, else Hyperliquid xyz:KR200) times the stock's beta against KODEX 200 (``index_beta``: slope of the last
+BETA_WINDOW daily returns, at least BETA_MIN_SAMPLES of them) -> none. ``method`` says which one moved the price;
+a source that fails at read time hands over to the next one.
+
 Limits: only tickers Binance lists; thin overnight books can make the mark jumpy; days
 with unusual hours need an entry in SPECIAL_HOURS or the anchor lands on the wrong minute.
 To add a Korean name: look for ``underlyingType=KR_EQUITY`` in /fapi/v1/exchangeInfo and add
@@ -45,6 +51,7 @@ its KRX code to KR_CONTRACTS.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import math
 import re
@@ -58,7 +65,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from . import demand, market_calendar, pools, shared_cache
+from . import demand, hyperliquid, market_calendar, pools, shared_cache
+from .hyperliquid import Hyperliquid
 from .single_flight import Flights, KeyLocks
 from .ttl_cache import TTLCache
 
@@ -95,6 +103,11 @@ PROXIES = {
     "^NDX": "QQQ", "NQ=F": "QQQ", "^IXIC": "QQQ", "^GSPC": "SPY", "ES=F": "SPY", "^RUT": "IWM",
     "SOXX": "SMH", "^SOX": "SMH", "^KS200": "069500.KS", "^KS11": "069500.KS",
 }
+# #1271 index_beta: the KOSPI 200 ETF stands for the index (same closes as the stock's, same session)
+BETA_INDEX = "069500.KS"
+BETA_WINDOW = 60          # daily returns used
+BETA_MIN_SAMPLES = 20
+BETA_RANGE = (0.1, 3.0)   # a slope outside this is noise, not a beta: no estimate rather than a wild one
 CANDLE_INTERVALS = {"5m": "5m", "10m": "5m", "15m": "15m", "1h": "1h", "1d": "1d", "1w": "1w"}
 CANDLES_TTL_SEC = 60.0
 CANDLE_LIMIT = 1000
@@ -449,15 +462,19 @@ class Estimate:
     market_state: str              # open | closed
     fetched_at: str
     supported: bool = True
-    method: str = "binance_perp_mark"   # binance_perp_mark | proxy | leveraged
-    basis: str | None = None            # the ticker whose contract moved it (proxy / leveraged base)
-    multiple: float = 1.0               # leveraged: the daily multiple applied to the base's move
+    # binance_perp_mark | hyperliquid_perp_mark | index_beta | proxy | leveraged
+    method: str = "binance_perp_mark"
+    basis: str | None = None            # the ticker whose contract moved it (proxy / leveraged base / beta index)
+    multiple: float = 1.0               # leveraged: the daily multiple; index_beta: the beta, applied to the move
     # #204: what the contract's move is applied to - the regular close, or (Korean stocks) the last
     # NXT after-market trade when there was one after it; contract_move_pct is the move since then
     anchor_source: str = "close"        # close | nxt
     anchor_price: float | None = None
     anchor_at: str | None = None
     contract_move_pct: float | None = None
+    # #1271 index_beta only: how many daily returns the beta rests on and the days they span (first~last)
+    beta_samples: int | None = None
+    beta_window: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -479,9 +496,9 @@ class LastClose:
 
 _ESTIMATE_FIELDS = {f.name: f for f in fields(Estimate)}
 _NUMBERS = ("estimate", "change_pct", "last_close", "contract_price", "contract_price_at_close", "multiple")
-_OPTIONAL_NUMBERS = ("anchor_price", "contract_move_pct")
-_METHODS = ("binance_perp_mark", "proxy", "leveraged")
-_CONTRACT = re.compile(r"^[A-Z0-9]{1,30}$")
+_OPTIONAL_NUMBERS = ("anchor_price", "contract_move_pct", "beta_samples")
+_METHODS = ("binance_perp_mark", "hyperliquid_perp_mark", "index_beta", "proxy", "leveraged")
+_CONTRACT = re.compile(r"^(?:[a-z0-9]{1,15}:)?[A-Z0-9]{1,30}$")      # Binance symbol, or a Hyperliquid dex:NAME
 _TICKER = re.compile(r"^[-A-Z0-9.^=]{1,20}$")     # desk.api.resolve_ticker's characters
 
 
@@ -504,12 +521,38 @@ def shared_estimate(ticker: str, value: object) -> Estimate | None:
             or not all(isinstance(value[k], str) and len(value[k]) <= 40
                        for k in ("last_close_date", "close_at", "fetched_at"))
             or not (value["anchor_at"] is None or (isinstance(value["anchor_at"], str)
-                                                   and len(value["anchor_at"]) <= 40))):
+                                                   and len(value["anchor_at"]) <= 40))
+            or not (value["beta_window"] is None or (isinstance(value["beta_window"], str)
+                                                     and len(value["beta_window"]) <= 40))):
         return None
     try:
         return Estimate(**value)
     except TypeError:
         return None
+
+
+def index_beta(stock: list[tuple[date, float]], index: list[tuple[date, float]],
+               window: int = BETA_WINDOW) -> tuple[float, int, str] | None:
+    """#1271 (beta, samples, "first~last day") of the stock's daily returns against the index's: the OLS slope
+    over the last ``window`` returns between consecutive days both traded. None with fewer than
+    BETA_MIN_SAMPLES of them, a flat index, or a slope outside BETA_RANGE."""
+    index_by_day = {d: c for d, c in index if math.isfinite(c) and c > 0}
+    common = [(d, c, index_by_day[d]) for d, c in stock if math.isfinite(c) and c > 0 and d in index_by_day]
+    common.sort()
+    common = common[-(window + 1):]
+    pairs = [(b[1] / a[1] - 1, b[2] / a[2] - 1) for a, b in itertools.pairwise(common)]
+    n = len(pairs)
+    if n < BETA_MIN_SAMPLES:
+        return None
+    mean_x = sum(x for _, x in pairs) / n
+    mean_y = sum(y for y, _ in pairs) / n
+    var = sum((x - mean_x) ** 2 for _, x in pairs)
+    if var <= 0:
+        return None
+    beta = sum((x - mean_x) * (y - mean_y) for y, x in pairs) / var
+    if not math.isfinite(beta) or not BETA_RANGE[0] <= beta <= BETA_RANGE[1]:
+        return None
+    return round(beta, 3), n, f"{common[1][0].isoformat()}~{common[-1][0].isoformat()}"
 
 
 @dataclass(frozen=True)
@@ -523,8 +566,10 @@ class BinanceEstimator:
                  now: Callable[[], datetime] = lambda: datetime.now(UTC),
                  clock: Callable[[], float] = time.monotonic,
                  after_hours: AfterHours | None = naver_after_hours,
-                 overtime: OvertimeReader | None = None) -> None:
+                 overtime: OvertimeReader | None = None, hl: Hyperliquid | None = None) -> None:
         self._http = http or httpx.AsyncClient(base_url=BINANCE_URL, timeout=10)
+        self._hl = hl or Hyperliquid(clock=clock)
+        self._betas: dict[str, tuple[float, tuple[float, int, str] | None]] = {}
         self._daily_closes = daily_closes
         self._after_hours = after_hours
         self._nxt: dict[str, tuple[float, object]] = {}
@@ -548,6 +593,7 @@ class BinanceEstimator:
 
     async def aclose(self) -> None:
         await self._http.aclose()
+        await self._hl.aclose()
 
     async def _get(self, path: str, params: dict | None = None):
         r = await self._http.get(path, params=params)
@@ -573,6 +619,10 @@ class BinanceEstimator:
         from .related import LEVERAGED
 
         def own(t: str) -> bool:
+            if t.endswith((".KS", ".KQ")) and t != BETA_INDEX:       # #1271 Binance, Hyperliquid or the beta's
+                hit = self._betas.get(t)
+                return bool(KR_CONTRACTS.get(t[:-3]) or (hit is not None and hit[1] is not None)
+                            or ((c := hyperliquid.KR_CONTRACTS.get(t[:-3])) is not None and self._hl.known(c)))
             fixed = self._fixed_contract(t)
             return t.replace("-", "").replace(".", "") in self._us if fixed is True else bool(fixed)
 
@@ -641,6 +691,8 @@ class BinanceEstimator:
         key = (contract, int(moment.timestamp()))
         if (mark := self._anchors.get(key)) is not None:
             return mark
+        if hyperliquid.is_contract(contract):
+            return await self._flights.run(("anchor", key), lambda: self._read_hl_mark_at(key, contract, moment))
         if demand.in_pass():
             return await demand.once_per_pass((self, "anchor", key), lambda: self._read_mark_at(key, contract, moment))
         return await self._flights.run(("anchor", key), lambda: self._read_mark_at(key, contract, moment))
@@ -654,6 +706,26 @@ class BinanceEstimator:
         if len(self._anchors) >= CACHE_MAX:
             self._anchors.clear()
         self._anchors[key] = mark = float(rows[0][4])
+        return mark
+
+    async def _read_hl_mark_at(self, key: tuple[str, int], contract: str, moment: datetime) -> float:
+        mark = await self._hl.mark_at(contract, moment)
+        if len(self._anchors) >= CACHE_MAX:
+            self._anchors.clear()
+        self._anchors[key] = mark
+        return mark
+
+    async def _mark_now(self, contract: str, marks_age: float, stamps: dict[str, int] | None) -> float:
+        """The contract's mark price now, from its own venue; Binance's stamp of it goes into ``stamps``."""
+        if hyperliquid.is_contract(contract):
+            return await self._hl.mark(contract, marks_age)
+        marks, mark_times = await (self._read_marks(marks_age) if stamps is None else
+                                   demand.once_per_pass((self, "marks"), lambda: self._read_marks(marks_age)))
+        mark = marks.get(contract)
+        if mark is None:
+            raise ValueError(f"Binance has no mark price for {contract}")
+        if stamps is not None and (stamp := mark_times.get(contract)) is not None:
+            stamps[contract] = stamp
         return mark
 
     @staticmethod
@@ -781,12 +853,62 @@ class BinanceEstimator:
     def _remember(self, ticker: str, value: object) -> None:
         self._cache.put(ticker, value)
 
+    async def _beta(self, ticker: str) -> tuple[float, int, str] | None:
+        """#1271 the stock's beta against KODEX 200, cached for a day (the closes are daily)."""
+        hit = self._betas.get(ticker)
+        if hit is not None and self._clock() - hit[0] < CONTRACTS_TTL_SEC:
+            return hit[1]
+
+        def compute() -> tuple[float, int, str] | None:
+            return index_beta(self._daily_closes(ticker), self._daily_closes(BETA_INDEX))
+
+        try:
+            beta = await asyncio.to_thread(compute)
+        except Exception:       # no closes for the stock or the index: no beta, the next source decides
+            log.warning("beta of %s against %s unavailable", ticker, BETA_INDEX, exc_info=True)
+            return None
+        if len(self._betas) >= CACHE_MAX:
+            self._betas.clear()
+        self._betas[ticker] = (self._clock(), beta)
+        return beta
+
+    async def candidates(self, ticker: str) -> list[tuple[str, str, str | None, float]]:
+        """#1271 every source that could price ``ticker``, best first, each (contract, method, basis, multiple).
+        A Korean stock: its Binance contract, its Hyperliquid contract, then the KOSPI 200 contract (Binance,
+        else Hyperliquid) times its beta. Anything else: ``resolve``'s one answer. The next one is used when
+        a source fails at read time."""
+        ticker = ticker.upper()
+        if not ticker.endswith((".KS", ".KQ")) or ticker == BETA_INDEX:
+            found = await self.resolve(ticker)
+            return [found] if found else []
+        out: list[tuple[str, str, str | None, float]] = []
+        if own := KR_CONTRACTS.get(ticker[:-3]):
+            out.append((own, "binance_perp_mark", None, 1.0))
+        hl_own = hyperliquid.KR_CONTRACTS.get(ticker[:-3])
+        try:
+            if hl_own and await self._hl.listed(hl_own):
+                out.append((hl_own, "hyperliquid_perp_mark", None, 1.0))
+        except Exception:
+            log.warning("Hyperliquid listing unavailable", exc_info=True)
+        if (beta := await self._beta(ticker)) is not None:
+            out.append((KR_CONTRACTS[BETA_INDEX[:-3]], "index_beta", BETA_INDEX, beta[0]))
+            try:
+                if await self._hl.listed(hyperliquid.KOSPI200_CONTRACT):
+                    out.append((hyperliquid.KOSPI200_CONTRACT, "index_beta", BETA_INDEX, beta[0]))
+            except Exception:
+                log.warning("Hyperliquid listing unavailable", exc_info=True)
+        return out
+
     async def resolve(self, ticker: str) -> tuple[str, str, str | None, float] | None:
         """(contract, method, basis ticker, multiple) for ``ticker``, or None: its own contract,
-        else a proxy's, else (a leveraged ETF) its base's — own or proxy — with the multiple."""
+        else a proxy's, else (a leveraged ETF) its base's — own or proxy — with the multiple. A Korean
+        stock goes through ``candidates`` (Binance, Hyperliquid, index beta) and gets the first."""
         from .related import LEVERAGED
 
         ticker = ticker.upper()
+        if ticker.endswith((".KS", ".KQ")) and ticker != BETA_INDEX:
+            found = await self.candidates(ticker)
+            return found[0] if found else None
         own = await self.contract_for(ticker)
         if own:
             return own, "binance_perp_mark", None, 1.0
@@ -806,27 +928,33 @@ class BinanceEstimator:
     async def _compute(self, ticker: str, marks_age: float = MARKS_TTL_SEC,
                        stamps: dict[str, int] | None = None, stages: EstimateStages | None = None) -> Estimate | None:
         async with stages.binance if stages else nullcontext():
-            found = await self.resolve(ticker)
-        if found is None:
+            found = await self.candidates(ticker)
+        if not found:
             return None
-        contract, method, basis, multiple = found
         # A board can fetch other tickers' closes while this ticker reads Binance. Each ticker
         # still derives the anchor minute from its own close and market clock exactly once.
         async with stages.closes if stages else nullcontext():
             now = self._now()
             session = session_of(ticker)
             day, close, close_at, is_open = await asyncio.to_thread(self._anchor_close, ticker, session, now)
-        async with stages.binance if stages else nullcontext():
-            anchor = await self._mark_at(contract, close_at)
-            marks, mark_times = await (self._read_marks(marks_age) if stamps is None else
-                                       demand.once_per_pass((self, "marks"), lambda: self._read_marks(marks_age)))
-            mark = marks.get(contract)
-            if mark is None:
-                raise ValueError(f"Binance has no mark price for {contract}")
-            if stamps is not None and (stamp := mark_times.get(contract)) is not None:
-                stamps[contract] = stamp
-            anchor_price, anchor_at, at_anchor, source, nxt_open = await self._anchor(
-                ticker, contract, method, close, close_at, anchor, is_open, now)
+        first: Exception | None = None     # the best source's failure is the one a caller sees
+        read = None
+        for i, (contract, method, basis, multiple) in enumerate(found):
+            try:
+                async with stages.binance if stages else nullcontext():
+                    anchor = await self._mark_at(contract, close_at)
+                    mark = await self._mark_now(contract, marks_age, stamps)
+                    anchor_price, anchor_at, at_anchor, source, nxt_open = await self._anchor(
+                        ticker, contract, method, close, close_at, anchor, is_open, now)
+                read = contract, method, basis, multiple
+                break
+            except Exception as exc:
+                first = first or exc
+                if i == len(found) - 1:
+                    raise first
+                log.warning("%s estimate from %s (%s) failed, trying the next source", ticker, contract, method,
+                            exc_info=True)
+        contract, method, basis, multiple = read  # type: ignore[misc]
         move = multiple * (mark / at_anchor - 1)
         # #209: while NXT trades (08:00-08:50, 15:40-20:00 KST) its last trade is the price - no
         # estimate on top; after 20:00 the contract's move since that trade is the estimate
@@ -843,14 +971,22 @@ class BinanceEstimator:
             method=method, basis=basis, multiple=multiple,
             anchor_source=source, anchor_price=_round(anchor_price), anchor_at=_iso(anchor_at),
             contract_move_pct=round(move * 100, 2),
+            **(await self._beta_fields(ticker, method)),
         )
+
+    async def _beta_fields(self, ticker: str, method: str) -> dict:
+        if method != "index_beta":
+            return {}
+        beta = await self._beta(ticker)
+        return {"beta_samples": beta[1], "beta_window": beta[2]} if beta else {}
 
     async def _anchor(self, ticker: str, contract: str, method: str, close: float, close_at: datetime,
                       at_close: float, is_open: bool, now: datetime) -> tuple[float, datetime, float, str, bool]:
         """(price, moment, contract mark then, "close" | "nxt", NXT trading now): the regular close,
         or for a Korean stock with its own contract the NXT trade after it (#204) - real trading
         since the close, so only the contract's move after that trade is a guess."""
-        if method == "binance_perp_mark" and ticker.endswith((".KS", ".KQ")) and not is_open:
+        if method in ("binance_perp_mark", "hyperliquid_perp_mark", "index_beta") and ticker.endswith(
+                (".KS", ".KQ")) and not is_open:
             nxt = await self._nxt_trade(ticker[:-3])
             # only a trade after this close and not in the future (Friday's NXT trade read on
             # Monday afternoon is older than Monday's close and is skipped)
@@ -937,19 +1073,16 @@ class BinanceEstimator:
         self._cache.put(key, result, CANDLES_TTL_SEC)
         return result
 
-    async def _candles(self, ticker: str, interval: str) -> dict | None:
-        found = await self.resolve(ticker)
-        if found is None:
-            return None
-        contract, method, basis, multiple = found
-        now = self._now()
-        day, close, close_at, is_open = await asyncio.to_thread(self._anchor_close, ticker, session_of(ticker), now)
-        anchor = await self._mark_at(contract, close_at)
-        nxt_price, nxt_at, at_nxt, source, _nxt_open = await self._anchor(
-            ticker, contract, method, close, close_at, anchor, is_open, now)
-        nxt_ms = int(nxt_at.timestamp() * 1000) if source == "nxt" else None
-        rows: list = []
-        start = int(close_at.timestamp() * 1000)
+    async def _bars(self, contract: str, interval: str, since: datetime, now: datetime) -> list:
+        """The contract's mark-price (Hyperliquid: trade-price) bars since ``since``, as Binance klines rows
+        ([t_ms, open, high, low, close, ...]), the latest stretch a chart needs."""
+        if hyperliquid.is_contract(contract):
+            if CANDLE_INTERVALS[interval] not in hyperliquid.INTERVALS:
+                raise ValueError(f"Hyperliquid has no {interval} bars")
+            rows = await self._hl.candles(contract, CANDLE_INTERVALS[interval], since, now)
+            return rows[-CANDLE_LIMIT * 2:]
+        rows = []
+        start = int(since.timestamp() * 1000)
         for _ in range(CANDLE_PAGES):
             page = await self._get("/fapi/v1/markPriceKlines", {
                 "symbol": contract, "interval": CANDLE_INTERVALS[interval], "startTime": start, "limit": CANDLE_LIMIT})
@@ -957,7 +1090,29 @@ class BinanceEstimator:
             if len(page) < CANDLE_LIMIT:
                 break
             start = int(page[-1][0]) + 1
-        rows = rows[-CANDLE_LIMIT * 2:]   # a chart needs the latest stretch, not all of a holiday week
+        return rows[-CANDLE_LIMIT * 2:]   # a chart needs the latest stretch, not all of a holiday week
+
+    async def _candles(self, ticker: str, interval: str) -> dict | None:
+        found = await self.candidates(ticker)
+        if not found:
+            return None
+        now = self._now()
+        day, close, close_at, is_open = await asyncio.to_thread(self._anchor_close, ticker, session_of(ticker), now)
+        first = None
+        for i, (contract, method, basis, multiple) in enumerate(found):
+            try:
+                anchor = await self._mark_at(contract, close_at)
+                nxt_price, nxt_at, at_nxt, source, _nxt_open = await self._anchor(
+                    ticker, contract, method, close, close_at, anchor, is_open, now)
+                rows = await self._bars(contract, interval, close_at, now)
+                break
+            except Exception as exc:
+                first = first or exc
+                if i == len(found) - 1:
+                    raise first
+                log.warning("%s estimated bars from %s (%s) failed, trying the next source", ticker, contract,
+                            method, exc_info=True)
+        nxt_ms = int(nxt_at.timestamp() * 1000) if source == "nxt" else None
 
         def price(p: str, t: int) -> float:
             # after the NXT trade the bars move from its price (#204); before it, from the close
@@ -986,7 +1141,8 @@ class BinanceEstimator:
         return {"ticker": ticker, "interval": interval, "close": _round(close), "close_date": day.isoformat(),
                 "close_at": _iso(close_at), "market_state": "open" if is_open else "closed",
                 "contract": contract, "method": method, "basis": basis, "multiple": multiple,
-                "anchor_source": source, "anchor_price": _round(nxt_price), "anchor_at": _iso(nxt_at), "bars": out}
+                "anchor_source": source, "anchor_price": _round(nxt_price), "anchor_at": _iso(nxt_at),
+                **(await self._beta_fields(ticker, method)), "bars": out}
 
 
 # --- #1001: a Korean stock's day split after the KRX close - regular · off-hours · combined ------------------

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, insert, select
 
 from desk import api as api_module
-from desk import live, market_bus, privacy_admin, run_queue, sessions
+from desk import live, market_bus, morning_brief, privacy_admin, run_queue, sessions
 from desk import prices as prices_module
 from desk.account_owner import AccountOwnerStore
 from desk.api import create_app
@@ -672,3 +672,65 @@ def test_account_egress_rehearsal_on_one_database(db_url, egress_db, monkeypatch
         for protected in (False, True):
             with pytest.raises(PolicyChanged):
                 create_app(Settings(database_url=db_url, role=role, fake_runs=True), protect_run_reads=protected)
+
+
+def _post_run(client, ticker) -> str:
+    posted = client.post("/api/runs", json={"ticker": ticker})
+    assert posted.status_code == 201, posted.text
+    run_id = posted.json()["id"]
+    assert _wait_done(client, run_id)["status"] == "done"
+    return run_id
+
+
+def test_a_second_account_cannot_change_the_owners_runs_nor_the_desks_settings(desk):
+    """#1304 the writes and the model spend on what every account reads: deleting the owner's (non-account)
+    analysis, rewriting its explanation, the shared paper account's settings and the morning brief's manual
+    quota are the owner's (a run: its submitter's too) - in legacy mode as in protected."""
+    mode, client, engine = desk
+    _login(client, OWNER)
+    owners = _post_run(client, SHARED)
+    paper = client.get("/api/paper/settings").json()
+    _login(client, OTHER)
+    theirs = _post_run(client, SHARED)
+
+    assert client.get(f"/api/runs/{owners}").status_code == 200, mode       # it reads the run ...
+    assert client.delete(f"/api/runs/{owners}").status_code == 404, mode    # ... as one it cannot delete
+    assert client.get(f"/api/runs/{owners}/explain?refresh=1").status_code == 403, mode
+    assert client.get(f"/api/runs/{owners}/explain").status_code == 200, mode   # a fresh one, not kept
+    assert client.put("/api/paper/settings", json={"max_positions": 1}).status_code == 403, mode
+    assert client.post("/api/briefs/morning/run").status_code == 403, mode
+    assert client.get("/api/briefs/morning/list").json()["generating"] is False, mode
+    assert client.delete(f"/api/runs/{theirs}").status_code == 204, mode   # its own analysis
+
+    _login(client, OWNER)
+    assert client.get(f"/api/runs/{owners}").status_code == 200, mode
+    assert client.get("/api/paper/settings").json() == paper, mode
+    with engine.connect() as conn:                                     # nor kept by its call
+        kept = conn.scalar(select(func.count()).select_from(events)
+                           .where(events.c.run_id == owners, events.c.type == "explain"))
+    assert kept == 0, mode
+
+
+def test_the_owner_still_changes_its_runs_and_the_desks_settings(desk, monkeypatch):
+    mode, client, _engine = desk
+    _login(client, OWNER)
+    owners = _post_run(client, SHARED)
+    assert client.put("/api/paper/settings", json={"max_positions": 3}).status_code == 200, mode
+    assert client.get("/api/paper/settings").json()["max_positions"] == 3, mode
+    monkeypatch.setattr(morning_brief, "MANUAL_PER_DAY", 0)              # past the owner check: the day's quota
+    assert client.post("/api/briefs/morning/run").status_code == 429, mode
+    assert client.get(f"/api/runs/{owners}/explain?refresh=1").status_code == 200, mode
+    assert client.delete(f"/api/runs/{owners}").status_code == 204, mode
+
+
+def test_a_second_accounts_plan_stats_leave_out_the_owners_account_runs(desk):
+    """#1304 GET /api/stats/plans counts the runs GET /api/runs lists for the account asking."""
+    mode, client, engine = desk
+    _seed(mode, client, engine)
+    owner = client.get("/api/stats/plans").json()
+    _login(client, OTHER)
+    other = client.get("/api/stats/plans").json()
+    if mode == LEGACY:
+        assert owner["total"]["plans"] == other["total"]["plans"] + 1, (owner["total"], other["total"])
+    else:
+        assert owner["total"] == other["total"]

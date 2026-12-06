@@ -42,6 +42,13 @@ SSE(`EventSource`)도 쿠키로 인증된다. URL 에 토큰을 싣지 않는다
 - 브로커 계좌 데이터는 **소유자(첫 계정) 것**이다(#775, 판정은 `desk.auth.owner_id` 하나). `GET /api/portfolio` · `/api/portfolio/stream` · `/api/review`(체결)는 다른 계정에 같은 403(`only the desk's owner sees the account`)을 주고, `POST /api/runs` 의 `use_portfolio` 는 다른 계정이면 무시한다(계좌를 읽지 않는다). 보유 종목 감시(`/api/holding-watch`, #762)는 다른 계정에 기본 설정 · 빈 목록을, 보유 종목 알림은 소유자에게만 보낸다(#694 · #756). 차트 선 감시가 자동으로 넣는 보유 종목(#1284, `GET /api/notify/line-watch` 의 `auto.held`)도 소유자에게만 보이고(다른 계정은 빈 목록), 종목 코드만 감시 프로세스 메모리에 두며 알림은 소유자에게만 간다. 발송된 신호는 소유자 범위의 `line_signals` 행(`signal_owner_id` · 세대)으로 남아 소유자 범위로만 다시 읽는다. 레거시 진단(`outbound_by_kind`)에서는 보유 목록 읽기(5분마다)와 봉 읽기 수로 보유 종목의 대략적인 개수를 짐작할 수 있다(#689 와 같은 종류의 수용 노출, 보호 모드는 읽지 않는다).
 - 계좌를 읽은 분석(`options.use_portfolio` 가 참으로 저장된 run)은 **소유자만 읽고 지운다**(#775, legacy). 목록 · 총계(`GET /api/runs`), 상세 · 이벤트 · SSE(`/api/runs/{id}` · `/events` · `/stream`), 그 run 을 읽는 해설(`/explain`) · `/api/levels?run=` · `/api/playbooks?run=`, `DELETE /api/runs/{id}` 는 다른 계정에 없는 run 과 같은 404 를 준다. 다른 계정의 채팅 `recent_runs` 도구와 모의 계좌(`/api/paper/*`)도 그 run 을 빼고 계산한다.
   판정은 누가 요청했는지가 아니라 저장된 옵션이다(`run_access.account_run` SQL 과 `reads_account` 적재 행이 같은 판정) — 이 규칙 전에 다른 계정이 만든 계좌 분석도 소유자 것이다.
+- 모든 계정이 같이 읽는 것을 **바꾸거나 플랜 쿼터를 쓰는 쓰기**는 소유자 것이다(#1304, legacy · 보호 모드 둘 다).
+  - `DELETE /api/runs/{id}`: 소유자, 또는 그 run 을 제출한 계정(`run_submissions`, 계좌 분석 제외)만 지운다. 제출 기록이 없는 옛 run 은 소유자만. 아니면 없는 run 과 같은 404(보호 모드는 `run_read.change_scope`).
+  - `GET /api/runs/{id}/explain?refresh=1`: 재생성은 소유자 · 제출자만, 다른 계정은 403. 다른 계정이 저장된 해설이 없을 때 부르면 모델 없이 데스크 문구로 만들고 저장하지 않는다.
+  - `PUT /api/paper/settings`(데스크 공용 모의 계좌 설정): 다른 계정 403(`must_own_account`). 읽기(`GET`)는 모든 계정.
+  - `POST /api/briefs/morning/run`(하루 수동 한도 `MANUAL_PER_DAY` 를 쓴다): 소유자 전용, 다른 계정 403. 계정별 한도 대신 소유자 전용을 고른 것은 아침 시황이 계정 공용 산출물이고 쿼터가 소유자의 ChatGPT 플랜이라서다.
+  - `GET /api/stats/plans`: legacy 의 다른 계정 집계는 `GET /api/runs` 와 같은 범위(소유자의 계좌 분석 제외)다.
+  - 시험은 `tests/test_account_egress.py` 의 `test_a_second_account_cannot_change_the_owners_runs_nor_the_desks_settings` · `test_the_owner_still_changes_its_runs_and_the_desks_settings`. 이런 쓰기 경로를 새로 만들면 여기에 넣는다.
 - legacy 분석은 TradingAgents 메모리(같은 종목의 과거 결정 · 다른 종목의 회고가 다음 분석 프롬프트에 들어간다)를 쓰므로 **메모리를 셋으로 나눈다**(#775). 기본 메모리 파일에는 소유자의 계좌 분석 결정(보유 수량 · 평단)이 쌓여 있어 **소유자의 계좌 분석만** 그대로 쓴다. 소유자의 비계좌 분석은 옆의 공개 메모리(`trading_memory.public.md`, `run_tradingagents(public_memory=True)`)를 쓰고, 제출자(`run_submissions`)가 소유자가 아니거나 기록이 없는 분석은 보호 모드처럼 실행마다 임시 경로를 쓴다(`isolate_artifacts=True`). 그래서 계좌 결정은 모든 계정이 읽는 분석의 프롬프트에 들어가지 않고, 운영에서 메모리 파일을 옮길 필요도 없다. API(`DESK_ROLE=all`)든 analyst 든 claim 한 프로세스가 실행 직전에 판정한다(`RunManager(runner_for=)`).
 - 계좌 출구 시험은 `tests/test_account_egress.py` 하나에 모은다(`test_a_second_account_gets_no_account_data_on_any_path` · `test_the_owner_still_gets_the_account_on_the_same_paths`, legacy · 보호 모드 둘 다). 계좌 값이 나갈 수 있는 경로를 새로 만들면 그 표(`EXITS`)에 넣는다.
 - 브라우저 저장소(localStorage)에 오래 남기는 API 응답은 **계정과 무관한 데이터만**, 화면이 그리는 필드만 골라(허용 목록) 저장한다 — 계좌 · 보유 · 즐겨찾기 · 계좌 분석은 저장하지 않는다. 첫 사례는 오늘 방향 직전 값(#1254, `frontend/src/dayCallSnapshot.ts`): 값에 로그인 계정을 적어 다른 계정이면 읽지 않고 지우며, 로그아웃 · 401 때 지운다. 서비스 워커는 `/api/` 를 저장하지 않는다.
@@ -107,6 +114,7 @@ collector · analyst 는 프록시 헤더 없이 컨테이너 안(`127.0.0.1`)�
 - 백엔드 Uvicorn과 웹 컨테이너 nginx의 일반 접근 로그는 마스킹된 주소, HTTP 메서드·버전·상태를 기록한다. 클라이언트가 보낸 경로·쿼리와 Referer·User-Agent는 제외한다. 웹의 `desk_masked` 형식은 전송량과 요청·업스트림 상태 및 소요 시간도 기록한다.
 - 웹 nginx는 요청 처리 오류에 원본 주소와 요청 정보를 붙인다. 웹 `server` 범위의 오류 로그는 폐기한다. 업스트림 장애는 접근 로그의 상태·시간으로 확인하며, nginx 전역 기동 로그는 유지한다.
 - DB 오류의 traceback 에 바인딩 값(이메일 · IP · 토큰 해시)이 찍히지 않게 엔진에 `hide_parameters=True` 를 준다.
+- 웹 푸시 전송 실패는 기기 이름과 예외 **타입 이름**만 남긴다(#1304). 전송 오류 문구에는 구독 endpoint URL(푸시 서비스의 비밀 경로)이 들어갈 수 있다.
 - 시도 제한(`LoginThrottle`)은 원본 IP 를 그대로 키로 쓴다 — 가린 값을 쓰면 /24 전체가 함께 잠긴다.
 - fail2ban은 웹 컨테이너 로그와 별개인 인그레스 nginx의 `main` 접근 로그에서 로그인 POST의 401·429와 원본 주소를 읽는다(Infra `nginx-trading-login`). 이 보안 로그에는 원본 IP와 요청줄·헤더가 남으므로 개인정보가 포함된 로그로 다룬다.
 

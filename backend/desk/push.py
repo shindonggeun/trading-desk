@@ -150,7 +150,8 @@ class Pusher:
                 status = self._send(sub, data)
             except Exception as exc:  # noqa: BLE001 - one bad endpoint never stops the rest
                 if outcomes is None:
-                    log.warning("push to %r failed: %s", sub.get("device"), exc)
+                    # #1304 the type only: a transport error's text carries the push service URL (the secret path)
+                    log.warning("push to %r failed: %s", sub.get("device"), type(exc).__name__)
                 else:
                     outcomes.add("unknown")
                 continue

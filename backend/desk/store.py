@@ -338,11 +338,14 @@ class Store:
         self._update(run_id, outcome=outcome, outcome_status=outcome.get("sweep_status") or outcome.get("status"),
                      scored_at=now())
 
-    def scored_since(self, since: datetime, *, public_only: bool = False) -> list[dict]:
-        """Finished runs created since ``since`` with their outcomes, for the statistics."""
+    def scored_since(self, since: datetime, *, public_only: bool = False,
+                     scope: ColumnElement[bool] | None = None) -> list[dict]:
+        """Finished runs created since ``since`` with their outcomes, for the statistics (``scope`` as list_runs')."""
         query = select(runs).where(runs.c.status == "done", runs.c.created_at >= since)
         if public_only:
             query = query.where(proven_public_run(runs))
+        if scope is not None:
+            query = query.where(scope)
         with self.engine.connect() as conn:
             rows = conn.execute(
                 query

@@ -368,6 +368,9 @@ def _metric(series: list[Week] | list[BreadthWeek], source: str | None, start: d
         "unit": "x" if baseline is not None else "pp",
         "method": PBR_METHOD if baseline is not None else BREADTH_METHOD,
         "series": visible, "latest": latest, "interpretation": _interpret(latest, baseline),
+        # #1290 the source is not connected yet (#1034): no snapshot file, or one without this metric's source -
+        # not a damaged or unreadable file, which stays "missing" with its reason
+        "pending": not supported or (last is None and (issue == _FILE_MISSING or (issue is None and source is None))),
     }
     if baseline is not None:
         result["baseline"] = baseline

@@ -355,3 +355,19 @@ def test_us_breadth_uses_adjusted_pre_entry_prices_across_a_split_and_holiday(in
     assert week.coverage.model_dump() == {"observed_days": 2, "expected_days": 4}
     assert (week.sample_size, week.eligible_members) == (2, 2)
     assert (week.high_pct, week.low_pct, week.value) == (50, 50, 0)
+
+
+def test_pending_marks_a_source_not_connected_yet_but_not_a_damaged_file(tmp_path):
+    # #1290 the card says "원천 준비 중" only when there is nothing to connect to yet (#1034)
+    path = tmp_path / "kospi.json"
+    none = market_diagnosis.Diagnosis(path).read("kospi", "1y", AFTER_RELEASE)
+    assert none["breadth"]["pending"] and none["pbr"]["pending"]                  # no snapshot file
+    sessions = [d for d in krx.open_days(date(2025, 9, 1), FRIDAY)]
+    rows = [{"date": d, "bars": {"A": (10, 5)}} for d in sessions if d <= THURSDAY]
+    rows[sessions.index(THURSDAY)]["members"] = ["A"]
+    market_diagnosis.publish(market_diagnosis.build(_export(sessions, rows, breadth="Approved fixture")), path)
+    got = market_diagnosis.Diagnosis(path).read("kospi", "1y", AFTER_RELEASE)
+    assert not got["breadth"]["pending"] and got["pbr"]["pending"]                # a snapshot without a PBR source
+    path.write_text("{broken", encoding="utf-8")
+    damaged = market_diagnosis.Diagnosis(path).read("kospi", "1y", AFTER_RELEASE)
+    assert damaged["breadth"]["status"] == "missing" and not damaged["breadth"]["pending"]   # a fault, not "not yet"

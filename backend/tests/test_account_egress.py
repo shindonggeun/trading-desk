@@ -404,6 +404,9 @@ class _NoEstimates:
     async def resolve(self, ticker):
         return None
 
+    async def warm(self, tickers, ahead=0.0, **_kwargs):
+        return 0
+
     async def aclose(self):
         pass
 
@@ -493,6 +496,33 @@ def test_a_second_account_never_reads_the_kis_feed_nor_takes_a_seat_on_it(fresh_
     replay, rest = _market_frames(client, a_trade, ticker=CANARY)
     assert [data["payload"]["read"] for event, data in rest if event == "quote"] == ["trade"], mode
     assert feed.wanted == [CANARY], mode             # the owner's stream subscribes it
+
+
+def test_a_second_accounts_stars_never_take_the_owners_seats_on_the_kis_feed(market, monkeypatch):
+    """#1230 the feed's wants are the owner's: the prewarm asks the KIS feed (off US hours) for the owner's starred
+    tickers only. A second account's stars - however many - take no seat (MAX_WANTED, MAX_SUBS) and so cannot
+    crowd the owner's screens off the feed nor tell, by what trades at once, what is subscribed. Its board polls.
+    No market owner (an approval that lapsed): the prewarm wants nothing."""
+    mode, client, _broker, feed = market
+    _login(client, OTHER)
+    theirs = [f"ZQO{chr(65 + i)}" for i in range(12)]
+    for ticker in theirs:
+        assert client.post("/api/favorites", json={"ticker": ticker}).status_code in (200, 201), mode
+    _login(client, OWNER)
+    assert client.post("/api/favorites", json={"ticker": "ZQXB"}).status_code in (200, 201), mode
+    monkeypatch.setattr(kis_stream, "us_session", lambda now=None: "post")
+    monkeypatch.setattr(kis_stream, "market_of", lambda ticker: "US")
+    feed.wanted.clear()
+    asyncio.run(client.app.state.prewarm_jobs()["board"]())
+    assert feed.wanted == ["ZQXB"], mode
+
+    if mode == PROTECTED:
+        monkeypatch.setattr(OwnerResources, "current", lambda self, owners: False)
+    else:
+        monkeypatch.setattr(Auth, "owner_id", lambda self: None)
+    feed.wanted.clear()
+    asyncio.run(client.app.state.prewarm_jobs()["board"]())
+    assert feed.wanted == [], mode
 
 
 def test_a_second_account_reads_its_own_quotes_never_the_ones_the_owner_read(market):

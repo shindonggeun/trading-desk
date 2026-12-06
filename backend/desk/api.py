@@ -1496,10 +1496,12 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             # the quote board is the favorites: the first FAVORITES_MAX of them, while their market trades
             tickers = await asyncio.to_thread(favorites.tickers, prewarm.FAVORITES_MAX)
             # #643 off US hours the board waited for each new US ticker's first KIS trade (up to seconds):
-            # ask the stream for them now, so the dashboard's first look finds them subscribed
+            # ask the stream for them now, so the dashboard's first look finds them subscribed.
+            # #1230 the owner's stars only: the feed's seats (MAX_WANTED, MAX_SUBS) are the owner's - another
+            # account's stars would crowd the owner's screens off it. Its board polls (its requests are guests')
             stream = getattr(prices, "stream", None)
             if stream is not None and kis_stream.us_session() in ("pre", "post", "overnight"):
-                for t in tickers:
+                for t in await asyncio.to_thread(owner_stars, prewarm.FAVORITES_MAX):
                     if kis_stream.market_of(t) == "US":
                         stream.want(t)
             return await estimator.warm(tickers, ahead)
@@ -1834,6 +1836,23 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
     def sees_market_reads(request: Request) -> bool:
         return reads_market(request.state.user.id)
+
+    def market_owner() -> int | None:
+        """#1230 the account ``reads_market`` says yes to (protected: the approved owner whose resources are current;
+        legacy: the first account), or None. Fails closed."""
+        try:
+            if protected:
+                approved = current_resources()
+                return approved.binding.user_id if approved is not None else None
+            return auth.owner_id()
+        except Exception as exc:  # noqa: BLE001 - fails closed: no account's wants
+            log.warning("market owner check failed: %s", type(exc).__name__)
+            return None
+
+    def owner_stars(limit: int) -> list[str]:
+        """#1230 the KIS feed's background wants: the market owner's starred tickers only (none without one)."""
+        user_id = market_owner()
+        return favorites.tickers_of(user_id, limit) if user_id is not None else []
 
     first_account: tuple[int | None, float] = (None, 0.0)    # legacy: (its id, when read - monotonic)
 

@@ -147,3 +147,39 @@ def test_chain_for_an_expiry_gone_from_the_file_fails():
         asyncio.run(source.chain("NVDA", date(2026, 12, 18)))
     with pytest.raises(ValueError):
         asyncio.run(source.catalog("005930.KS"))
+
+
+def test_a_failure_is_held_as_a_marker_not_the_exception_with_its_body():
+    async def broken(url):
+        raise ConnectionError("dropped mid-body")
+
+    source, _ = _source(broken)
+    with pytest.raises(RuntimeError):
+        asyncio.run(source.catalog("NVDA"))
+    assert not isinstance(source._cache.get("NVDA"), BaseException)
+
+
+def test_a_detail_timeout_is_not_held_while_the_download_lands():
+    gate = asyncio.Event()
+
+    async def slow(url):
+        await gate.wait()
+        return 200, RAW
+
+    source, clock = _source(slow)
+
+    async def go():
+        detail = opt.OptionsDetail(source, now=lambda: NOW, clock=clock)
+        original = opt.SOURCE_TIMEOUT_SECONDS
+        opt.SOURCE_TIMEOUT_SECONDS = 0.01
+        try:
+            first = await detail.get("NVDA")
+        finally:
+            opt.SOURCE_TIMEOUT_SECONDS = original
+        gate.set()
+        await asyncio.sleep(0.05)   # the shielded download finishes into the source's cache
+        return first, await detail.get("NVDA")
+
+    first, retry = asyncio.run(go())
+    assert first["reason"] == "catalog_unavailable"
+    assert retry["status"] == "ok"   # not stuck behind a 30-second failure entry

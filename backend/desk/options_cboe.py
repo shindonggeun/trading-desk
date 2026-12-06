@@ -71,8 +71,8 @@ class Snapshot:
     spot: Underlying
 
 
-class NotListed(Exception):
-    """Cboe has no option file for the underlying."""
+_NOT_LISTED = "not_listed"   # Cboe has no option file for the underlying
+_FAILED = "failed"           # the last download failed; asked again after FAIL_SEC
 
 
 def _wall_time(value: object) -> datetime | None:
@@ -141,7 +141,7 @@ class CboeOptions:
         self._fetch = fetch
         self._clock = clock
         self._sleep = sleep
-        self._cache: TTLCache[str, Snapshot | Exception] = TTLCache(MAX_TICKERS, CACHE_SEC, clock)
+        self._cache: TTLCache[str, Snapshot | str] = TTLCache(MAX_TICKERS, CACHE_SEC, clock)
         self._flights = Flights()
         self._spacing = asyncio.Lock()
         self._last_start: float | None = None
@@ -154,22 +154,21 @@ class CboeOptions:
                     await self._sleep(wait)
             self._last_start = self._clock()
 
-    async def _load(self, ticker: str) -> Snapshot | Exception:
+    async def _load(self, ticker: str) -> Snapshot | str:
         await self._wait_turn()
         try:
             status, body = await self._fetch(positioning.CBOE_URL.format(ticker=ticker))
             if status == 404:
-                raise NotListed(ticker)
+                self._cache.put(ticker, _NOT_LISTED)
+                return _NOT_LISTED
             if status != 200:
                 raise httpx.HTTPError(f"Cboe answered {status}")
             snapshot = await asyncio.to_thread(parse, body, ticker)
-        except NotListed as exc:
-            self._cache.put(ticker, exc)
-            return exc
         except Exception as exc:  # noqa: BLE001 - kept briefly, then asked again
             log.info("cboe option detail for %s failed (%s)", ticker, type(exc).__name__)
-            self._cache.put(ticker, exc, ttl=FAIL_SEC)
-            return exc
+            # a marker, not the exception: its traceback would hold the partial body for FAIL_SEC
+            self._cache.put(ticker, _FAILED, ttl=FAIL_SEC)
+            return _FAILED
         self._cache.put(ticker, snapshot)
         return snapshot
 
@@ -180,10 +179,10 @@ class CboeOptions:
         got = self._cache.get(ticker)
         if got is None:
             got = await self._flights.run(ticker, lambda: self._load(ticker))
-        if isinstance(got, NotListed):
+        if got == _NOT_LISTED:
             return None
-        if isinstance(got, Exception):
-            raise RuntimeError("Cboe option file unavailable") from got  # noqa: TRY004 - a held failure
+        if got == _FAILED:
+            raise RuntimeError("Cboe option file unavailable")
         return got
 
     async def catalog(self, ticker: str) -> OptionCatalog:

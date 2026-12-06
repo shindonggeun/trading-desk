@@ -10,6 +10,20 @@ on:
       - scripts/jenkins/backend-deploy-lease.sh
       - scripts/jenkins/backend-fence.sh
       - scripts/tests/backend-deploy-lease.test.sh
+  # #1289: a merge to develop runs the same check, and a weekly run keeps the
+  # job from going unexercised when no PR touches the filtered paths.
+  push:
+    branches: [develop]
+    paths:
+      - .github/workflows/jenkins-controller-rehearsal.yml
+      - "deploy/jenkins/rehearsal/hosted/**"
+      - scripts/jenkins/backend-handoff.groovy
+      - scripts/jenkins/backend-rehearsal.groovy
+      - scripts/jenkins/backend-deploy-lease.sh
+      - scripts/jenkins/backend-fence.sh
+      - scripts/tests/backend-deploy-lease.test.sh
+  schedule:
+    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -31,7 +45,7 @@ jobs:
           fixture=deploy/jenkins/rehearsal/hosted
           context=$(mktemp -d)
           trap 'rm -rf -- "$context"' EXIT
-          cp "$fixture"/Dockerfile "$fixture"/init.groovy "$fixture"/pipeline.groovy "$fixture"/competitor.groovy "$context/"
+          cp "$fixture"/Dockerfile "$fixture"/plugins.txt "$fixture"/init.groovy "$fixture"/pipeline.groovy "$fixture"/competitor.groovy "$context/"
           cp scripts/jenkins/backend-handoff.groovy scripts/jenkins/backend-rehearsal.groovy "$context/"
           env -u DOCKER_CONTEXT -u DOCKER_HOST docker --host unix:///var/run/docker.sock build --pull --tag td-jenkins-controller-fixture "$context"
       - name: Exercise real queue, ACL, cancellation and lock behavior in isolation

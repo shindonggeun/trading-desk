@@ -370,6 +370,9 @@ export const api = {
   marketFutures: () => call<FuturesFlow>("/api/market/futures"),
   /** #463 공포지수 4종(VIX · CNN 공포탐욕 · VKOSPI · 암호화폐 공포탐욕), #462. */
   marketFear: () => call<FearIndex>("/api/market/fear"),
+  /** #1269 비트코인 강제 청산 합계(#1268) — 계약 초안이라 모양은 liquidations.ts 가 느슨하게 읽는다 */
+  cryptoLiquidations: (window: string, symbol = "BTC") =>
+    call<unknown>(`/api/crypto/liquidations?${new URLSearchParams({ symbol, window })}`),
   /** #254 선물 수급 기록: 날마다 마감 스냅샷 · 그날 장중 스냅샷 */
   marketFuturesDaily: (days = 20) => call<FuturesDaily>(`/api/market/futures/daily?days=${days}`),
   marketFuturesIntraday: (date?: string) =>

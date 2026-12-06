@@ -43,6 +43,7 @@ const TESTS = [
   ["push-flow-market", "loopback"],
   ["push-state", "loopback"],
   ["pwa-product", "loopback"],
+  ["quote-board-status", "loopback"],
   ["stock-social", "dev"],
   // the build: the dev server's StrictMode runs the options effect twice, and the test counts the requests
   ["us-flow-board", "build"],

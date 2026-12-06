@@ -10,7 +10,11 @@ import pytest
 from desk import latest_values as lv
 from desk import nq_fast, nq_watch
 from desk import shared_cache as sc
+from desk.auth import Auth
+from desk.db import make_engine
 from tests.test_api import OWNER, PASSWORD, _client
+
+OTHER = "latest-other@example.com"
 
 NOW = datetime(2026, 12, 4, 15, 0, 20, tzinfo=UTC)
 
@@ -137,6 +141,9 @@ def test_a_split_api_shows_the_collectors_nq_passes_without_running_them(db_url,
         raise AssertionError("the api judged NQ bars")
 
     with _client(db_url, login=False, role="api") as client:
+        engine = make_engine(db_url)
+        Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OTHER, PASSWORD)   # not the owner
+        engine.dispose()
         server = fakeredis.FakeServer()
         sync = fakeredis.FakeRedis(server=server, decode_responses=True)
         sc.use(sync, fakeredis.FakeAsyncRedis(server=server, decode_responses=True))
@@ -157,5 +164,28 @@ def test_a_split_api_shows_the_collectors_nq_passes_without_running_them(db_url,
             assert fast["note"]["checked_at"] == _iso(now)
             assert watch["note"]["source"] == "yahoo" and watch["note"]["delay_sec"] == 620
             assert "note" in rows["line_signals"] and rows["line_signals"]["note"] is None
+            # another account's status: the same public fields, nothing more
+            client.post("/api/auth/logout")
+            assert client.post("/api/auth/login", json={"username": OTHER, "password": PASSWORD}).status_code == 204
+            other = {row["name"]: row for row in client.get("/api/status").json()["jobs"]}
+            assert set(other["nq_fast"]["note"]) == {"source", "source_at", "checked_at", "delay_sec", "at", "price_at",
+                                                     "alerts", "shared"}
+            assert set(other["nq_watch"]["note"]) == {"source", "source_at", "checked_at", "delay_sec", "at",
+                                                      "price_at", "shared"}
         finally:
             sync.close()
+
+
+def test_an_extreme_offset_is_a_miss_not_an_error(redis):
+    poison = {**_fast_note(), "price_at": "0001-01-01T00:00:00+14:00"}
+    assert lv.observation("nq_fast", poison) is None
+    sc.put("latest", "nq_fast", {**lv.observation("nq_fast", _fast_note(datetime.now(UTC).replace(microsecond=0))),
+                                 "checked_at": "0001-01-01T00:00:00+14:00"}, 60)
+    assert lv.read("nq_fast") is None
+    assert lv.fill([{"name": "nq_fast", "note": None}])[0]["note"] is None
+
+
+def test_a_check_from_a_clock_run_ahead_is_not_kept(redis):
+    ahead = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
+    assert asyncio.run(lv.publish("nq_fast", _fast_note(ahead))) is None
+    assert redis.dbsize() == 0

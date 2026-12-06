@@ -69,6 +69,7 @@ from . import (
     krx,
     krx_etp,
     language,
+    latest_values,
     line_basis,
     line_signals,
     line_watch_bars,
@@ -1249,6 +1250,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                         "at": now_.isoformat(timespec="seconds"), "source": "yahoo",
                         "price_at": end.astimezone(UTC).isoformat(timespec="seconds"),
                         "delay_sec": round((now_ - end).total_seconds())}     # the bar's real end: lag included
+                    # #689 the same note, as the source / check time contract, for the api's status in a split desk
+                    await latest_values.publish("nq_watch", jobs.get("nq_watch").note)
             return nq_watch.seconds_to_next(datetime.now(UTC))
 
         async def qqq_live() -> dict:
@@ -1270,6 +1273,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 await asyncio.to_thread(app.state.market_alerts.dispatch, got)
             if nq_fast_watch.last is not None:
                 jobs.get("nq_fast").note = nq_fast_watch.last
+                await latest_values.publish("nq_fast", nq_fast_watch.last)   # #689 as nq_watch's above
             return nq_fast.TICK_SEC
 
         movers_said: set[tuple[str, str, str]] = set()     # (sector, date, rule) alerted: not read again
@@ -1921,7 +1925,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         full = sees_diagnostics(request)         # before the stamp: its DB read must not skew `now`
         response.headers.update(_RUN_READ_CACHE)  # the body differs by account
         # now to the millisecond: the browser's latency probe (#690 marketLatency.ts) sets its clock skew by it
-        body = {"now": datetime.now(UTC).isoformat(timespec="milliseconds"), "jobs": jobs.status(),
+        # #689 a job run by the collector (NQ alarms) shows its last pass from the shared tier, not this process
+        body = {"now": datetime.now(UTC).isoformat(timespec="milliseconds"), "jobs": latest_values.fill(jobs.status()),
                 "cooldowns": cooldowns()}
         if not full:
             return body

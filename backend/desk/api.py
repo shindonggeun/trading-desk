@@ -4705,7 +4705,13 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         return out
 
     _push_routes(app, engine, settings, hide_holding_alerts=protected, send_notice=send_notice)
-    _notify_routes(app, engine, settings, owners=owners, current_resources=current_resources,
+
+    async def held_tickers() -> list[str]:
+        # #1284 the owner's held tickers for the line watch: the broker's holdings list only (desk.portfolio's
+        # source, not its quotes), legacy mode only - as the holding watch (#694); kept in the watch's memory only
+        return [h.yahoo_ticker for h in await book.broker.holdings()]
+
+    _notify_routes(app, engine, settings, owners=owners, current_resources=current_resources, held_tickers=held_tickers,
                    active_session=active_session, send_notice=send_notice)
     weekly_alerts = nq_weekly_alerts.Service(
         nq_weekly_alerts.Ledger(engine, policy), prices, getattr(app.state, "notify_store", None), current_resources,
@@ -4866,6 +4872,7 @@ class LineWatchIn(BaseModel):
     timeframes: list[str] = Field(default_factory=list, max_length=len(line_signals.TIMEFRAMES))
     events: dict[str, bool] = Field(default_factory=dict, max_length=len(line_signals.EVENTS))
     rules: list[LineWatchRuleIn] | None = Field(default=None, max_length=line_signals.MAX_TICKERS)
+    holdings: bool = True       # #1284 the owner's holdings watched on their own
 
 
 class HoldingTickerIn(BaseModel):
@@ -4902,7 +4909,7 @@ NOTIFY_TEST_GAP_SEC = 5.0
 
 
 def _notify_routes(app: FastAPI, engine, settings: Settings, *, owners: AccountOwnerStore | None = None,
-                   current_resources, active_session, send_notice) -> None:
+                   current_resources, active_session, send_notice, held_tickers=None) -> None:
     """#580 Telegram beside web push (desk.notify_channels), sent through desk.notify.
 
     One set of channels for the desk (the alerts go to every account's devices, as web push does), so
@@ -5061,7 +5068,8 @@ def _notify_routes(app: FastAPI, engine, settings: Settings, *, owners: AccountO
         return send_notice(pusher, *kinds, payload=payload, user_id=owner.user_id,
                            still_owner=lambda: line_owner() == owner)
 
-    watch = line_signals.LineWatch(engine, send_notice=send_line_notice, owner_snapshot=line_owner)
+    watch = line_signals.LineWatch(engine, send_notice=send_line_notice, owner_snapshot=line_owner,
+                                   holdings_source=held_tickers if owners is None else None)
     app.state.line_watch = watch
 
     def watch_view(request: Request, ticker: str | None = None) -> dict:
@@ -5073,7 +5081,14 @@ def _notify_routes(app: FastAPI, engine, settings: Settings, *, owners: AccountO
         if not can_edit:
             config = {**line_signals.DEFAULT, "tickers": [], "timeframes": [], "rules": []}
             recent = []
+        # #1284 the holdings watched on their own: the owner's view only (another account: none, not that any exist)
+        held = watch.held_now() if can_edit and config["enabled"] and config["holdings"] else []
+        auto = line_signals.auto_rule(config)
         return {**config, "can_edit": can_edit,
+                # a ticker the setting lists (an NQ=F rule turned off too) keeps the setting's way: not "always"
+                "auto": {"always": [t for t in line_signals.AUTO_ALWAYS if t in line_signals.auto_tickers(config)],
+                         "held": held, "holdings_available": owners is None,
+                         "timeframes": auto["timeframes"], "events": auto["events"]},
                 "allowed": {"timeframes": list(line_signals.TIMEFRAMES), "events": list(line_signals.EVENTS),
                             "max_tickers": line_signals.MAX_TICKERS,
                             "sides": ["both", "support", "resistance"],

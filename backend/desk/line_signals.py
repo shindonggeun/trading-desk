@@ -13,6 +13,13 @@ the finished bars only. Just after a bar of a watched ticker · timeframe closes
   arrives at a long support (high at a long resistance) and its close holds: "장기 지지 시험" - or its
   second close beyond it confirms the break. Read once the daily bar has ended.
 
+#1284 the watched tickers are the setting's plus, on their own, the owner's holdings (``holdings``, default on -
+read from the broker's holdings list only, refreshed every HELD_REFRESH_SEC, kept in this process's memory and
+shown to the owner only) and NQ=F (AUTO_ALWAYS). Those take the common timeframes and events (under per-ticker
+rules: 1-hour touches - auto_rule), both sides, and stop at DAILY_MAX - AUTO_RESERVE a day.
+A holding's alert carries the ticker, the timeframe and the line only - no quantity, average or return (#694).
+NQ=F's resistance says to be careful of chasing (CAUTION).
+
 What goes out is gated: the watch is off until the owner turns it on (``line_watch``, default off);
 the same line · signal goes once a KST day; a ticker · timeframe · kind of signal waits COOLDOWN_MIN
 (or COOLDOWN_BARS bars) before the next; at most DAILY_MAX a day, PER_TICKER_MAX of them per ticker.
@@ -28,6 +35,7 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import blake2s
+from itertools import chain
 from urllib.parse import quote
 
 from sqlalchemy import and_, desc, insert, or_, select, update
@@ -59,7 +67,14 @@ IDLE_SEC = 15 * 60         # the longest wait when no bar is trading (a closed m
 TICK_SEC = 30
 PASS_MAX = 20              # market data reads in one pass; the rest wait for the next (a 4-hour mark makes all due)
 DEFAULT = {"enabled": False, "tickers": ["NQ=F"], "timeframes": ["60m"],
-           "events": {e: True for e in EVENTS}, "rules": None}
+           "events": {e: True for e in EVENTS}, "rules": None, "holdings": True}
+AUTO_ALWAYS = ("NQ=F",)    # #1284 watched with the watch on, whatever the setting lists
+MAX_HELD = 20              # holdings taken into the watch at most
+AUTO_RESERVE = 4           # of DAILY_MAX, kept for the tickers the owner chose: the auto ones stop at DAILY_MAX - this
+HELD_STALE_SEC = 60 * 60   # failed reads this long (a broker 403 after an IP change): the last list is dropped
+HELD_REFRESH_SEC = 5 * 60  # the holdings list read again (a sale leaves the watch on the next read)
+CAUTION = {"NQ=F": " · 추격 매수 조심"}            # #1284 said after a resistance's "지켜볼 자리"
+_CAUTION_RULES = {"touch_resistance", "long_resistance"}
 NO_ADVICE = "※ 매수 · 매도 추천이 아닙니다"
 # #613 a line's edge is thin (#679: long supports 40% against 35-36%): every line signal is "참고" - the
 # title says it and it goes out under tone_neutral, so a device or channel taking warnings only skips it
@@ -214,7 +229,10 @@ def text(sig: dict, ticker: str, tf: str, rates: dict) -> tuple[str, str]:
     """(title, body) of a signal: what happened and what to watch / the line, the price, the past rate /
     the short-bar warning / no advice."""
     tf_ko = _TF_KO[tf]
-    title = f"{_ICON[sig['rule']]} · {REFERENCE} | {ticker} {tf_ko} — {_SAY[sig['rule']].format(line=sig['line'])}"
+    say = _SAY[sig["rule"]].format(line=sig["line"])
+    if sig["rule"] in _CAUTION_RULES:
+        say += CAUTION.get(ticker, "")
+    title = f"{_ICON[sig['rule']]} · {REFERENCE} | {ticker} {tf_ko} — {say}"
     gap = (sig["price"] / sig["line_price"] - 1) * 100
     price_label = "관측가" if sig.get("closed_at") else "지금"
     lines = [f"선 {_fmt(sig['line_price'])} · {price_label} {_fmt(sig['price'])} ({gap:+.2f}%)", _rate_line(sig, rates)]
@@ -284,7 +302,8 @@ def clean(body: dict) -> dict:
             if line_watch_bars.market_of(ticker) is None:
                 raise ValueError(f"unsupported_market: {ticker}")
     return {"enabled": bool(body.get("enabled")), "tickers": tickers, "timeframes": tfs,
-            "events": _events(body.get("events") or {}), "rules": rules}
+            "events": _events(body.get("events") or {}), "rules": rules,
+            "holdings": bool(body.get("holdings", True))}
 
 
 def _selected(sig: dict, events: dict, side: str) -> bool:
@@ -293,7 +312,7 @@ def _selected(sig: dict, events: dict, side: str) -> bool:
     return side == "both" or (sig["rule"] in _RESISTANCE) == (side == "resistance")
 
 
-def admit(sig: dict, ticker: str, tf: str, today: list[dict], before: list[dict] = ()) -> bool:
+def admit(sig: dict, ticker: str, tf: str, today: list[dict], before: list[dict] = (), *, auto: bool = False) -> bool:
     """Whether ``sig`` goes out given the KST day's signals sent so far (``before``: the day before's,
     for the cooldown across midnight only)."""
     if any(r["ticker"] == ticker and r["timeframe"] == tf and r["rule"] == sig["rule"] and r["line_id"] == sig["line_id"]
@@ -304,7 +323,7 @@ def admit(sig: dict, ticker: str, tf: str, today: list[dict], before: list[dict]
     if any(r["ticker"] == ticker and r["timeframe"] == tf and r["event"] == sig["event"]
            and abs(at - datetime.fromisoformat(r["at"])) < gap for r in [*before, *today]):
         return False
-    if len(today) >= DAILY_MAX:
+    if len(today) >= DAILY_MAX - (AUTO_RESERVE if auto else 0):   # #1284 the owner's own keep AUTO_RESERVE
         return False
     return sum(1 for r in today if r["ticker"] == ticker) < PER_TICKER_MAX
 
@@ -356,8 +375,16 @@ class LineWatch:
     """The watch setting (one row of line_watch) and the signals sent (line_signals). A signal is kept
     before it is sent and never sent again: at most once, even if the process stops in between."""
 
-    def __init__(self, engine: Engine, clock=lambda: datetime.now(UTC), *, send_notice=None, owner_snapshot=None) -> None:
+    def __init__(self, engine: Engine, clock=lambda: datetime.now(UTC), *, send_notice=None, owner_snapshot=None,
+                 holdings_source=None) -> None:
         self.engine = engine
+        # #1284 an async callable giving the owner's held tickers (the broker's list only - no quote, no quantity);
+        # None (protected mode, tests): no holding is watched on its own
+        self.holdings_source = holdings_source
+        self._held: list[str] = []
+        self._held_at: datetime | None = None
+        self._held_ok_at: datetime | None = None
+        self.auto: set[str] = set()     # the tickers of the last pass taken on their own (their own daily budget)
         self.send_notice = send_notice
         self.owner_snapshot = owner_snapshot
         self.clock = clock
@@ -380,6 +407,34 @@ class LineWatch:
                 conn.execute(insert(line_watch).values(id=1, body=value, updated_at=now()))
         self._due.clear()
         return self.settings()
+
+    def held_now(self) -> list[str]:
+        """The holdings watched on their own as of the last read (the owner's view only - never a shared tier)."""
+        return list(self._held)
+
+    def forget_held(self) -> None:
+        self._held, self._held_at, self._held_ok_at = [], None, None
+
+    async def held(self, cfg: dict) -> list[str]:
+        """#1284 the owner's held tickers, read again every HELD_REFRESH_SEC; a failed read keeps the last list."""
+        if not cfg.get("holdings", True) or self.holdings_source is None:
+            self.forget_held()
+            return []
+        at = self.clock()
+        if self._held_at is not None and at - self._held_at < timedelta(seconds=HELD_REFRESH_SEC):
+            return list(self._held)
+        try:
+            got = await self.holdings_source()
+        except Exception as exc:  # noqa: BLE001 - the type only: a broker's message can carry its reply
+            log.info("line watch holdings read failed: %s", type(exc).__name__)
+            self._held_at = at - timedelta(seconds=HELD_REFRESH_SEC - IDLE_SEC)   # try again after IDLE_SEC
+            if self._held_ok_at is None or at - self._held_ok_at >= timedelta(seconds=HELD_STALE_SEC):
+                self._held = []                # a sale in a long outage must not stay watched
+            return list(self._held)
+        # a market the watch reads (desk.line_watch_bars); past MAX_HELD the rest wait (by code: KR first)
+        self._held = sorted({t for t in got if isinstance(t, str) and line_watch_bars.market_of(t)})[:MAX_HELD]
+        self._held_at = self._held_ok_at = at
+        return list(self._held)
 
     def recent(self, limit: int = 20, *, owner: SignalOwner | None = None) -> list[dict]:
         stmt = select(line_signals).order_by(desc(line_signals.c.id)).limit(limit)
@@ -445,7 +500,8 @@ class LineWatch:
         seen = min(at, datetime.fromisoformat(fetched_at) - timedelta(seconds=FETCH_SLACK_SEC)) if fetched_at else at
         cfg = cfg or self.settings()
         self._schedule(ticker, tf, bars, at, seen)
-        found = [s for s in detect(bars, tf, seen) if cfg["events"].get(s["event"], False)]
+        events = auto_rule(cfg)["events"] if ticker in self.auto else cfg["events"]   # #1284
+        found = [s for s in detect(bars, tf, seen) if events.get(s["event"], False)]
         if not found:
             return []
         index = next(i for i in range(len(bars) - 1, -1, -1) if bars[i]["at"] == found[0]["at"])
@@ -487,7 +543,8 @@ class LineWatch:
                     if expected_settings is not None and _read_settings(conn, lock=True) != expected_settings:
                         self._due.clear()
                         break
-                    if not admit(sig, ticker, tf, self._day(conn, day), self._earlier(conn, day, tf)):
+                    if not admit(sig, ticker, tf, self._day(conn, day), self._earlier(conn, day, tf),
+                                 auto=ticker in self.auto):
                         continue
                     inserted = conn.execute(insert(line_signals).values(
                         trade_date=day, ticker=ticker, timeframe=tf, event=sig["event"], rule=sig["rule"],
@@ -508,6 +565,13 @@ class LineWatch:
         return sent
 
 
+def auto_tickers(cfg: dict, held: list[str] = ()) -> list[str]:
+    """#1284 the tickers watched on their own: NQ=F, then the holdings - those the setting does not list already
+    (a ticker it lists, a rule turned off too, keeps the setting's way)."""
+    listed = set(cfg["tickers"]) if cfg["rules"] is None else {r["ticker"] for r in cfg["rules"]}
+    return [t for t in dict.fromkeys([*AUTO_ALWAYS, *held]) if t not in listed]
+
+
 def _work(cfg: dict):
     if cfg["rules"] is None:
         fallback = {"events": cfg["events"], "side": "both"}
@@ -521,16 +585,36 @@ def _work(cfg: dict):
                 yield rule["ticker"], tf, rule, True
 
 
+def auto_rule(cfg: dict) -> dict:
+    """#1284 how a ticker taken on its own is watched: the common timeframes and events the screen shows in
+    common mode; under per-ticker rules (the common ones hidden there) the default 1-hour bars, touches only."""
+    if cfg["rules"] is None:
+        return {"timeframes": cfg.get("timeframes") or DEFAULT["timeframes"],
+                "events": cfg.get("events") or DEFAULT["events"], "side": "both"}
+    return {"timeframes": list(DEFAULT["timeframes"]), "events": {e: e == "touch" for e in EVENTS}, "side": "both"}
+
+
+def _auto_work(cfg: dict, auto: list[str]):
+    rule = auto_rule(cfg)
+    for ticker in auto:
+        for tf in rule["timeframes"]:
+            yield ticker, tf, rule, tf not in channels.TIMEFRAMES
+
+
 async def run_pass(watch: LineWatch, prices, pusher) -> int:
     """Read at most PASS_MAX due frames. A missing/uncertain bar never falls back to an older signal."""
     owner = await asyncio.to_thread(watch.owner_snapshot) if watch.owner_snapshot is not None else None
     if watch.owner_snapshot is not None and owner is None:
+        watch.forget_held()
         return 0
     cfg = await asyncio.to_thread(watch.settings)
     if not cfg["enabled"]:
+        watch.forget_held()
         return 0
+    auto = auto_tickers(cfg, await watch.held(cfg))
+    watch.auto = set(auto)
     sent = reads = 0
-    for ticker, tf, rule, verified in _work(cfg):
+    for ticker, tf, rule, verified in chain(_work(cfg), _auto_work(cfg, auto)):
         if reads >= PASS_MAX:
             break
         if not watch.due(ticker, tf):

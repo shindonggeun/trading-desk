@@ -31,6 +31,12 @@ FRAMES = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _only_the_rules(monkeypatch):
+    # #1284 NQ=F and the holdings watched on their own: test_line_signals · test_line_watch_holdings
+    monkeypatch.setattr(line_signals, "auto_tickers", lambda cfg, held=(): [])
+
+
 def _stamp(day, time):
     return datetime.fromisoformat(f"{day}T{time}:00+00:00")
 

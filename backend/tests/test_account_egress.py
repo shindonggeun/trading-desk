@@ -169,6 +169,9 @@ def _seed(mode, client, engine) -> str:
     client.get("/api/review")
     if mode == "legacy":
         assert client.put("/api/holding-watch", json={"tickers": {HELD: {"max_loss_pct": 7}}}).status_code == 200
+        # #1284 the line watch takes the holdings on its own: its last read of them shows to the owner only
+        assert client.put("/api/notify/line-watch", json={"enabled": True}).status_code == 200
+        client.app.state.line_watch._held = [HELD]
     client.app.state.holding_watch.last = {HELD: {"ticker": HELD, "average_price": AVERAGE, "stop": 29000.0}}
     alert_time = "10:00:00" if mode == LEGACY else "10:01:00"
     with engine.begin() as conn:
@@ -221,6 +224,8 @@ def _assert_second_account_exits(mode, client, run_id):
 
 def test_a_second_account_gets_no_account_data_on_any_path(desk):
     mode, client, engine = desk
+    # #1284 the line watch reads the holdings list in legacy only (as the holding watch); protected: never
+    assert (client.app.state.line_watch.holdings_source is None) == (mode == PROTECTED)
     _assert_second_account_exits(mode, client, _seed(mode, client, engine))
 
 
@@ -229,7 +234,7 @@ OWNER_SEES = {
     "legacy": {"GET /api/portfolio", "GET /api/review", "GET /api/review?days=180", "GET /api/runs",
                "GET /api/runs?size=100", "GET /api/runs/{run}", "GET /api/runs/{run}/events",
                "GET /api/runs/{run}/stream", f"GET /api/alerts/today?date={TODAY}", "GET /api/holding-watch",
-               "CHAT recent_runs", "GET /api/paper/trades"},
+               "GET /api/notify/line-watch", "CHAT recent_runs", "GET /api/paper/trades"},
     "protected": {"GET /api/portfolio", "GET /api/runs", "GET /api/runs?size=100", "GET /api/runs/{run}",
                   "GET /api/runs/{run}/events", "GET /api/runs/{run}/stream"},
 }

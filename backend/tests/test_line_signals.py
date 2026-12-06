@@ -354,4 +354,7 @@ def test_a_pass_reads_at_most_pass_max_and_survives_a_failure(watch, monkeypatch
     assert len(asked) == line_signals.PASS_MAX and ("T1", "5m") in asked     # T0 failed, the rest went on
     assert not watch.due("T0", "5m")                                         # the failed one waits IDLE_SEC
     asyncio.run(line_signals.run_pass(watch, Prices(), None))
-    assert len(asked) == 6 * len(channels.TIMEFRAMES)                       # the rest on the next pass
+    assert len(asked) == 2 * line_signals.PASS_MAX                         # the rest on the next passes,
+    asyncio.run(line_signals.run_pass(watch, Prices(), None))
+    # NQ=F (#1284 watched on its own) after the setting's tickers
+    assert len(asked) == 7 * len(channels.TIMEFRAMES) and asked[-1] == ("NQ=F", "1d")

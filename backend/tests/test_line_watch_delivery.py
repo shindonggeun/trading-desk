@@ -30,6 +30,12 @@ def _equity_sessions(first, days, open_at, zone):
             yield datetime.combine(day, open_at, zone).astimezone(UTC)
 
 
+@pytest.fixture(autouse=True)
+def _only_the_rules(monkeypatch):
+    # #1284 NQ=F and the holdings watched on their own: test_line_signals · test_line_watch_holdings
+    monkeypatch.setattr(line_signals, "auto_tickers", lambda cfg, held=(): [])
+
+
 def _windows(ticker):
     """Fixed session fixtures independent of the watcher calendar and clock."""
     if ticker == "NQ=F":

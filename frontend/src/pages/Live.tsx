@@ -146,7 +146,7 @@ export default function Live() {
           <button type="submit" disabled={!pick.ticker.trim()}>추가</button>
         </form>
       </div>
-      <QuoteBoard watch={tabs} selected={shown?.ticker} onPick={pickTile}
+      <QuoteBoard watch={tabs} pending={list === null} selected={shown?.ticker} onPick={pickTile}
         // 봉 · 추정 보기에선 1분 흐름이 없으니 시세판 값(장외면 추정가)으로 도달 알림을 이어 간다
         onPrice={(t, p) => { if (view === "bars" && tab && sameTicker(t, tab.ticker)) setTick({ ticker: tab.ticker, price: p }); }} />
       {favError && <p className="error small">{favError}</p>}

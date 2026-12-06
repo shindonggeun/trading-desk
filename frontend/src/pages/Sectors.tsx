@@ -10,6 +10,7 @@ import SectorMoversCard from "../components/SectorMoversCard";
 import SectorNews from "../components/SectorNews";
 import PositioningView, { CreditSummary, positioningBadges } from "../components/PositioningView";
 import { price, time } from "../format";
+import { boardStatus, boardStatusText, boardStatusTitle, failureReason, type BoardFailure } from "../quoteBoardStatus";
 import { byAsked, sameTicker } from "../ticker";
 import { isFullRun } from "../runRead";
 import type { BoardItem, CreditView, DeskConfig, Positioning, Run, Sector } from "../types";
@@ -218,7 +219,7 @@ export default function Sectors() {
   const [editing, setEditing] = useState(false);
   const [creating, setCreating] = useState("");
   const [sheet, setSheet] = useState<string | null>(null);
-  const [updated, setUpdated] = useState<string | null>(null);
+  const [failure, setFailure] = useState<BoardFailure | null>(null);
 
   // 칩 줄을 위 메뉴(휴대폰에선 두 줄, 고정) 바로 밑에 붙이려고 메뉴 높이를 CSS 로 넘긴다(대시보드와 같은 방식)
   useLayoutEffect(() => {
@@ -253,9 +254,12 @@ export default function Sectors() {
   useLivePoll(key ? `board:${key}` : null, () => api.board(key.split(",")), BOARD_POLL_MS, {
     onData: (r) => {
       setItems((cur) => ({ ...cur, ...byAsked(key.split(","), r.items) }));
-      setUpdated(new Date().toISOString());
+      setFailure(null);
     },
+    // #1287 첫 응답 전 실패도 머리 줄이 말한다(예전엔 onError 가 없어 "불러오는 중" 에 멈췄다)
+    onError: (e) => setFailure({ at: new Date().toISOString(), reason: failureReason(e) }),
   }, liveSpec);
+  useEffect(() => setFailure(null), [key]);
 
   // 공매도 · 옵션: 미국 종목만, 15분마다
   // #626 미국 종목 포지셔닝은 15분마다(가려진 탭은 쉬고, 다시 보이면 건너뛴 차례를 바로)
@@ -282,6 +286,8 @@ export default function Sectors() {
     return [...list].sort((a, b) => by[sort](a) - by[sort](b) || a.i - b.i);
   }, [sector, items, pos, sort]);
 
+  // #1287 시세판 · 즐겨찾기와 같은 머리 줄 규칙(quoteBoardStatus.ts)
+  const status = boardStatus(tickers, items, failure);
   const changes = rows.map((r) => r.it?.change_pct);
   const avgChange = mean(changes);
   const up = changes.filter((c) => (c ?? 0) > 0).length;
@@ -367,7 +373,8 @@ export default function Sectors() {
               <button key={s.id} type="button" className={`chip${sort === s.id ? " chip-on" : ""}`} aria-pressed={sort === s.id}
                 onClick={() => setSort(s.id)}>{s.label}</button>
             ))}
-            <span className="muted small">{updated && rows.some((r) => r.it) ? `${time(updated)} 갱신` : "불러오는 중"}</span>
+            <span className={`small qb-status ${status.kind === "failed" ? "error" : "muted"}`} data-status={status.kind}
+              title={boardStatusTitle(status)}>{boardStatusText(status, time)}</span>
           </div>
           {rows.length === 0 ? (
             <p className="empty-state">이 섹터에 종목이 없습니다. 편집에서 종목을 추가하세요.</p>

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { askedOf, byAsked } from "../ticker";
 import { price, time } from "../format";
@@ -10,7 +10,7 @@ import { agoText, BOARD_POLL_MS, boardLive } from "../boardLive";
 import { useNow } from "../poll";
 import LiveBadge from "./LiveBadge";
 import { splitView } from "../changeSplit";
-import { boardStatus, boardStatusText, failureReason, type BoardFailure } from "../quoteBoardStatus";
+import { boardStatus, boardStatusText, boardStatusTitle, failureReason, type BoardFailure, type BoardStatus } from "../quoteBoardStatus";
 
 export type BoardTicker = { ticker: string; name?: string };
 
@@ -110,8 +110,10 @@ function Tile({ it, name, on, onPick, now }: { it: BoardItem | undefined; name: 
  * 시세판(#124): 관심 종목 타일 — 장중엔 실시간, 장 마감 · 주말엔 바이낸스 무기한으로 낸 추정가.
  * 주말 · 모든 관심 종목이 장 마감이면 "주말 추정" 묶음이 위에 뜬다(접기 · 빼기 기억). 실시간 · 추정 모두 시장 스트림으로 받고, 스트림이 없으면 10초마다 다시 읽는다(#1000).
  */
-export default function QuoteBoard({ watch, selected, onPick, onPrice }: {
+export default function QuoteBoard({ watch, pending = false, selected, onPick, onPrice }: {
   watch: BoardTicker[];
+  /** #1287 관심 종목(즐겨찾기)을 아직 받는 중 — 그동안 빈 목록은 "볼 종목 없음" 이 아니라 "불러오는 중" */
+  pending?: boolean;
   selected: string | undefined;
   onPick: (t: BoardTicker) => void;
   /** 읽을 때마다 종목별 가격(실시간 또는 추정) */
@@ -160,6 +162,9 @@ export default function QuoteBoard({ watch, selected, onPick, onPrice }: {
     onError: (e) => setFailure({ at: new Date().toISOString(), reason: failureReason(e) }),
   }, liveSpec);
 
+  // #1287 묶음이 바뀌면 앞 묶음의 실패는 지운다 — 새 요청이 도는 동안 옛 "불러오지 못함" 이 남지 않게
+  useEffect(() => setFailure(null), [key]);
+
   const flipBundle = () => {
     save(OPEN_KEY, !bundleOpen);
     setBundleOpen(!bundleOpen);
@@ -174,14 +179,15 @@ export default function QuoteBoard({ watch, selected, onPick, onPrice }: {
     setBundle(WEEKEND_DEFAULT);
   };
   // Cache rows across subscription changes, but report the state of the current board only (#1287 quoteBoardStatus.ts).
-  const status = boardStatus(tickers, items, failure);
+  const status: BoardStatus = pending && !tickers.length ? { kind: "loading" } : boardStatus(tickers, items, failure);
 
   return (
     <section className="card quote-board" aria-label="시세판">
       <div className="qb-head">
         <h2>시세판</h2>
         {tickers.length > 0 && <LiveBadge channel="quote" keys={tickers} on={boardPoll.live} />}
-        <span className={`small qb-status ${status.kind === "failed" ? "error" : "muted"}`} data-status={status.kind}>
+        <span className={`small qb-status ${status.kind === "failed" ? "error" : "muted"}`} data-status={status.kind}
+          title={boardStatusTitle(status)}>
           {boardStatusText(status, time)}
         </span>
         <LongShortToggle shown={lsShown} onFlip={flipLs} />

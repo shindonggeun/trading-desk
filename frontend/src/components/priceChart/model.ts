@@ -189,7 +189,6 @@ export function fillBar(f: ReviewRow, rows: { key: Key; day?: string }[], intrad
 }
 
 export const isKorean = (ticker: string) => /\.(KS|KQ)$/i.test(ticker);
-export const baseCode = (ticker: string) => ticker.split(".")[0].toUpperCase();
 export const KST_SEC = 9 * 3600;
 
 /** 봉 시각(UTC) → 한국 날짜. 국장 자정(KST) · 미장 자정(ET) 모두 그 거래일 날짜가 된다. */

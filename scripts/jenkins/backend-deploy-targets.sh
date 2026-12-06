@@ -72,10 +72,20 @@ classify_commit() {
   [[ $sha == "$commit" && $parent =~ ^[0-9a-f]{40}$ && -z $extra ]] || finish all ambiguous-history
   git diff --no-ext-diff --name-only --no-renames -z "$parent" "$commit" -- > "$paths" 2>/dev/null || finish all history-unavailable
   while IFS= read -r -d '' path; do
-    # Keep the exact role-only paths in sync with .github/labeler.yml.
+    # Keep the exact role-only paths in sync with .github/labeler.yml (checked by
+    # backend-deploy-targets.test.sh and backend/tests/test_role_exclusive_paths.py).
     case "$path" in
-      docs/*|frontend/*) ;;
+      # backend/tests/ is not in the image (backend.Dockerfile.dockerignore): no role runs it.
+      docs/*|frontend/*|backend/tests/*) ;;
+      # #1227 api: route handlers (screens) and the prewarm job only - backend/tests/test_role_exclusive_paths.py
       backend/desk/prewarm.py) required[api]=1 ;;
+      backend/desk/chart_memos.py) required[api]=1 ;;
+      backend/desk/daily_resistance.py) required[api]=1 ;;
+      backend/desk/earnings_preview.py) required[api]=1 ;;
+      backend/desk/line_basis.py) required[api]=1 ;;
+      backend/desk/market_watchboard.py) required[api]=1 ;;
+      backend/desk/regime.py) required[api]=1 ;;
+      backend/desk/review.py) required[api]=1 ;;
       backend/desk/nq_fast.py) required[collector]=1 ;;
       backend/desk/events.py) required[analyst]=1 ;;
       backend/desk/migrations/*) fallback=migration ;;

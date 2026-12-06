@@ -35,6 +35,26 @@ printf '\n%s' "${FAKE_GITHUB_STATUS:-200}"
 CURL
 chmod +x "$tmp/bin/docker" "$tmp/bin/curl"
 
+# #1227 the role-only paths: .github/labeler.yml and the selector list the same files for the same role
+# (backend/tests/test_role_exclusive_paths.py checks the list against the code's imports).
+role_paths() {
+  local role=$1
+  sed -n "/^backend-$role:/,/all-globs-to-any-file/p" "$root/.github/labeler.yml" |
+    grep -oE 'backend/desk/[A-Za-z0-9_]+\.py' | sort -u
+}
+selector_paths() {
+  grep -oE "^ *backend/desk/[A-Za-z0-9_]+\.py\) required\[$1\]=1" "$root/scripts/jenkins/backend-deploy-targets.sh" |
+    grep -oE 'backend/desk/[A-Za-z0-9_]+\.py' | sort -u
+}
+for role in api collector analyst; do
+  test -n "$(role_paths "$role")"
+  diff <(role_paths "$role") <(selector_paths "$role")
+done
+diff <(for role in api collector analyst; do role_paths "$role"; done | sort) \
+  <(sed -n '/&shared-paths/,/^$/p' "$root/.github/labeler.yml" | grep -oE "'!backend/desk/[A-Za-z0-9_]+\.py'" |
+    grep -oE 'backend/desk/[A-Za-z0-9_]+\.py' | sort)
+grep -qF "'!backend/tests/**'" "$root/.github/labeler.yml"
+
 cd "$tmp/repo"
 git init -q -b develop
 git config user.email 'fixture@example.invalid'
@@ -230,6 +250,37 @@ change backend/desk/events.py
 pr "$commit" "$commit" 20 '["backend-analyst"]'
 export FAKE_API=$nonancestor
 expect all baseline-unverified
+
+new_case
+change backend/tests/test_api.py
+expect none no-pending-roles
+test ! -s "$tmp/requests"
+
+new_case
+change backend/desk/daily_resistance.py
+first_commit=$commit
+change backend/tests/test_daily_resistance.py
+change backend/desk/market_watchboard.py
+pr "$first_commit" "$commit" 24 '["backend-api"]'
+pr "$commit" "$commit" 24 '["backend-api"]'
+expect api merged-pr-labels
+grep -qF '#24:backend-api' "$tmp/stderr"
+
+new_case
+change backend/desk/regime.py
+pr "$commit" "$commit" 25 '["backend-collector"]'
+expect all missing-role-label
+
+new_case
+change backend/desk/review.py
+review_commit=$commit
+change backend/desk/events.py
+pr "$review_commit" "$commit" 26 '["backend-analyst"]'
+pr "$commit" "$commit" 26 '["backend-analyst"]'
+expect all missing-role-label
+pr "$review_commit" "$commit" 26 '["backend-analyst","backend-api"]'
+pr "$commit" "$commit" 26 '["backend-analyst","backend-api"]'
+expect api,analyst merged-pr-labels
 
 new_case
 change unknown-root-runtime-file

@@ -100,11 +100,28 @@ develop 에 커밋이 연달아 들어오면 앞 빌드는 실패가 아니라 *
 
 develop push CI는 배포용 결과를 내기 전에 머지 PR에 `backend-api`, `backend-collector`,
 `backend-analyst`를 [라벨 규칙](../.github/labeler.yml)에 따라 동기화한다.
-초기 전용 경로는 각 역할이 실제로 실행하는 `backend/desk/prewarm.py`, `backend/desk/nq_fast.py`,
-`backend/desk/events.py`다. `docs/`와 `frontend/`는 백엔드 선택 대상에서 제외한다. 그 밖의
-경로는 모두 공용으로 분류한다. `desk/api.py`·`settings.py`·`db.py`·`roles.py`,
-Alembic 리비전, 의존성, Dockerfile·Compose·배포 스크립트 변경은 세 역할에 적용한다.
-전용 경로를 추가할 때 호출처를 확인하고 라벨 규칙과 배포 선택기를 함께 갱신한다.
+세 역할은 같은 `desk.api:create_app` 을 띄우므로 모듈은 어디서나 import 된다. 전용 경로는
+**그 역할에서만 실행되는** 모듈이다(#1227). 요청은 api 컨테이너만 받고(collector · analyst 는
+127.0.0.1 의 health 확인뿐), 백그라운드 작업은 `desk/roles.py` 가 정한 역할에서만 돈다.
+
+| 역할 | 전용 경로(`backend/desk/`) | 근거 |
+|------|---------------------------|------|
+| api | `prewarm.py` | prewarm 작업(api) · `GET /api/status` (#965) |
+| api | `chart_memos.py` · `daily_resistance.py` · `earnings_preview.py` · `line_basis.py` · `market_watchboard.py` · `regime.py` · `review.py` | 화면 전용: `desk.api` 만 import 하고 라우트 핸들러(또는 라우트에서만 부르는 도우미 · `include_router`)에서만 쓴다 (#1227) |
+| collector | `nq_fast.py` | nq_fast 작업(collector) (#965) |
+| analyst | `events.py` | run 의 `StateDiffer`(runner), run 은 analyst 가 실행 (#965) |
+
+- `backend/tests/` 는 이미지에 들어가지 않으므로(`backend.Dockerfile.dockerignore`) `docs/`·`frontend/`와
+  같이 백엔드 선택 대상에서 제외한다. 모듈과 시험을 함께 고친 PR 도 그 모듈의 역할만 배포된다.
+- 그 밖의 경로는 모두 공용이다. `desk/api.py`·`settings.py`·`db.py`·`roles.py`, Alembic 리비전,
+  의존성, Dockerfile·Compose·배포 스크립트, 그리고 기동 때 `create_app` 이 직접 만드는 객체 · 미들웨어 ·
+  여러 역할이 읽는 공유 캐시나 스냅숏 파일을 다루는 모듈은 세 역할에 적용한다(잘못 넓히면 바뀐 코드가 그 역할에만
+  배포되지 않는다 — 공용이 안전한 기본값).
+- 표의 정본은 `backend/tests/test_role_exclusive_paths.py` 의 `ROLE_ONLY` 다. 이 시험은 전용 모듈을 다른 모듈이
+  새로 import 하거나 `desk.api` 가 화면 밖(기동 코드 · 작업 · 함수 안 import)에서 쓰면 실패한다.
+  [라벨 규칙](../.github/labeler.yml)과 배포 선택기(`scripts/jenkins/backend-deploy-targets.sh`)의 목록이 서로,
+  또 표와 같은지는 이 시험과 `scripts/tests/backend-deploy-targets.test.sh` 가 함께 확인한다. 전용 경로를 더할 때는
+  세 곳을 같이 고친다.
 
 1. 상위 잡은 대상 커밋의 CI와 밀림 검사를 통과한 뒤 호스트 펜스 안에서 세 컨테이너의
    OCI 커밋 라벨을 읽는다. 역할별 운영 커밋부터 대상 커밋까지 확인하므로, 밀린 빌드나

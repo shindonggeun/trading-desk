@@ -45,8 +45,8 @@ function MetricCard({ label, metric, format, children }: {
   const heading = useId();
   const latest = metric.latest;
   const status = metricStatus[metric.status];
-  // #1290 원천이 아직 없으면(출처 · 값 모두 없음) "결측" 대신 이유를 — 원천 연결은 #1034
-  const noSource = !latest && !metric.source;
+  // #1290 원천이 아직 연결되지 않았으면(서버 pending) "결측" 대신 이유를 — 원천 연결은 #1034. 파일 손상은 결측 + 사유 그대로
+  const noSource = !latest && metric.pending === true;
   return (
     <article className="diagnosis-metric" aria-labelledby={heading}>
       <div className="diagnosis-metric-head">

@@ -125,6 +125,7 @@ try {
     assert.match(await breadth.innerText(), /갱신 지연[\s\S]*합성 미국 지수 표본/);
     assert.doesNotMatch(await section.innerText(), /합성 KRX 표본/);
     assert.match(await pbr.innerText(), /미제공[\s\S]*승인된 PBR 원천이 없습니다/);
+    assert.match(await pbr.innerText(), /원천 준비 중[\s\S]*#1034/);                     // #1290 "결측" 대신 이유
     assert.equal(await breadth.locator("svg").count(), 1);
     assert.equal(await pbr.locator("svg").count(), 0);
 

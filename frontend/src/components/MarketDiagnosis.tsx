@@ -45,6 +45,8 @@ function MetricCard({ label, metric, format, children }: {
   const heading = useId();
   const latest = metric.latest;
   const status = metricStatus[metric.status];
+  // #1290 원천이 아직 없으면(출처 · 값 모두 없음) "결측" 대신 이유를 — 원천 연결은 #1034
+  const noSource = !latest && !metric.source;
   return (
     <article className="diagnosis-metric" aria-labelledby={heading}>
       <div className="diagnosis-metric-head">
@@ -52,17 +54,20 @@ function MetricCard({ label, metric, format, children }: {
         {status && <span className="diagnosis-warning small">{status}</span>}
       </div>
       <div className="diagnosis-point-value">
-        <strong className="diagnosis-value">{valueOrMissing(latest?.value ?? null, format)}</strong>
+        {noSource
+          ? <strong className="diagnosis-value diagnosis-value-pending">원천 준비 중</strong>
+          : <strong className="diagnosis-value">{valueOrMissing(latest?.value ?? null, format)}</strong>}
         {latest?.partial && <span className="diagnosis-warning small">진행 중인 주</span>}
       </div>
       {metric.interpretation && <p>{metric.interpretation}</p>}
+      {noSource && <p className="small">이 지표의 데이터 원천을 연결하는 중이에요(#1034). 연결되면 값과 추이 그래프가 여기에 채워져요.</p>}
       {metric.reason && <p className="muted small">{metric.reason}</p>}
       <dl className="diagnosis-meta small">
         <div><dt>출처</dt><dd>{metric.source || "미제공"}</dd></div>
         <div><dt>마지막 기준일</dt><dd>{latest?.as_of ? <time dateTime={latest.as_of}>{latest.as_of}</time> : "—"}</dd></div>
       </dl>
       {children}
-      <details className="small muted"><summary>집계 방식</summary><p>{metric.method}</p></details>
+      {metric.method && <details className="small muted"><summary>집계 방식</summary><p>{metric.method}</p></details>}
     </article>
   );
 }

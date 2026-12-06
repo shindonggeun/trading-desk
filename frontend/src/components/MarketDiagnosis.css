@@ -36,6 +36,7 @@
   background: var(--surface);
 }
 .diagnosis-value { font-size: var(--fs-xl); }
+.diagnosis-value-pending { font-size: var(--fs-l); color: var(--muted); }   /* #1290 원천 연결 전: 숫자 자리에 이유 */
 .diagnosis-warning { color: var(--warn); }
 .diagnosis-meta, .diagnosis-figures {
   display: flex;

@@ -28,6 +28,8 @@ const SCENARIOS = {
   failed: { favorites: ["NVDA"], status: "failed", text: /불러오지 못함 — 서버에서 오류가 났습니다\./ },
   "no-watch": { favorites: [], status: "idle", text: /^볼 종목 없음$/ },
   ok: { favorites: ["NVDA"], status: "updated", text: /갱신$/ },
+  // 값을 받은 뒤 실패: 마지막 값의 시각 + 실패 꼬리, 사유는 툴팁
+  "stale-fail": { favorites: ["NVDA"], status: "updated", text: /갱신 · .+ 갱신 실패 — 마지막 값$/, title: "서버에서 오류가 났습니다." },
 };
 assert.ok(!only || SCENARIOS[only], "Unknown quote-board-status scenario");
 
@@ -37,9 +39,11 @@ const server = await startFixturePreview(Number(portArg ?? 15470), (req, res, ur
   if (url.pathname === "/api/favorites") return fixtureJson(res, state.favorites.map((ticker) => ({ ticker, name: ticker })));
   if (url.pathname === "/api/estimates") {
     state.requests += 1;
-    if (state.name === "failed") return fixtureJson(res, { detail: "synthetic failure" }, 500);
+    if (state.name === "failed" || (state.name === "stale-fail" && state.requests > 1)) {
+      return fixtureJson(res, { detail: "synthetic failure" }, 500);
+    }
     const keys = (url.searchParams.get("tickers") ?? "").split(",").filter(Boolean);
-    return fixtureJson(res, { items: keys.map(state.name === "ok" ? estimate : unavailable) });
+    return fixtureJson(res, { items: keys.map(state.name === "no-source" ? unavailable : estimate) });
   }
   return false;
 });
@@ -80,11 +84,12 @@ async function verify(browser, width, name) {
     await page.clock.runFor(25_000);
     await eventually(async () => {
       await page.clock.runFor(100);
-      return await head.getAttribute("data-status") === want.status;
+      return await head.getAttribute("data-status") === want.status && want.text.test((await head.textContent())?.trim() ?? "");
     }, `${width}px ${name}: status ${want.status}, saw ${await head.getAttribute("data-status")} "${await head.textContent()}"`);
     const text = (await head.textContent())?.trim() ?? "";
     assert.match(text, want.text, `${width}px ${name}: "${text}"`);
     assert.ok(!text.includes("불러오는 중"), `${width}px ${name}: still loading after 25s`);
+    if (want.title) assert.equal(await head.getAttribute("title"), want.title);
     if (name !== "no-watch") assert.ok(state.requests > 0, "The board should have asked /api/estimates");
     // 관심 종목이 없으면 내용 없는 "관심 종목" 묶음 머리를 남기지 않는다
     const watchHead = board.locator(".qb-group-head", { hasText: "관심 종목" });

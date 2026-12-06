@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { boardStatus, boardStatusText, failureReason } from "./quoteBoardStatus.ts";
+import { boardStatus, boardStatusText, boardStatusTitle, failureReason } from "./quoteBoardStatus.ts";
 
 // #1287 시세판 머리 줄: 첫 응답 전 · 값 없음(원천 없음) · 실패 · 정상을 가른다
 const fmt = (iso) => `T(${iso.slice(11, 16)})`;
@@ -36,6 +36,11 @@ test("값을 받기 전 실패는 사유와 시각을, 받은 뒤 실패는 꼬�
   assert.equal(text(["NVDA"], {}, fail), "T(05:10) 불러오지 못함 — 서버에서 오류가 났습니다.");
   assert.equal(text(["NVDA"], { NVDA: est("NVDA", "2026-12-06T05:01:00Z") }, fail), "T(05:01) 갱신 · T(05:10) 갱신 실패 — 마지막 값");
   assert.equal(text(["NVDA"], { NVDA: none("NVDA") }, fail), "시세 원천 없음 — 실시간 · 추정 모두 불가 · T(05:10) 갱신 실패 — 다시 시도하는 중");
+});
+
+test("실패 사유는 값을 받은 뒤에도 툴팁으로 남는다", () => {
+  assert.equal(boardStatusTitle(boardStatus(["NVDA"], { NVDA: est("NVDA", "2026-12-06T05:01:00Z") }, fail)), "서버에서 오류가 났습니다.");
+  assert.equal(boardStatusTitle(boardStatus(["NVDA"], {}, null)), undefined);
 });
 
 test("읽을 종목이 없으면 불러오는 중이 아니라 볼 종목 없음이다", () => {

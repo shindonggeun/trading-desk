@@ -83,6 +83,8 @@ function LiveChartInner({ ticker, plan, onPrice }: {
     chartRef.current = { chart, series, volume };
     last.current = null;
     setState("loading");
+    // #1287 앞 종목 · 간격의 끊김을 이어 받지 않는다 — 새 흐름이 열리기 전 "연결 실패" 로 보이지 않게
+    setStream("live");
     setUpdated(null);
     setSource(null);
 

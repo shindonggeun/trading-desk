@@ -39,6 +39,11 @@ export function failureReason(e: unknown): string {
   return "서버에 연결할 수 없습니다.";
 }
 
+/** 머리 줄 툴팁 — 값을 받은 뒤의 실패도 사유는 여기서 본다(꼬리는 짧게 "마지막 값"만) */
+export function boardStatusTitle(s: BoardStatus): string | undefined {
+  return "failure" in s && s.failure?.reason ? s.failure.reason : undefined;
+}
+
 /** 머리 줄 문구 — 시각 형식은 화면의 time()(테스트에서는 바꿔 끼운다) */
 export function boardStatusText(s: BoardStatus, fmt: (iso: string) => string): string {
   const tail = (f: BoardFailure | null, what: string) => (f ? ` · ${fmt(f.at)} 갱신 실패 — ${what}` : "");

@@ -191,7 +191,7 @@ async function verify(browser, width, scenario) {
 
     if (boardTransition) {
       const board = page.getByRole("region", { name: "시세판" });
-      const updated = board.locator(".qb-head > .muted");
+      const updated = board.locator(".qb-head > .qb-status");
       const timeLabel = (sampleAt) => page.evaluate((stamp) => {
         const label = new Date(stamp).toLocaleString("ko-KR", {
           month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",

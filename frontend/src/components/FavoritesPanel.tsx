@@ -4,6 +4,7 @@ import { byAsked } from "../ticker";
 import { boardBadge, boardBadgeClass, boardReason, quoteSourceShort } from "../korean";
 import { clearFavoriteError, moveFavorite, removeFavorite, useFavorites } from "../favorites";
 import { price, time } from "../format";
+import { boardStatus, boardStatusText, boardStatusTitle, failureReason, type BoardFailure } from "../quoteBoardStatus";
 import type { BoardItem, EstimatedCandles, LongShortItem } from "../types";
 import { LongShortBar, LongShortToggle, useLongShort, useLongShortShown } from "./LongShortBar";
 import EarningsPreviewCard from "./EarningsPreviewCard";
@@ -198,7 +199,7 @@ function Tile({ ticker, name, it, ls, first, last, editing, order, earnIn, onEar
 export default function FavoritesPanel() {
   const { list, error } = useFavorites();
   const [items, setItems] = useState<Record<string, BoardItem>>({});
-  const [failedAt, setFailedAt] = useState<string | null>(null);
+  const [failure, setFailure] = useState<BoardFailure | null>(null);
   const [editing, setEditing] = useState(false);
   const [all, setAll] = useState(false);       // #636 넓은 화면 3열에서는 앞 FOLD 개만, 누르면 전부
   const [info, setInfo] = useState<string | null>(null);
@@ -217,13 +218,16 @@ export default function FavoritesPanel() {
   useLivePoll(key ? `board:${key}` : null, () => api.board(key.split(",")), BOARD_POLL_MS, {
     onData: (r) => {
       setItems((cur) => ({ ...cur, ...byAsked(key.split(","), r.items) }));
-      setFailedAt(null);
+      setFailure(null);
     },
-    onError: () => setFailedAt(new Date().toISOString()),
+    onError: (e) => setFailure({ at: new Date().toISOString(), reason: failureReason(e) }),
   }, liveSpec);
+  // #1287 묶음이 바뀌면 앞 묶음의 실패는 지운다
+  useEffect(() => setFailure(null), [key]);
 
   if (list === null) return <p className="empty-state">불러오는 중…</p>;
-  const updated = Object.values(items).map((i) => i.fetched_at).filter(Boolean).sort().pop();
+  // #1287 시세판과 같은 규칙 — 원천 없음 · 실패에서 "불러오는 중" 에 멈추지 않는다(quoteBoardStatus.ts)
+  const status = boardStatus(tickers, items, failure);
   const shown = list.slice(0, MAX_QUOTES);
   return (
     <section className={`card fav-panel${all || editing ? " fav-all" : ""}`} aria-label="즐겨찾기 시세">
@@ -239,9 +243,9 @@ export default function FavoritesPanel() {
       ) : (
         <>
           <div className="qb-head">
-            <span className="muted small">
-              {updated ? `${time(updated)} 갱신` : "불러오는 중"}
-              {failedAt && ` · ${time(failedAt)} 갱신 실패 — 마지막 값`}
+            <span className={`small qb-status ${status.kind === "failed" ? "error" : "muted"}`} data-status={status.kind}
+              title={boardStatusTitle(status)}>
+              {boardStatusText(status, time)}
               {list.length > MAX_QUOTES && ` · 앞 ${MAX_QUOTES}개만 보입니다(나머지는 시세판 탭에서 보고 뺄 수 있습니다)`}
             </span>
             <span className="qb-head-tools">

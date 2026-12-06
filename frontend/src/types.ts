@@ -2676,3 +2676,35 @@ export interface ChartRead {
   bubble?: BubbleStage | null;
   note: string;
 }
+
+/** #1270 한 투자자의 하루 순매수 — qty 주, amount 원(부호 있음), 못 읽으면 null */
+export interface InvestorNet { qty: number | null; amount: number | null }
+/** #1270 GET /api/stock/investors 의 하루(최신 먼저). confirmed = KRX 확정(마감 + 4시간 40분 뒤 읽음) */
+export interface StockInvestorDay {
+  date: string;
+  individual: InvestorNet;
+  foreign: InvestorNet;
+  institution: InvestorNet;
+  confirmed: boolean;
+}
+/** #1270 GET /api/stock/investors — 원천 실패면 days: [] 와 error(이유) */
+export interface StockInvestors {
+  ticker: string;
+  source: string;
+  unit: "KRW" | string;
+  as_of?: string;
+  days: StockInvestorDay[];
+  error?: string;
+}
+/** #1270 GET /api/stock/investors/intraday — KIS 추정가집계(외국인 · 기관 순매수 주, 개인 없음). 늘 잠정.
+ *  session = 그 구간의 거래일(장 전 · 휴장이면 직전 거래일). 원천 실패면 slots: [] 와 error */
+export interface StockInvestorsIntraday {
+  ticker: string;
+  source: string;
+  provisional: boolean;
+  session?: string;
+  as_of?: string;
+  unit: "shares" | string;
+  slots: { time: string; foreign: number | null; institution: number | null }[];
+  error?: string;
+}

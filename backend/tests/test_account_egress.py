@@ -297,8 +297,8 @@ def test_a_second_accounts_market_stream_never_gets_a_quote_the_owner_read(fresh
     another screen's subscription - it reads its quotes over REST (``degraded``). The owner's stream gets them."""
     mode, client, _engine = desk
     _login(client, OWNER)
-    assert client.get("/api/portfolio").status_code == 200        # reads HELD's quote: published as a read
-    assert market_bus.BUS.stats()["quote"] >= 1
+    assert client.get("/api/portfolio").status_code == 200        # reads HELD's quote: the owner's streams only
+    assert market_bus.BUS.stats()["quote"] == 0                   # #1262 nothing kept, counted or relayed
 
     def owner_reads_then_a_trade():
         market_bus.publish("quote", HELD, {"price": AVERAGE, "read": "owner"}, "toss")
@@ -523,6 +523,41 @@ def test_a_second_accounts_stars_never_take_the_owners_seats_on_the_kis_feed(mar
     feed.wanted.clear()
     asyncio.run(client.app.state.prewarm_jobs()["board"]())
     assert feed.wanted == [], mode
+
+
+def test_the_account_paths_leave_no_holding_on_the_shared_market_state(fresh_bus, market):
+    """#1262 "내 투자" and the holding watch read the holdings' quotes from a source of their own: the shared source's
+    memory, the KIS feed's wants and the market stream's latest values and counts never learn HELD - the owner's
+    open market stream gets its quote all the same, a second account's none. One broker call for the holdings'
+    quotes."""
+    mode, client, broker, feed = market
+    state = client.app.state
+    main = state.prices.main
+    _login(client, OWNER)
+    book = client.get("/api/portfolio").json()
+    assert book["holdings"][0]["price_source"] == broker.name, mode
+    assert broker.batches == [[HELD]] and broker.reads == [], mode
+    assert HELD not in feed.wanted, mode         # the account path subscribes nothing (the stream below does)
+
+    def the_next_read():                        # the same read again, as new (memory out, the last hand-out forgotten)
+        state.account_quotes.source._quotes.clear()
+        state.account_quotes._delivered.clear()
+        client.portal.call(state.account_quotes.quotes, [HELD])
+
+    _replay, live_ = _market_frames(client, the_next_read)
+    assert [data["key"] for event, data in live_ if event == "quote"] == [HELD], mode
+    if mode == "legacy":                       # the holding watch runs on the desk's owner (legacy only)
+        assert client.put("/api/holding-watch", json={"enabled": True}).status_code == 200
+        client.portal.call(state.holding_watch.run_pass, state.book, state.account_quotes.source, None,
+                           lambda alerts: alerts)
+        assert HELD in state.holding_watch.last, mode
+    assert HELD not in main._quotes and not any(HELD in key for key in main._candles), mode
+    assert not any(key[1] == HELD for key in market_bus.BUS._latest), mode
+    assert market_bus.BUS.stats()["quote"] == 0, mode
+
+    _login(client, OTHER)
+    _replay, live_ = _market_frames(client, the_next_read, beats=3)
+    assert [event for event, _ in live_ if event == "quote"] == [], mode
 
 
 def test_a_second_account_reads_its_own_quotes_never_the_ones_the_owner_read(market):

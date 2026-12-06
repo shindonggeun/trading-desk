@@ -12,7 +12,9 @@ the latest values (``snapshot``) and the REST alert timeline.
   #999 the collector's off-hours estimates (source ``binance-estimate``) ride the quote channel in a slot of
   their own: their own limit and latest value, so a live tick never swallows or replaces an estimate (nor the
   other way round) and a reconnecting stream gets the latest of both (each only while fresh: #1012 · #999).
-- #1221 a quote a screen read (``prices`` - the owner's "내 투자" and holding watch among them) exists because
+- #1262 the account paths' quotes ("내 투자", the holding watch) never come through ``publish``: ``deliver_private``
+  hands them to this process's owner streams and keeps, counts and relays nothing.
+- #1221 a quote a screen read (``prices``) exists because
   someone read that ticker: only a stream that ``reads`` (the account's owner) gets it. #1230 every other stream
   gets no quote event at all - not the ``feed`` events (KIS trades, off-hours estimates) either: its request
   subscribes and marks nothing (desk.view), so a feed event for its ticker would be another screen's. Its
@@ -100,6 +102,8 @@ class Subscription:
         self.seen: dict[str, tuple[float, dict]] = {}     # a non-reading stream's quote slots: when, and the last
         self.queue: asyncio.Queue = asyncio.Queue(QUEUE_MAX)
         self.overflowed = False
+        # #1262 a reading stream's quote slots handed to it alone (Bus.deliver_private): when - its own freshness
+        self.private_at: dict[str, float] = {}
 
     def wants(self, event: dict) -> bool:
         kind = event["kind"]
@@ -218,6 +222,30 @@ class Bus:
         else:
             with contextlib.suppress(RuntimeError):     # the loop is closing
                 self._loop.call_soon_threadsafe(self._admit, event)
+
+    def deliver_private(self, kind: str, key: str, payload: dict, source: str, source_at: str | None = None) -> None:
+        """#1262 one event for the streams that see reads (the owner's) in this process only - from any thread.
+        The account paths' quotes (desk.account_quotes): nothing of it stays here (no latest value to replay, no
+        count, no lag sample, no quote gate) and nothing goes over Redis, so neither another account's stream, the
+        process's diagnostics nor the shared Redis learns which tickers the owner holds."""
+        if not self.on or self._loop is None or kind != "quote":
+            return
+        event = {"v": VERSION, "kind": kind, "key": str(key), "event_id": uuid.uuid4().hex,
+                 "source": source, "source_at": source_at,
+                 "observed_at": datetime.now(UTC).isoformat(timespec="milliseconds"), "payload": payload}
+
+        def hand() -> None:
+            at = self._clock()
+            for sub in list(self._subs):
+                if sub.reads and sub.wants(event):
+                    sub.offer(event, at)
+                    sub.private_at[_slot(event)] = at
+
+        if _on_loop(self._loop):
+            hand()
+        else:
+            with contextlib.suppress(RuntimeError):     # the loop is closing
+                self._loop.call_soon_threadsafe(hand)
 
     def _admit(self, event: dict, relay: bool = True) -> None:
         if event["kind"] != "quote":
@@ -432,7 +460,9 @@ class Bus:
             # quotes screens read, and a ticker fresh there would tell it that someone else reads that ticker
             if sub is not None and not sub.reads:
                 return sub.seen.get(slot, (-math.inf, None))
-            return sent.get(slot, -math.inf), self._latest.get(("quote", slot))
+            # #1262 a reading stream also goes by the account paths' quotes handed to it alone
+            own = sub.private_at.get(slot, -math.inf) if sub is not None else -math.inf
+            return max(sent.get(slot, -math.inf), own), self._latest.get(("quote", slot))
 
         def quote_stale(ticker: str) -> bool:
             if now - last_sent(ticker)[0] <= QUOTE_STALE_SEC:
@@ -499,3 +529,8 @@ def publish(kind: str, key: str, payload: dict, source: str, source_at: str | No
             feed: bool = False) -> None:
     """The process's bus (desk.market_bus.BUS); a no-op until the app configures it."""
     BUS.publish(kind, key, payload, source, source_at, feed=feed)
+
+
+def deliver_private(kind: str, key: str, payload: dict, source: str, source_at: str | None = None) -> None:
+    """#1262 Bus.deliver_private on the process's bus; a no-op until the app configures it."""
+    BUS.deliver_private(kind, key, payload, source, source_at)

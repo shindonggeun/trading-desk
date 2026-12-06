@@ -24,7 +24,9 @@ fetch - a cache must never make a page fail or wait.
   for raw source data whose shape that version fixes (``sector_bars``: public ETF closes), never for a view the
   code computes. Changing such a value's shape means bumping its version (docs/security.md 5.2).
 - What is never put here: broker tokens (#688 keeps them in the DB), session data, anything per user - but
-  the screens' wanted tickers (desk.demand, one sealed value: the same tickers the ``quote`` keys already hold).
+  the screens' wanted tickers (desk.demand, one sealed value: the same tickers the ``quote`` keys already hold)
+  and #1262 the owner's account paths' asked tickers and their quotes (desk.account_quotes: one padded, sealed
+  value each - what the ``want`` set and the ``quote`` keys held before, now apart from them).
   The password and the cache key come from Vault (``kv/trading-desk/backend/prod/env`` ``DESK_REDIS_PASSWORD`` ·
   ``DESK_REDIS_CACHE_KEY``) and are never logged.
 

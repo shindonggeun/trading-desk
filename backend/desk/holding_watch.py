@@ -3,7 +3,8 @@
 Principle: lose small. The stop is set ahead where the reason to hold breaks, and crossing it is said
 at once. Every ``TICK_SEC`` while a holding's market trades, for each holding the watch takes:
 
-- the price now (the broker's holdings with desk.prices' quote - desk.portfolio) and the average price;
+- the price now (the broker's holdings with their quotes - desk.portfolio on desk.account_quotes, #1262: never
+  the shared quote state) and the average price;
 - the daily regime (desk.regime_live.classify on the finished daily bars - today's bar still trading
   is left out, so a line does not move under the price while it is being judged);
 - the lines, by regime:

@@ -1,9 +1,11 @@
 """The "내 투자" panel: holdings valued at live prices and the live USD/KRW rate, in both
 currencies, for GET /api/portfolio and its SSE stream.
 
-Prices come from desk.prices (Toss, else Yahoo, cached ~10 s); the rate from the broker
-(Toss /api/v1/exchange-rate, the mid rate) else Yahoo ``KRW=X``, cached the same way.
-One Portfolio object serves every open tab, so N streams cost the same Toss calls as one.
+Prices come from desk.account_quotes in the app (#1262: a source of the account's own and the collector's owner-only
+collection - never the shared quote state; Toss in one batch, else Yahoo, cached ~10 s); the rate from the broker
+(Toss /api/v1/exchange-rate, the mid rate) else Yahoo ``KRW=X``, cached the same way. The holdings, the rate and the
+quotes of the holdings read last are read at once. One Portfolio object serves every open tab, so N streams cost
+the same Toss calls as one.
 
 #689 The rate is market data, so it goes through the shared tier (desk.shared_cache, ``fx``) like the prices:
 in split roles the collector's demand job (``refresh_fx``) keeps it fresh while a screen reads it, and a
@@ -223,31 +225,59 @@ class Portfolio:
             self._snapshot = (self._clock(), snap)
             return snap
 
-    async def _build(self) -> dict:
-        errors: list[str] = []
+    def holding_tickers(self) -> list[str]:
+        """#1262 the tickers of the holdings this book read last (its memory only: no broker call, never shared) -
+        for owner-only work that follows the holdings (#1284). Empty before the first read."""
+        return list(dict.fromkeys(h.yahoo_ticker for h in self._holdings[1])) if self._holdings else []
 
+    async def _read_holdings(self, errors: list[str]) -> list[Holding]:
         # The holdings are always this process's own call to the broker, never the shared tier (#689): quantities,
         # averages and the account are account data, and the shared Redis is a server other projects use on the same
         # password - docs/security.md §5.2 keeps only market data there (the rate and the prices, not these).
         if self._holdings and self._clock() - self._holdings[0] < HOLDINGS_TTL_SEC:
-            holdings = self._holdings[1]
-        else:
-            try:
-                holdings = await self.broker.holdings()
-                self._holdings = (self._clock(), holdings)
-            except Exception as exc:  # noqa: BLE001 - an outage shows in the panel, not as a 500
-                errors.append(f"holdings: {type(exc).__name__}: {exc}")
-                holdings = self._holdings[1] if self._holdings else []
-
-        fx: FxRate | None
+            return self._holdings[1]
         try:
-            fx = await self.usd_krw()
+            holdings = await self.broker.holdings()
+            self._holdings = (self._clock(), holdings)
+            return holdings
+        except Exception as exc:  # noqa: BLE001 - an outage shows in the panel, not as a 500
+            errors.append(f"holdings: {type(exc).__name__}: {exc}")
+            return self._holdings[1] if self._holdings else []
+
+    async def _rate_or_last(self, errors: list[str]) -> FxRate | None:
+        try:
+            return await self.usd_krw()
         except Exception as exc:  # noqa: BLE001
             errors.append(f"fx: {type(exc).__name__}: {exc}")
-            fx = self._fx[1] if self._fx else None
+            return self._fx[1] if self._fx else None
 
-        quotes = await asyncio.gather(*(self.prices.quote(h.yahoo_ticker) for h in holdings),
-                                      return_exceptions=True)
+    async def _quotes(self, tickers: list[str]) -> dict[str, object]:
+        """ticker -> its Quote or its own failure: in one call when the source reads many (#1262
+        desk.account_quotes), else each one's."""
+        if not tickers:
+            return {}
+        many = getattr(self.prices, "quotes", None)
+        if many is not None:
+            try:
+                return await many(tickers)
+            except Exception as exc:  # noqa: BLE001 - the call failing as a whole is each ticker's failure
+                return dict.fromkeys(tickers, exc)
+        got = await asyncio.gather(*(self.prices.quote(t) for t in tickers), return_exceptions=True)
+        return dict(zip(tickers, got, strict=True))
+
+    async def _build(self) -> dict:
+        holding_errors: list[str] = []
+        fx_errors: list[str] = []
+        # #1262 the holdings, the rate and the quotes of the holdings read last at once: a round waits for the
+        # slowest of them, not their sum. A ticker new to the holdings is read once they are known.
+        known = self.holding_tickers()
+        holdings, fx, early = await asyncio.gather(
+            self._read_holdings(holding_errors), self._rate_or_last(fx_errors), self._quotes(known))
+        tickers = list(dict.fromkeys(h.yahoo_ticker for h in holdings))
+        found = {t: early[t] for t in tickers if t in early}
+        found.update(await self._quotes([t for t in tickers if t not in found]))
+        errors = holding_errors + fx_errors
+        quotes = [found.get(h.yahoo_ticker) or LookupError("no quote") for h in holdings]
         rows, groups = [], {}
         for holding, quote in zip(holdings, quotes, strict=True):
             if isinstance(quote, BaseException):

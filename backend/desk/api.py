@@ -136,6 +136,7 @@ from . import (
 )
 from . import view as request_view
 from .account_owner import AccountOwnerStore, OwnerBinding
+from .account_quotes import AccountQuotes
 from .auth import COOKIE, Auth, Busy, LoginThrottle, User, hash_token
 from .broker import kis_stream, make_broker
 from .broker_issuer_lock import BrokerIssuerLock
@@ -501,6 +502,17 @@ PREMARKET_FINAL = dtime(9, 1)   # read after this, the block is the day's
 SPOT_TIMEOUT_SEC = 10.0      # #359 the spot flows fetched with each futures snapshot
 
 
+def _account_source(prices):
+    """#1262 the account paths' quote source: one that does not share (desk.account_quotes), on the same broker,
+    Yahoo and KIS trades (read only) as the desk's shared source. A test's own price source that is neither a
+    ViewPrices nor a PriceSource is used as it is."""
+    main = prices.main if isinstance(prices, ViewPrices) else prices
+    if not isinstance(main, PriceSource):
+        return prices
+    return PriceSource(main.broker, main._yahoo_quote, main._yahoo_candles, clock=main._clock, stream=main.stream,
+                       shared=False)
+
+
 def create_app(settings: Settings | None = None, runner=None, prices: PriceSource | None = None,
                estimator: BinanceEstimator | None = None, book: Portfolio | None = None,
                flow: MarketFlow | None = None, futures: FuturesFlow | None = None,
@@ -792,6 +804,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         # #1230 the owner's requests and the desk's own work read the shared source (the KIS feed, the shared tier,
         # demand, the market stream); any other request a source of its own (desk.view, docs/security.md §3)
         prices = ViewPrices(PriceSource(broker, stream=kis_feed), PriceSource(broker, shared=False))
+    # #1262 the account paths ("내 투자", the holding watch) read the holdings' quotes from a source of their own and
+    # the collector's owner-only collection - never the shared source's memory, tier, demand marks or stream
+    account = AccountQuotes(_account_source(prices))
     # #572 today's direction calls: made in their windows from Yahoo bars. Off (stored calls still served)
     # with the same switch as the news flow and the prewarm: scripted runs and tests fetch nothing
     day_desk = day_calls.DayCalls(engine, None if settings.fake_runs or settings.macro_interval_sec <= 0
@@ -857,7 +872,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     estimator = estimator or BinanceEstimator(overtime=naver_overtime)   # #283: KRX after-hours, live only
     # #271: Binance futures traders' long / short split, on the estimate's own contract mapping
     longshort = longshort or LongShort(lambda ticker: estimator.resolve(ticker))   # read when asked (test fakes)
-    book = book or Portfolio(broker, prices)
+    book = book or Portfolio(broker, account)
     profiles = Profiles(prices, universe.lookup)   # #295 the stock card
     flow = flow or MarketFlow(broker)
     # KOSPI200 futures from KIS REST (#160); without the KIS keys it answers supported: false
@@ -1296,7 +1311,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         async def watch_holdings() -> float:
             # #694 each holding's stop / take-profit by its regime, while its market trades
-            await app.state.holding_watch.run_pass(book, prices, calendar, app.state.market_alerts.dispatch)
+            await app.state.holding_watch.run_pass(book, account.source, calendar,
+                                                    app.state.market_alerts.dispatch)
             return holding_watch.TICK_SEC
 
         async def watch_lines() -> float:
@@ -1600,10 +1616,13 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         async def serve_wants() -> float:
             started = time.monotonic()
             # #994 every quote in one Toss call while Toss takes it; else each one's (PASS_SEC a pass)
-            await demand.serve({"quote": prices.refresh_quote, "futures_quote": futures_quotes.serve,
-                                ESTIMATE_NS: lambda t: collect_estimate(estimator, board_session, t),
-                                "krx_1m": prices.refresh_minutes, "fx": book.refresh_fx},
-                               batch={"quote": prices.refresh_quotes} if prices.batch_ready() else None)
+            # #1262 the account paths' owner-only collection beside it (its own keys, its own source)
+            await asyncio.gather(
+                demand.serve({"quote": prices.refresh_quote, "futures_quote": futures_quotes.serve,
+                              ESTIMATE_NS: lambda t: collect_estimate(estimator, board_session, t),
+                              "krx_1m": prices.refresh_minutes, "fx": book.refresh_fx},
+                             batch={"quote": prices.refresh_quotes} if prices.batch_ready() else None),
+                account.collect())
             return demand_pause(time.monotonic() - started)
 
         app.state.serve_wants = serve_wants   # #994 tests run it once
@@ -1758,6 +1777,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     docs = settings.enable_docs
     app = FastAPI(title="Trading Desk", lifespan=issuer_lifespan, docs_url="/docs" if docs else None,
                   redoc_url=None, openapi_url="/openapi.json" if docs else None)
+    # #1262 tests look at what each path kept
+    app.state.prices, app.state.account_quotes, app.state.book = prices, account, book
     if settings.cors_origins:
         app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
                            allow_methods=["*"], allow_headers=["*"])
@@ -2838,7 +2859,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if approved is None:
             return book
         if bound_book is None or bound_book[0] != approved.binding.generation:
-            bound_book = (approved.binding.generation, Portfolio(approved.broker, prices))
+            bound_book = (approved.binding.generation, Portfolio(approved.broker, account))
         return bound_book[1]
 
     def approved_account(request: Request) -> OwnerResources | None:

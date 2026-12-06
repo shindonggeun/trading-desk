@@ -139,6 +139,7 @@ Jenkins 가 배포할 때마다 읽어 임시 env 파일(600)로 compose 에 넘
 | 텔레그램 봇 토큰 · chat_id (#580) | 서버 `.env.runtime` | `.env.example` 에 이름만 |
 | 걷어 낸 알림 채널의 봉인 토큰 (#580, #986) | DB `notify_channels.secret` 에 남아 있으나 읽지 않는다. 봉인 키 `DESK_NOTIFY_KEY` 와 그 채널의 REST 키 · 클라이언트 시크릿은 앱이 읽지 않으니 Vault 에서 지운다(운영은 지움). KV v2 이전 버전 · 백업에는 남으므로, 토큰을 무효로 만드는 것은 그 채널 콘솔의 연결 끊기 · 시크릿 폐기다 | 없음 |
 | KRX OPEN API 인증키 (#601) | 서버 `.env.runtime` 의 `DESK_KRX_API_KEY`. 요청 헤더 `AUTH_KEY` 로만 보내고 로그 · URL · DB 에 남기지 않는다 | `.env.example` 에 이름만 |
+| Open DART 인증키 (#934, 선택) | Vault `kv/trading-desk/backend/prod/env` 의 `OPEN_DART_API_KEY`(넣어야 종목 심리의 `open_dart` 가 켜진다). 공급자가 쿼리 `crtfc_key` 로만 받으므로 httpx 요청 로그에서 `crtfc_key=***` 로 가리고(`desk.open_dart._RedactKey`), 캐시 · 응답 · 오류에는 앱 사유만 남긴다 | `.env.example` 에 이름만 |
 | 홈랩 Redis 비밀번호 · 공유 캐시 키 (#689, 선택) | Vault `kv/trading-desk/backend/prod/env` 의 `DESK_REDIS_PASSWORD` · `DESK_REDIS_CACHE_KEY`(아래 §5.2). 설정 repr · 로그 · `/api/status` 에 나오지 않는다 | `.env.example` 에 이름만 |
 
 ### KIS 실시간 시세 키 (#125)

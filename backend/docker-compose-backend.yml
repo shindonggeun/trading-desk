@@ -102,6 +102,7 @@ x-backend-environment: &backend_environment
   TRADINGAGENTS_NO_UPDATE_CHECK: "1"
   OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-}
   SEC_EDGAR_USER_AGENT: ${SEC_EDGAR_USER_AGENT:-}
+  OPEN_DART_API_KEY: ${OPEN_DART_API_KEY:-}
   FRED_API_KEY: ${FRED_API_KEY:-}
   # 로그 시각만 바뀐다. 저장 시각은 언제나 UTC
   TZ: ${TIME_ZONE:-Asia/Seoul}

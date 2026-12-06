@@ -12,38 +12,74 @@ import {
   type IPriceLine,
   type MouseEventParams,
   type ISeriesApi,
-  type ISeriesMarkersPluginApi,
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { type ReactNode, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { api, ApiError, type CandleInterval, type CandleLive, type Candles, type LineAlertInterval, type OscillatorView, type OscReading, type ReviewRow } from "../api";
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { api, ApiError, type Candles, type LineAlertInterval, type OscillatorView, type ReviewRow } from "../api";
 import { price } from "../format";
 import FillsTable from "./FillsTable";
 import { drawEntry, useEntryNow } from "./chartEntry";
 import EntrySummary from "./EntrySummary";
 import {
-  buyZoneDrawing, keepAxisLabelsApart, keepSeriesTitlesApart, nearestLevels, planBands, playbookDrawing, PriceBands, srBands, stopInsideZone,
-  volumeProfileDrawing, withAlpha, zoneEdges,
+  buyZoneDrawing,
+  keepAxisLabelsApart,
+  keepSeriesTitlesApart,
+  nearestLevels,
+  planBands,
+  playbookDrawing,
+  PriceBands,
+  srBands,
+  stopInsideZone,
+  volumeProfileDrawing,
+  withAlpha,
+  zoneEdges,
 } from "./chartBands";
 import { crosshairTime, ticksClearOfLabels } from "./chartFormat";
-import { loadMaOn, MA_PERIODS, type MaOn, type MaPeriod, PANE_TEXT, type PaneId, saveMaOn, shortVolume, sma } from "./chartIndicators";
+import { loadMaOn, MA_PERIODS, type MaOn, type MaPeriod, type PaneId, saveMaOn, sma } from "./chartIndicators";
 import { levelsContradict } from "../listLevels";
-import { ALL_ON, devExample, KIND_KO, loadTrendFilter, passes, saveTrendFilter, SCALE_KO, STATUS_KO, trendKey, trendLabel, trendWidth, type TrendFilter } from "../trendLines";
+import {
+  ALL_ON,
+  devExample,
+  KIND_KO,
+  loadTrendFilter,
+  passes,
+  saveTrendFilter,
+  SCALE_KO,
+  STATUS_KO,
+  trendKey,
+  trendLabel,
+  trendWidth,
+  type TrendFilter,
+} from "../trendLines";
 import TrendLineCard from "./TrendLineCard";
 import GapOddsCard from "./GapOddsCard";
 import ChannelLineCard, { type LinePick } from "./ChannelLineCard";
-import { channelTitle, fakeLines, isLineTf, TF_KO, TREND_STATE_KO, CHANNEL_STATE_KO, trendTitle } from "../channelLines";
+import { fakeLines, isLineTf, TF_KO } from "../channelLines";
 import { oddsLabel } from "../gapOdds";
-import type { AccumulationViewKey, ChartRead, ChartReadRef, GapReport, LinesReport, LineTf, OpenGap } from "../types";
-import type { BottomZone, ChartPattern, FibLevel, HsPattern, Fibonacci, OutlookPeriodId, Plan, Positioning, Projection, RunOutlook, SrLevel, SupportResistance, Trendline, VolumeProfile } from "../types";
+import type { AccumulationViewKey, ChartRead, GapReport, LinesReport, LineTf, OpenGap } from "../types";
+import type {
+  BottomZone,
+  ChartPattern,
+  HsPattern,
+  Fibonacci,
+  OutlookPeriodId,
+  Plan,
+  Positioning,
+  Projection,
+  RunOutlook,
+  SrLevel,
+  SupportResistance,
+  Trendline,
+  VolumeProfile,
+} from "../types";
 import { futureKeys, PROJECTION_HORIZON } from "./chartProjection";
 import PatternCard, { patternKey } from "./PatternCard";
-import { clipPath, ConeShade, directionLabel, OUTLOOK_PERIODS, outlookCone } from "./chartOutlook";
+import { clipPath, ConeShade, OUTLOOK_PERIODS, outlookCone } from "./chartOutlook";
 import { css, useColorScheme } from "../chartColors";
 import { every, usePoll } from "../poll";
-import { chartTailBar, chartTailSource, delayText, LIVE_NOTE, LIVE_SOURCE_KO, liveLabel, liveMs, useInView } from "../liveBar";
+import { delayText } from "../liveBar";
 import ChartReadPanel from "./ChartReadPanel";
 import ChartDrawingPanel, { type DrawingQuote } from "./ChartDrawingPanel";
 import WeeklyDrawdownGuide from "./WeeklyDrawdownGuide";
@@ -60,516 +96,76 @@ import { revealTrendTimes, useTrendFollowOverlay, type TrendOverlayTarget } from
 import { byStamp, evidencePractice, trendFocus, trendSummaryLine } from "../trendFollow";
 import type { DrawingPractice } from "./chartDrawingPractice";
 import { sameTicker } from "../ticker";
-import type { WeeklyDrawdownObservation } from "../weeklyDrawdownTypes";
 import AccumulationPanel from "./AccumulationPanel";
 import { useAccumulationOverlay } from "./accumulationOverlay";
 import { beginnerLines, loadReadPrefs, marksOf, MARKS, type ReadPrefs, refIds, refKinds, saveReadPrefs } from "../chartRead";
 
-type WeeklyPriceLine = { price: number; title: string; overlap: boolean };
-const WEEKLY_LEVELS = [
-  ["bollinger", "연구 BB 하단"],
-  ["channel", "연구 채널 하단"],
-  ["fib", "연구 2.618"],
-] as const;
-
-function weeklyPriceLines(observation: WeeklyDrawdownObservation | undefined): WeeklyPriceLine[] {
-  if (observation?.status !== "available" || observation.week.candle !== "closed"
-      || !observation.week.start || !observation.week.source) return [];
-
-  const lines = new Map<string, WeeklyPriceLine>();
-  const add = (value: number | null, title: string, overlap = false) => {
-    if (value === null || !Number.isFinite(value) || value <= 0) return;
-    const key = value.toFixed(2);
-    if (overlap || !lines.has(key)) lines.set(key, { price: value, title, overlap });
-  };
-  for (const [key, title] of WEEKLY_LEVELS) {
-    if (observation.evidence[key].state !== "missing") add(observation.evidence[key].value, title);
-  }
-  const { state, low, high } = observation.overlap;
-  if (state === "overlap" && low !== null && high !== null
-      && Number.isFinite(low) && Number.isFinite(high) && low > 0 && low <= high) {
-    if (low.toFixed(2) === high.toFixed(2)) add(low, "연구 겹침", true);
-    else {
-      add(low, "연구 겹침 하단", true);
-      add(high, "연구 겹침 상단", true);
-    }
-  }
-  return [...lines.values()];
-}
-
-export type Interval = Exclude<CandleInterval, "1m"> | LineAlertInterval;
-const INTERVALS: { iv: Interval; label: string; count: number }[] = [
-  // 분봉은 야후 보관 한도 안에서(5 · 15 · 30분 60일, 1 · 4시간 730일), 일봉 이상은 백엔드 최대 500개 안에서.
-  { iv: "5m", label: "5분", count: 300 },
-  { iv: "15m", label: "15분", count: 300 },
-  { iv: "30m", label: "30분", count: 300 },
-  { iv: "60m", label: "1시간", count: 300 },
-  { iv: "240m", label: "4시간", count: 250 },
-  { iv: "1d", label: "일", count: 130 },
-  { iv: "1w", label: "주", count: 104 },
-  { iv: "1M", label: "월", count: 120 },
-  { iv: "1y", label: "년", count: 30 },
-];
-const ALERT_INTERVALS: Record<LineAlertInterval, { iv: LineAlertInterval; label: string; count: number }> = {
-  // Read the whole bounded source window before deciding whether an older alert has its candle.
-  "10m": { iv: "10m", label: "10분", count: 820 },
-  "120m": { iv: "120m", label: "2시간", count: 820 },
-};
-const INTRADAY = new Set<Interval>(["5m", "10m", "15m", "30m", "60m", "120m", "240m"]);
-// 주 · 월 · 년봉은 몇 배씩 오른 긴 기간이라 로그 눈금 — 0 근처에서 시작해도 축이 음수로 내려가지 않는다.
-const LOG_SCALE = new Set<Interval>(["1w", "1M", "1y"]);
-const CONFIG = Object.fromEntries([...INTERVALS, ...Object.values(ALERT_INTERVALS)].map(i => [i.iv, i])) as
-  Record<Interval, (typeof INTERVALS)[number]>;
-const LABEL = Object.fromEntries(Object.values(CONFIG).map(i => [i.iv, i.label])) as Record<Interval, string>;
-// #206 왼쪽 끝까지 끌면 과거 봉을 두 배씩 더 받는다 — 백엔드 최대(prices.MAX_COUNT)까지.
-const MAX_BARS = 2000;
-// 보이는 범위의 왼쪽 끝이 첫 봉에서 이만큼 안쪽이면 더 받는다
-const OLDER_EDGE = 5;
-// #1265 사람이 보이는 범위를 바꾸는 입력(끌기 · 휠 · 터치) — 이것이 있은 뒤에만 과거 봉을 더 받는다
-const USER_MOVES = ["pointerdown", "wheel", "touchstart"] as const;
-
-type Show = { long: boolean; levels: boolean; pb: boolean; sr: boolean; all: boolean; vp: boolean; trend: boolean; pattern: boolean; proj: boolean; fib: boolean; fills: boolean; analysis: boolean; rsi: boolean; opt: boolean; stoch: boolean; bb: boolean; osc: boolean; bz: boolean; entry: boolean; gaps: boolean; ma: boolean; chan: boolean; ltrend: boolean };
-const SHOW_LABEL: Record<keyof Show, string> = {
-  levels: "타점선", pb: "플레이북", sr: "지지 · 저항", all: "모든 지지 · 저항", vp: "매물대", trend: "추세선", pattern: "삼각수렴 · 쐐기", proj: "예상도", fib: "피보나치", fills: "매수 · 매도", analysis: "분석일", rsi: "RSI",
-  opt: "옵션 벽 · 맥스 페인",
-  bz: "인생 타점 줍줍",
-  entry: "지금 타점(최적)",
-  gaps: "안 메운 갭 · 메움 확률",
-  chan: "평행 채널(분봉 · 일봉)",
-  ltrend: "짧은 추세선 · 이탈 표시",
-  long: "긴 추세선(일봉 · 몇 달)",
-  stoch: "스토캐스틱", bb: "볼린저밴드(20)", osc: "과열 · 침체 표시",
-  ma: "이동평균(5 · 20 · 60 · 120)",
-};
-// #158 옵션 벽: 미국 상장 종목만(Cboe), 현재가에서 이 범위 안의 벽만 그린다(멀리 있는 벽이 가격 축을 늘이지 않게)
-const US_TICKER = /^[A-Z]{1,6}(?:[.-][A-Z])?$/;
-const WALL_RANGE = 0.15;
-const WALLS_SHOWN = 2;
-// #98: 지지 · 저항은 가까운 3개씩만, 피보나치는 켤 때만 — 차트가 선으로 덮이지 않게
-const DEFAULT_SHOW: Show = { long: true, levels: true, pb: true, sr: true, all: false, vp: true, trend: true, pattern: false, proj: false, fib: false, fills: true, analysis: true, rsi: true, opt: true, stoch: true, bb: false, osc: true, bz: true, entry: true, gaps: true, ma: true, chan: true, ltrend: true };
-// #298 표시 묶음: 가격 칸 위의 선 · 표시만 한 번에 바꾼다(RSI · 스토캐스틱 칸 · #550 이동평균은 그대로). 체크를 손으로 바꾸면 "직접".
-// #313 "타점 보기" = 지금가 기준 최적 타점 + 분석 타점선 · 체결 · 분석일만(처음 여는 사람의 기본)
-type Preset = "entry" | "sr" | "trend" | "all" | "custom";
-const PRESET_LABEL: Record<Preset, string> = { entry: "타점 보기", sr: "지지·저항만", trend: "추세·패턴", all: "전부", custom: "직접" };
-const OVERLAYS: (keyof Show)[] = ["levels", "pb", "sr", "all", "vp", "trend", "pattern", "proj", "fib", "fills", "analysis", "opt", "bb", "osc", "bz", "entry", "gaps", "chan", "ltrend", "long"];
-const PRESET_ON: Record<Exclude<Preset, "custom">, (keyof Show)[]> = {
-  // #701 긴 추세선은 몇 달 동안 지켜진 선이라 어느 묶음에서나(타점 · 지지저항 · 추세) 보인다
-  entry: ["entry", "levels", "fills", "analysis", "gaps", "long"],
-  sr: ["sr", "vp", "gaps", "long"],
-  trend: ["sr", "trend", "pattern", "fib", "chan", "ltrend", "long"],
-  all: OVERLAYS,
-};
-function applyPreset(show: Show, p: Exclude<Preset, "custom">): Show {
-  const out = { ...show };
-  for (const k of OVERLAYS) out[k] = PRESET_ON[p].includes(k);
-  return out;
-}
-const NEAR_LEVELS = 3;
-/**
- * #672 초보 모드 — 가격 칸에는 설명에 나온 선만: 채널 · 짧은 추세선(설명에 나온 것만, beginnerLines) · 이동평균 20.
- * 갭 · 삼각수렴은 설명에 나올 때만. 분석 타점선 · 내 체결 · 분석일은 그대로(그 화면의 주인공).
- * RSI · 스토캐스틱 · 볼린저밴드는 고른 대로 둔다 — 봉과 같은 응답에 실려 바꾸면 차트를 새로 만들어야 해서,
- * 켜고 끌 때마다 보던 자리가 풀리고 지운 차트에 예약된 그리기가 돈다.
- */
-function beginnerShow(s: Show, kinds: Set<ChartReadRef["kind"]>): Show {
-  return { ...s, pb: false, sr: false, all: false, vp: false, trend: false, pattern: kinds.has("pattern"), proj: false, fib: false,
-    opt: false, osc: false, bz: false, entry: false, gaps: kinds.has("gap"), ma: true,
-    chan: kinds.has("channel"), ltrend: kinds.has("trendline") };
-}
-const BEGINNER_MA: MaOn = { 5: false, 20: true, 60: false, 120: false };
-/** 강조할 때 나머지 선을 흐리게 — 8자리 색(#rrggbbaa)은 알파를 갈아 끼운다 */
-const faded = (c: string) => withAlpha(/^#[0-9a-f]{8}$/i.test(c) ? c.slice(0, 7) : c, 0.18);
-/** RSI 패널 높이 — 낮은 화면(가로 모드 · 크게 보기)에서 가격 패널을 누르지 않게 차트 높이에 비례 */
-// #1217 휴대폰 폭(600px 미만)은 아래 패널 몫을 줄여 가격 패널을 먼저 지킨다
-const rsiHeight = (el: HTMLElement) => Math.round(Math.min(110, Math.max(56, el.clientHeight * (el.clientWidth < 600 ? 0.15 : 0.22))));
-/**
- * #1217 아래 패널(RSI · 스토캐스틱)을 같은 높이로, 나머지는 가격 패널에. lightweight-charts 의 pane.setHeight 는 바뀐 만큼을
- * 다른 패널 모두에서 나눠 빼서, RSI 다음 스토캐스틱을 맞추면 RSI 가 다시 줄었다 — 비율(stretch factor)을 한꺼번에 정한다.
- */
-function sizePanes(chart: IChartApi, el: HTMLElement) {
-  const panes = chart.panes();
-  if (panes.length < 2) return;
-  const osc = rsiHeight(el);
-  panes[0].setStretchFactor(Math.max(osc, el.clientHeight - 28 - osc * (panes.length - 1)));
-  for (const pane of panes.slice(1)) pane.setStretchFactor(osc);
-}
-
-// 주기 · 표시 선택은 이 브라우저에 기억한다(사생활 모드 · 막힌 저장소에서도 화면은 그대로 동작).
-const PREFS_KEY = "desk.priceChart.v2";
-const OLD_PREFS_KEY = "desk.priceChart.v1";   // #98 전 — 피보나치는 기본 꺼짐으로 바뀌어 옮기지 않는다
-function loadPrefs(): { interval: Interval; show: Show; preset: Preset; custom: Show } {
-  try {
-    const stored = localStorage.getItem(PREFS_KEY);
-    if (stored == null && localStorage.getItem(OLD_PREFS_KEY) == null) {
-      return { interval: "1d", show: applyPreset({ ...DEFAULT_SHOW }, "entry"), preset: "entry", custom: { ...DEFAULT_SHOW } };
-    }
-    const raw = JSON.parse(stored ?? localStorage.getItem(OLD_PREFS_KEY) ?? "{}");
-    if (stored == null && raw.show) delete raw.show.fib;
-    const interval = INTERVALS.some((i) => i.iv === raw.interval) ? (raw.interval as Interval) : "1d";
-    const show = { ...DEFAULT_SHOW };
-    for (const k of Object.keys(DEFAULT_SHOW) as (keyof Show)[]) if (typeof raw.show?.[k] === "boolean") show[k] = raw.show[k];
-    const preset: Preset = raw.preset in PRESET_LABEL ? raw.preset : "custom";
-    // #313 저장된 설정에 entry 가 없으면(이 기능 전) 고른 묶음을 따른다 — 버튼과 화면이 어긋나지 않게
-    if (typeof raw.show?.entry !== "boolean") show.entry = preset !== "custom" && PRESET_ON[preset].includes("entry");
-    // #466 갭 표시가 생기기 전 설정: 고른 묶음을 따르고, "직접" 이면 켠다
-    if (typeof raw.show?.gaps !== "boolean") show.gaps = preset === "custom" || PRESET_ON[preset].includes("gaps");
-    // #612 평행 채널 · 짧은 추세선이 생기기 전 설정: 고른 묶음을 따르고, "직접" 이면 켠다
-    for (const k of ["chan", "ltrend", "long"] as const) if (typeof raw.show?.[k] !== "boolean") show[k] = preset === "custom" || PRESET_ON[preset].includes(k);
-    const custom = { ...show };
-    for (const k of Object.keys(DEFAULT_SHOW) as (keyof Show)[]) if (typeof raw.custom?.[k] === "boolean") custom[k] = raw.custom[k];
-    if (typeof raw.custom?.entry !== "boolean") custom.entry = false;
-    return { interval, show, preset, custom };
-  } catch {
-    return { interval: "1d", show: applyPreset({ ...DEFAULT_SHOW }, "entry"), preset: "entry" as Preset, custom: { ...DEFAULT_SHOW } };
-  }
-}
-function savePrefs(interval: Interval, show: Show, preset: Preset, custom: Show) {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ interval, show, preset, custom }));
-  } catch {
-    /* 저장소가 막혀 있으면 기억만 못 한다 */
-  }
-}
-
-// 마지막 종가에서 이만큼 넘게 떨어진 계획선(분할 전 옛 분석 등)은 축 범위 계산에서 뺀다 — 봉이 납작해지지 않게.
-const AUTOSCALE_MAX_GAP = 0.5;
-// #560 전망 기준가와 분석일 종가가 이만큼 넘게 다르면 원뿔을 그리지 않는다
-const OUTLOOK_FAR = 0.2;
-
-/** 체결이 든 봉 — 분봉은 체결 시각이 든 봉(장 전 · 시간외는 그날 첫 봉, 그날 봉이 없으면 null), 일봉 이상은 그 거래일이 든 봉. */
-function fillBar(f: ReviewRow, rows: { key: Key; day?: string }[], intraday: boolean, ticker: string): Key | null {
-  const keys = rows.map((r) => r.key);
-  const fillOn = marketDay(f.filled_at, ticker);
-  const at = barFor(keys, intraday ? kstStamp(f.filled_at) : fillOn);
-  if (at == null) return null;
-  if (intraday && rows.find((r) => r.key === at)?.day !== fillOn) return rows.find((r) => r.day === fillOn)?.key ?? null;
-  return at;
-}
-
-const isKorean = (ticker: string) => /\.(KS|KQ)$/i.test(ticker);
-const baseCode = (ticker: string) => ticker.split(".")[0].toUpperCase();
-const KST_SEC = 9 * 3600;
-
-/** 봉 시각(UTC) → 한국 날짜. 국장 자정(KST) · 미장 자정(ET) 모두 그 거래일 날짜가 된다. */
-function kstDay(iso: string): string {
-  return new Date(new Date(iso).getTime() + KST_SEC * 1000).toISOString().slice(0, 10);
-}
-
-const ET_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" });
-
-/** 어떤 시각이 그 종목의 몇 일 거래인지. 미장 정규장은 KST 로 자정을 넘기므로 뉴욕 날짜로 본다. */
-function marketDay(iso: string, ticker: string): string {
-  return isKorean(ticker) ? kstDay(iso) : ET_DAY.format(new Date(iso));
-}
-
-/** 분봉 시간축 값 — 차트는 UTC 로 그리므로 9시간을 더해 눈금 · 십자선이 한국 시각으로 보이게 한다. */
-function kstStamp(iso: string): number {
-  return Math.floor(new Date(iso).getTime() / 1000) + KST_SEC;
-}
-
-type Key = string | number; // 일봉 이상: "YYYY-MM-DD", 분봉: 한국 시각 초
-type Row = { key: Key; day: string; bar: Candles["bars"][number] };
-
-/** 봉을 시간축 값으로 — 같은 값은 마지막 봉만 남기고 오름차순(야후가 진행 중 봉을 덧붙여도 setData 가 throw 하지 않게). */
-function toRows(bars: Candles["bars"], intraday: boolean, ticker: string): Row[] {
-  const byKey = new Map<Key, Row>();
-  for (const bar of bars) {
-    const key = intraday ? kstStamp(bar.at) : kstDay(bar.at);
-    byKey.set(key, { key, day: intraday ? marketDay(bar.at, ticker) : (key as string), bar });
-  }
-  return [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-}
-
-/** 그 시점이 들어가는 봉(그 시점 이하의 마지막 봉). 차트 앞이면 null. */
-/** #206 과열 · 침체 판정의 이름과 극단 마커 문구 */
-const OSC_ZONE: Record<"hot" | "cold" | "neutral", string> = { hot: "위험 구간(과열)", cold: "바닥권(침체)", neutral: "중립" };
-const pct = (x: number | undefined | null) => (x == null ? "" : `${x > 0 ? "+" : ""}${(x * 100).toFixed(0)}%`);
-function oscLine(r: OscReading | null | undefined, label: string): string | null {
-  if (!r || !r.zone) return null;
-  return `${label} ${OSC_ZONE[r.zone]}${r.reason ? ` — ${r.reason}` : ""}`;
-}
-
-function barFor(keys: Key[], at: Key): Key | null {
-  let hit: Key | null = null;
-  for (const k of keys) {
-    if (k <= at) hit = k;
-    else break;
-  }
-  return hit;
-}
-
-// #438 방향 전망 보기 · 기간 — 이 브라우저에 기억(기본 켜짐 · 1개월)
-const OUTLOOK_KEY = "desk.chart.outlook";
-type OutlookPrefs = { on: boolean; period: OutlookPeriodId };
-function loadOutlookPrefs(): OutlookPrefs {
-  try {
-    const raw = JSON.parse(localStorage.getItem(OUTLOOK_KEY) ?? "{}");
-    return { on: raw.on !== false, period: raw.period === "1w" ? "1w" : "1m" };
-  } catch {
-    return { on: true, period: "1m" };
-  }
-}
-function saveOutlookPrefs(p: OutlookPrefs) {
-  try {
-    localStorage.setItem(OUTLOOK_KEY, JSON.stringify(p));
-  } catch {
-    /* 저장 못 해도 이번 화면은 그대로 */
-  }
-}
-
-
-type SrMode = "plan" | "now";
-const SR_LABEL: Record<SrMode, string> = { plan: "분석 당시", now: "지금" };
-const TF_LABEL: Record<SrLevel["timeframe"], string> = { "1d": "일봉", "1w": "주봉" };
-/** 추세선의 봉 주기 — 분봉 지평이면 5m · 60m 도 온다. */
-function tfLabel(tf: string): string {
-  if (tf in TF_LABEL) return TF_LABEL[tf as SrLevel["timeframe"]];
-  const m = /^(\d+)m$/.exec(tf);
-  return m ? `${m[1]}분봉` : tf;
-}
-const TREND_NAME: Record<Trendline["kind"], string> = { support: "상승 지지선", resistance: "하락 저항선" };
-const TREND_STATE: Record<Trendline["state"], string> = { intact: "유지", testing: "시험 중", broken: "이탈" };
-const PATTERN_STATE: Record<ChartPattern["state"], string> = { converging: "수렴 중", broke_up: "위로 이탈", broke_down: "아래로 이탈" };
-const TEXTBOOK: Record<ChartPattern["expected"], string> = { up: "위", down: "아래", none: "정해진 쪽 없음" };
-/** #297 측정 한 줄: 검증 구간이 무작위로 섞은 가격과 다른지 */
-function patternRecord(p: ChartPattern): string {
-  const s = p.stats;
-  if (!s) return "이 주기는 과거 측정이 없습니다 — 선으로만 보세요.";
-  const v = s.valid, b = s.null;
-  const head = v?.expected_pct != null && b?.expected_pct != null
-    ? `과거 검증 ${v.n}건 중 교과서 방향(${TEXTBOOK[p.expected]}) 이탈 ${v.expected_pct}% · 무작위로 섞은 가격 ${b.expected_pct}%`
-    : `과거 ${s.n}건 측정`;
-  const verdict = s.verdict === "edge" ? `→ 우위 있음(${s.edge_pct && s.edge_pct > 0 ? "+" : ""}${s.edge_pct}%p)`
-    : s.verdict === "unstable" ? "→ 학습 · 검증 구간이 엇갈려 믿기 어려움"
-      : "→ 무작위와 차이 없음: 방향 근거가 아니라 지지 · 저항선으로만";
-  return `${head} ${verdict}`;
-}
-const signed = (v: number) => `${v > 0 ? "+" : ""}${v}`;
-
-/**
- * 추세선의 그 시각 가격. 선은 로그 가격에서 직선이라 앵커 · 끝 세 점 사이를 로그로 시간 비례해 잇는다 —
- * 보는 차트 주기(주봉 · 분봉)가 선을 그은 주기와 달라도 같은 자리에 놓인다.
- */
-function lineAt(t: Trendline, ms: number): number {
-  const pts = [...t.anchors, t.end]
-    .map((p) => ({ ms: Date.parse(p.at), lp: Math.log(p.price) }))
-    .sort((a, b) => a.ms - b.ms);
-  let [a, b] = [pts[0], pts[1]];
-  for (let i = 1; i < pts.length - 1; i++) if (ms > pts[i].ms) [a, b] = [pts[i], pts[i + 1]];
-  if (b.ms === a.ms) return Math.exp(b.lp);
-  return Math.exp(a.lp + ((b.lp - a.lp) * (ms - a.ms)) / (b.ms - a.ms));
-}
-
-/** 분봉 주기(1m · 5m · 60m …) — 1M(월봉)과 구별 */
-const isIntradayTf = (tf: string) => /^\d+m$/.test(tf);
-
-type Hover = { x: number; y: number; key: string } & (
-  | { type: "sr"; level: SrLevel }
-  | { type: "trend"; line: Trendline; here: number }
-  | { type: "fib"; level: FibLevel; fib: Fibonacci }
-  | { type: "vp"; vp: VolumeProfile }
-);
-
-/** 지지 · 저항은 그 계산의 기준가 위 · 아래로 나뉜다 — 어느 가격 기준인지 같이 적는다. */
-function srNote(mode: SrMode, src: Partial<SupportResistance> | null): string {
-  const ref = src?.reference_price != null ? price(src.reference_price) : null;
-  const kind = src?.reference === "live" ? "실시간가" : "종가";
-  const day = src?.as_of ? ` · ${kstDay(src.as_of)}` : "";
-  const base = ref ? `기준가 ${ref}(${kind}${day}) 아래는 지지, 위는 저항` : "기준가 아래는 지지, 위는 저항";
-  return mode === "plan"
-    ? `분석할 때 에이전트가 받은 구역 — ${base}. 지금 가격과는 위아래가 다를 수 있습니다. 가격 기록의 계산이지 예측이 아닙니다.`
-    : `지금 봉 기준 — ${base}. 가격 기록의 계산이지 예측이 아닙니다.`;
-}
-
-const TIP_W = 260;
-/** 툴팁을 차트 상자 안에 — 오른쪽 끝에선 왼쪽으로, 위쪽 끝에선 선 아래로. */
-function tipPosition(h: { x: number; y: number }, el: HTMLDivElement | null): { left: number; top: number } {
-  const width = el?.clientWidth ?? TIP_W + 8;
-  const left = Math.min(Math.max(4, h.x - TIP_W / 2), Math.max(4, width - TIP_W - 4));
-  const top = h.y > 80 ? h.y - 72 : h.y + 12;
-  return { left, top };
-}
-
-type Drawn = {
-  chart: IChartApi;
-  series: ISeriesApi<"Candlestick">;
-  volume: ISeriesApi<"Histogram">;
-  rsi: ISeriesApi<"Line"> | null;
-  /** #206 스토캐스틱 %K (아래 패널) */
-  stoch: ISeriesApi<"Line"> | null;
-  markers: ISeriesMarkersPluginApi<Time>;
-  rows: Row[];
-  ticker: string;
-  source: string | null;
-  intraday: boolean;
-  /** 그린 봉 주기 — 같은 주기의 추세선은 봉 순서로 */
-  interval: Interval;
-  lastClose: number;
-  /** chart.remove() 뒤에는 false — 지운 차트에 선을 지우면 다시 그리기가 예약돼 throw 한다.
-   * #983 effect 는 정리뿐 아니라 시작할 때도 본다: 봉이 바뀌는 커밋에서 차트 effect 가 옛 차트를 지운 뒤, deps 가 함께 바뀐 다른 effect 가
-   * 아직 옛 `drawn` 으로 다시 돌며 선 · 시리즈 · 띠를 붙이면 지운 차트에 그리기가 예약돼 "Object is disposed" 가 난다. */
-  alive: { current: boolean };
-};
-
-/** #1217 차트 왼쪽 위 OHLC 줄이 덮는 칸(차트 상자 기준 CSS px) — 글자가 있는 자식들의 오른쪽 · 아래 끝 */
-function ohlcEdge(el: HTMLElement | null): { right: number; bottom: number } | null {
-  const host = el?.parentElement;
-  if (!el || !host || !el.childElementCount) return null;
-  const origin = host.getBoundingClientRect();
-  let right = 0, bottom = 0;
-  for (const c of el.children) {
-    const r = c.getBoundingClientRect();
-    if (!r.width || !r.height) continue;
-    right = Math.max(right, r.right - origin.left);
-    bottom = Math.max(bottom, r.bottom - origin.top);
-  }
-  return right > 0 ? { right, bottom } : null;
-}
-
-const ohlc = (b: Row["bar"]) => ({ open: b.open, high: b.high, low: b.low, close: b.close });
-type ShownTail = { drawn: Drawn; bar: Row["bar"]; source: string | null };
-/** 봉 한 칸(초) — 실시간 값이 이보다 오래 끊겼다 오면(가린 탭 · 화면 밖) 그 사이 봉이 빠지므로 봉을 다시 받는다 */
-const STEP_SEC: Record<Interval, number> = {
-  "5m": 300, "10m": 600, "15m": 900, "30m": 1800, "60m": 3600, "120m": 7200, "240m": 14400, "1d": 86400, "1w": 7 * 86400, "1M": 28 * 86400, "1y": 365 * 86400,
-};
-
-/**
- * #654 마지막 봉 · 현재가를 몇 초마다(GET /api/candles/live, #653) — 차트가 화면에 보이고 탭이 보일 때만 묻는다.
- * 차트를 다시 만들지 않고 series.update 로 마지막 봉만: 진행 중 봉은 반투명 몸통 + 테두리, 새 봉이 열리면 앞 봉은 보통 색으로.
- * 추정 값이 실제 봉 칸에 들면(price_only) 봉은 그대로 두고 "추정" 점선만. 실패(503)면 그린 봉 그대로 둔다.
- * 이 이름표만 몇 초마다 다시 그려진다(큰 차트 컴포넌트는 그대로).
- */
-function LiveBarTag({ drawn, ticker, interval, watch, fallback, onStale, onQuote }: {
-  drawn: Drawn | null;
-  ticker: string;
-  interval: Exclude<Interval, "10m">;
-  /** 이 요소가 화면 밖이면 쉰다 */
-  watch: RefObject<HTMLElement | null>;
-  /** 실시간 값이 아직 없을 때 적을 봉 원천 */
-  fallback: string;
-  /** 봉 한 칸보다 오래 쉬었다 돌아왔다 — 봉을 다시 받아 달라 */
-  onStale: () => void;
-  onQuote: (drawn: Drawn, quote: DrawingQuote | null) => void;
-}) {
-  const inView = useInView(watch);
-  const [received, setReceived] = useState<CandleLive | null>(null);
-  const poll = usePoll(drawn?.alive.current && inView ? `candle-live:${ticker}:${interval}` : null, () => api.candlesLive(ticker, interval),
-    liveMs(INTRADAY.has(interval)), { onData: setReceived });
-  const live = received && drawn?.alive.current && received.interval === interval
-    && sameTicker(ticker, received.ticker) && sameTicker(drawn.ticker, received.ticker) ? received : null;
-  useEffect(() => {
-    if (!drawn?.alive.current || !live) return;
-    const quote = live.price;
-    if (quote == null || !Number.isFinite(quote) || quote <= 0) return;
-    const label = live.estimated ? "추정 시세" : poll.failing ? "마지막 확인 시세"
-      : live.delay_sec ? "지연 시세" : live.live === false ? "마지막 거래 가격" : "시세";
-    onQuote(drawn, { price: quote, label, observedAt: live.price_at });
-    return () => onQuote(drawn, null);
-  }, [drawn, live, poll.failing, onQuote]);
-  const painted = useRef<{ drawn: Drawn; key: Key; bar: Row["bar"] } | null>(null);
-  const [shownTail, setShownTail] = useState<ShownTail | null>(null);
-  const beforeEstimate = useRef<{
-    drawn: Drawn;
-    painted: typeof painted.current;
-    tail: ShownTail | null;
-    candles: ReturnType<Drawn["series"]["data"]>;
-    volume: ReturnType<Drawn["volume"]["data"]>;
-  } | null>(null);
-  // 마지막으로 값을 받은 때(차트를 새로 그린 때부터) — 화면 밖 · 가린 탭에서는 묻지 않으므로 오래 비면 쉬다 온 것
-  const heard = useRef<{ drawn: Drawn | null; at: number }>({ drawn: null, at: 0 });
-  if (heard.current.drawn !== drawn) heard.current = { drawn, at: Date.now() };
-  useEffect(() => {
-    if (!drawn?.alive.current || !live) return;
-    const away = Date.now() - heard.current.at > STEP_SEC[drawn.interval] * 1000;
-    heard.current = { drawn, at: Date.now() };
-    const { series, volume, rows, intraday } = drawn;
-    const time = (k: Key) => (intraday ? (k as UTCTimestamp) : (k as Time));
-    let prev = painted.current?.drawn === drawn ? painted.current : null;
-    const bar = chartTailBar(live, intraday);
-    const key = bar ? (intraday ? kstStamp(bar.at) : kstDay(bar.at)) : null;
-    const saved = beforeEstimate.current?.drawn === drawn ? beforeEstimate.current : null;
-    if (!saved) beforeEstimate.current = null;
-    if (saved && !live.estimated) {
-      // #653 장외 추정이 끝나면 추정봉을 걷고 원천 봉이 이어질 시간축을 복원한다.
-      series.setData([...saved.candles]);
-      volume.setData([...saved.volume]);
-      prev = saved.painted;
-      painted.current = prev;
-      beforeEstimate.current = null;
-      setShownTail(saved.tail);
-    }
-    if (away) {   // 그 사이 끝난 봉들이 빠진다 — 이어 붙이지 말고 봉을 다시 받는다
-      onStale();
-      return;
-    }
-    // 체결이 멈췄다(장 마감 · 추정만) — 진행 중으로 칠했던 봉을 보통 색으로(같은 봉이면 서버의 마지막 값으로)
-    if (prev && (!bar || (live.state === "price_only" && key !== null && key < prev.key))) {
-      const finalBar = live.bar && (intraday ? kstStamp(live.bar.at) : kstDay(live.bar.at)) === prev.key ? live.bar : null;
-      try {
-        series.update({ time: time(prev.key), ...ohlc(finalBar ?? prev.bar) });
-        if (finalBar) setShownTail({ drawn, bar: finalBar, source: finalBar.estimated ? live.source : live.series_source ?? null });
-      } catch {
-        /* 이번만 버린다 */
-      }
-      painted.current = null;
-    }
-    if (bar && key !== null && rows.length) {
-      const lastKey = prev?.key ?? rows[rows.length - 1].key;
-      if (key >= lastKey) {   // 더 앞 봉이면(원천이 막 바뀐 때 등) 건드리지 않는다 — update 가 throw 한다
-        try {
-          if (prev && prev.key < key) series.update({ time: time(prev.key), ...ohlc(prev.bar) }, true);
-          if (bar.estimated && !beforeEstimate.current) {
-            beforeEstimate.current = { drawn, painted: prev, tail: shownTail?.drawn === drawn ? shownTail : null,
-              candles: series.data(), volume: volume.data() };
-          }
-          const c = css(bar.close >= bar.open ? "--up" : "--down");
-          const overlay = live.state !== "price_only" && live.live !== false;
-          series.update({ time: time(key), ...ohlc(bar), color: overlay ? withAlpha(c, 0.35) : c,
-            borderColor: c, wickColor: c });
-          setShownTail({ drawn, bar, source: chartTailSource(live) });
-          if (bar.volume > 0) volume.update({ time: time(key), value: bar.volume, color: withAlpha(c, 0.33) });
-          painted.current = { drawn, key, bar };
-        } catch {
-          /* 시간축과 맞지 않는 값은 이번만 버린다 */
-        }
-      }
-    }
-    if (live.state === "price_only" && live.estimated && live.price != null) {
-      const line = series.createPriceLine({ price: live.price, title: "추정", color: css("--muted"), lineWidth: 1,
-        lineStyle: LineStyle.Dashed, axisLabelVisible: true });
-      return () => {
-        if (drawn.alive.current) series.removePriceLine(line);
-      };
-    }
-    // onStale 은 부모의 useCallback — 값이 올 때만 다시 본다
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [drawn, live]);
-  const last = drawn?.rows.at(-1)?.bar;
-  const tail = shownTail && shownTail.drawn === drawn ? shownTail
-    : last ? { bar: last, source: drawn?.source ?? null } : null;
-  const source = tail?.source ? LIVE_SOURCE_KO[tail.source] ?? tail.source : "원천 미확인";
-  const real = live && live.live !== false && !live.estimated;
-  return (
-    <>
-      {tail ? <span className="chart-tail-tag" title={tail.bar.at}>{` · 마지막 봉 ${price(tail.bar.close)} · ${source}`}</span>
-        : fallback ? ` · ${fallback}` : null}
-      {(live || poll.failing) && (
-        <span className={`chart-live-tag${real ? "" : " chart-live-est"}${poll.failing ? " chart-live-stale" : ""}`} title={LIVE_NOTE}>
-          {live && `시세 ${price(live.price)} · ${liveLabel(live)}`}
-          {poll.failing && (live ? " · 다시 시도 중" : "시세 확인 실패 · 다시 시도 중")}
-        </span>
-      )}
-    </>
-  );
-}
-
-/** 계획의 진입 · 손절 · 목표 말고 더 그을 가로선(관망 계획의 롱 · 숏 진입 조건 등, #68). */
-export interface ExtraLine {
-  price: number;
-  label: string;
-  color: string;
-  dashed?: boolean;
-}
+// #1256 분리 — 순수 모델 · 이름표 · 요약 조각은 ./priceChart/ 로
+export type { ExtraLine, Interval } from "./priceChart/model";
+import {
+  weeklyPriceLines,
+  Interval,
+  INTERVALS,
+  ALERT_INTERVALS,
+  INTRADAY,
+  LOG_SCALE,
+  CONFIG,
+  LABEL,
+  MAX_BARS,
+  OLDER_EDGE,
+  USER_MOVES,
+  Show,
+  SHOW_LABEL,
+  US_TICKER,
+  WALL_RANGE,
+  WALLS_SHOWN,
+  Preset,
+  PRESET_LABEL,
+  OVERLAYS,
+  applyPreset,
+  NEAR_LEVELS,
+  beginnerShow,
+  BEGINNER_MA,
+  faded,
+  sizePanes,
+  loadPrefs,
+  savePrefs,
+  AUTOSCALE_MAX_GAP,
+  OUTLOOK_FAR,
+  fillBar,
+  isKorean,
+  baseCode,
+  kstDay,
+  marketDay,
+  kstStamp,
+  Key,
+  toRows,
+  pct,
+  oscLine,
+  barFor,
+  OutlookPrefs,
+  loadOutlookPrefs,
+  saveOutlookPrefs,
+  SrMode,
+  SR_LABEL,
+  TF_LABEL,
+  tfLabel,
+  TREND_NAME,
+  TREND_STATE,
+  PATTERN_STATE,
+  patternRecord,
+  signed,
+  lineAt,
+  isIntradayTf,
+  Hover,
+  srNote,
+  tipPosition,
+  Drawn,
+  ohlcEdge,
+  ExtraLine,
+} from "./priceChart/model";
+import { LiveBarTag } from "./priceChart/LiveBarTag";
+import { OutlookSummary, PaneTag, LineList } from "./priceChart/parts";
 
 /**
  * 분석 화면의 가격 차트 — 분봉 · 일 · 주 · 월 · 년 캔들 · 거래량, RSI(14) 보조 차트,
@@ -3026,124 +2622,10 @@ function PriceChartInner({ ticker, tradeDate, plan, title, extraLines, initialIn
   );
 }
 
-/** #438 전망 한 줄 요약 · 보기 토글 · 1주/1개월 — "1개월 상승 · 강세 44% · 68% 범위 168~198 · 171 아래면 무효" */
-function OutlookSummary({ outlook, period, on, onPick, daily, outside, far }: {
-  outlook: RunOutlook; period: OutlookPeriodId; on: boolean; onPick: (p: { on?: boolean; period?: OutlookPeriodId }) => void; daily: boolean;
-  /** 분석일이 받아 온 일봉보다 앞 — 원뿔을 그리지 않았다 */
-  outside: boolean;
-  /** #560 전망 기준가가 차트 가격과 많이 다르다 — 원뿔을 그리지 않았다 */
-  far: boolean;
-}) {
-  const p = outlook.periods[period];
-  const d = outlook.decision;
-  const path = d.scenario ? outlook.paths.find((x) => x.name === d.scenario) : undefined;
-  const likeliest = outlook.paths.find((x) => x.name === d.likeliest);
-  return (
-    <div className="outlook-note">
-      <div className="outlook-tools" role="group" aria-label="방향 전망">
-        <button type="button" className={`chip ${on ? "chip-on" : ""}`} aria-pressed={on} onClick={() => onPick({ on: !on })}>전망 보기</button>
-        {OUTLOOK_PERIODS.filter((x) => outlook.periods[x.id]).map((x) => (
-          <button key={x.id} type="button" className={`chip ${period === x.id ? "chip-on" : ""}`} aria-pressed={period === x.id}
-            disabled={!on} onClick={() => onPick({ period: x.id })}>{x.label}</button>
-        ))}
-      </div>
-      {on && (
-        <p className="muted small">
-          <strong>{p?.label ?? period} {directionLabel(outlook)}</strong>
-          {path && <> · {path.label} {Math.round(path.prob * 100)}%</>}
-          {!path && <> · 이 방향의 경로 없음</>}
-          {d.agrees !== true && likeliest && <> (예상도에서 가장 큰 경로는 {likeliest.label} {Math.round(likeliest.prob * 100)}%)</>}
-          {p && <> · 68% 범위 {price(p.band68[0])}~{price(p.band68[1])}({p.due.slice(5).replace("-", ".")}까지)</>}
-          {outlook.invalidation != null && <> · {price(outlook.invalidation)} {d.bias === "short" ? "위" : "아래"}면 무효</>}
-          {d.reason && <> — {d.reason}</>}
-          {!daily && <> · 원뿔은 일봉 차트에서 그립니다</>}
-          {daily && outside && <> · 분석일이 차트 범위보다 앞이라 원뿔은 그리지 않았습니다</>}
-          {daily && far && <> · 전망 기준가({price(outlook.price)})가 차트 가격과 많이 달라(분할 · 다른 기준 가격) 원뿔은 그리지 않았습니다</>}
-          {" · "}<strong>{outlook.disclaimer}</strong>
-        </p>
-      )}
-    </div>
-  );
-}
-
-/** #550 보조 칸 왼쪽 위 이름표 — 이름 + 지금 값 + 한 줄 뜻(좁은 화면은 짧게), ⓘ 로 쉬운 설명 몇 줄 */
-function PaneTag({ id, top, rows, open, onHelp, bottomPane = false, elapsed = null }: {
-  id: PaneId; top: number; rows: Row[]; open: boolean; onHelp: () => void;
-  /** #560 맨 아래 칸 — 왼쪽 아래 TradingView 로고(라이선스 표기)를 비켜 오른쪽으로 민다 */
-  bottomPane?: boolean;
-  /** #559 일봉의 마지막 봉이 진행 중이면 그 장의 경과 비율(0~1, 서버 session_progress) */
-  elapsed?: number | null;
-}) {
-  const t = PANE_TEXT[id];
-  const last = rows[rows.length - 1]?.bar;
-  let value = "";
-  if (id === "vol" && last) {
-    const recent = rows.slice(-21, -1).map((r) => r.bar.volume).filter((v) => v > 0);
-    const avg = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
-    // #559 진행 중인 오늘 봉은 하루 평균과 그대로 견주지 않는다 — 장 전 · 초반은 판정 안 함, 이후엔 경과 비율로 환산
-    // (기준은 서버 setup_filter.VOL_MIN_ELAPSED 와 같은 0.15)
-    if (elapsed != null && elapsed < 0.15) value = `${shortVolume(last.volume)} (오늘 진행 중 · 집계 중)`;
-    else if (elapsed != null) value = `${shortVolume(last.volume)}${avg > 0 ? ` (오늘 진행 중 · 하루치 환산 평소의 ${(last.volume / elapsed / avg).toFixed(1)}배)` : " (오늘 진행 중)"}`;
-    else value = `${shortVolume(last.volume)}${avg > 0 ? ` (평소의 ${(last.volume / avg).toFixed(1)}배)` : ""}`;
-  } else if (id === "rsi" && last?.rsi != null) {
-    value = last.rsi.toFixed(1);
-  } else if (id === "stoch" && last?.stoch_k != null) {
-    value = `${last.stoch_k.toFixed(0)}${last.stoch_d != null ? ` / ${last.stoch_d.toFixed(0)}` : ""}`;
-  }
-  return (
-    <div className={`pane-tag pane-tag-${id}${bottomPane ? " pane-tag-last" : ""}`} style={{ top: top + 3 }}>
-      <span className="pane-tag-line">
-        {/* #560 글은 한 줄로 — 넘치면 말줄임(ⓘ 는 늘 보이게 밖에) */}
-        <span className="pane-tag-txt">
-          <b>{t.name}</b>{value && <span className="pane-tag-v"> {value}</span>}
-          <span className="pane-tag-long"> — {t.long}</span>
-          <span className="pane-tag-short"> · {t.short}</span>
-        </span>
-        <button type="button" className="pane-tag-i" aria-expanded={open} aria-label={`${t.name} 설명`} onClick={onHelp}>ⓘ</button>
-      </span>
-      {open && (
-        <div className="pane-help small" role="note">
-          {t.help.map((line) => <p key={line}>{line}</p>)}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** #612 차트 아래 채널 · 짧은 추세선 목록 — 얇은 선을 누르기 어려운 좁은 화면에서도 이름을 눌러 설명을 연다 */
-function LineList({ lines, chan, ltrend, onPick }: { lines: LinesReport; chan: boolean; ltrend: boolean; onPick: (p: LinePick) => void }) {
-  const chans = chan ? lines.channels.slice(0, 2) : [];
-  const trends = ltrend ? lines.trendlines : [];
-  return (
-    <div className="line-list">
-      {chans.length + trends.length === 0 ? (
-        <p className="muted small">이 {TF_KO[lines.timeframe] ?? "주기"}에서 찾은 채널 · 추세선이 없어요.</p>
-      ) : (
-        <ul className="sr-list" aria-label="평행 채널 · 짧은 추세선">
-          {chans.map((c) => (
-            <li key={c.id}>
-              <button type="button" className="link" onClick={() => onPick({ kind: "channel", id: c.id })}>{channelTitle(c)}</button>{" "}
-              <span className="muted small">{CHANNEL_STATE_KO[c.state]} · 하단 {price(c.lower.end.price)} · 상단 {price(c.upper.end.price)}</span>
-            </li>
-          ))}
-          {trends.map((t) => (
-            <li key={t.id}>
-              <button type="button" className="link" onClick={() => onPick({ kind: "trend", id: t.id })}>{trendTitle(t)}</button>{" "}
-              <span className="muted small">{TREND_STATE_KO[t.state]} · {price(t.end.price)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="muted small">
-        굵은 선 = 채널 하단 · 얇은 선 = 상단 · 점선 = 폭 한 칸 바깥 · 주황 = 짧은 추세선(▼▲ 이탈). 선이나 이름을 누르면 설명이 떠요. {lines.note}
-        {lines.fake ? " (API 전이라 화면 확인용 가짜)" : ""}
-      </p>
-    </div>
-  );
-}
 
 /** #627 테마(다크 · 라이트)가 바뀌면 새 색으로 차트를 다시 만든다 — 차트 라이브러리는 CSS 변수를 직접 못 받는다 */
 export default function PriceChart(props: Parameters<typeof PriceChartInner>[0]) {
   const scheme = useColorScheme();
   return <PriceChartInner key={scheme} {...props} />;
 }
+

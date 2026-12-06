@@ -555,6 +555,12 @@ def index_beta(stock: list[tuple[date, float]], index: list[tuple[date, float]],
     return round(beta, 3), n, f"{common[1][0].isoformat()}~{common[-1][0].isoformat()}"
 
 
+def _retrieved(task: asyncio.Future) -> None:
+    """A task nobody awaits any more: its failure is read so asyncio does not report it as never retrieved."""
+    if not task.cancelled():
+        task.exception()
+
+
 @dataclass(frozen=True)
 class EstimateStages:
     closes: asyncio.Semaphore
@@ -781,11 +787,25 @@ class BinanceEstimator:
         hit = self._estimate_entry(ticker)
         if hit is not None and not isinstance(hit[1], Exception):   # an estimate's failure may be Binance's
             return hit[1]  # type: ignore[return-value]
-        found = await self.resolve(ticker)
+        early = None
+        if not ticker.endswith((".KS", ".KQ")) and self._clock() - self._us_loaded >= CONTRACTS_TTL_SEC:
+            # #858 the contract list not read yet (a restart's first board): the close beside it, not after it -
+            # a ticker without a contract has its daily closes read for nothing, once
+            early = asyncio.ensure_future(
+                asyncio.to_thread(self._anchor_close, ticker, session_of(ticker), self._now()))
+        try:
+            found = await self.resolve(ticker)
+        except BaseException:
+            if early is not None:
+                early.add_done_callback(_retrieved)
+            raise
         if found is None:
+            if early is not None:
+                early.add_done_callback(_retrieved)
             return None
         contract, method, basis, multiple = found
-        day, close, _at, is_open = await asyncio.to_thread(self._anchor_close, ticker, session_of(ticker), self._now())
+        day, close, _at, is_open = await (early if early is not None else asyncio.to_thread(
+            self._anchor_close, ticker, session_of(ticker), self._now()))
         return LastClose(ticker=ticker, last_close=_round(close), last_close_date=day.isoformat(),
                          market_state="open" if is_open else "closed", contract=contract, method=method,
                          basis=basis, multiple=multiple)
@@ -868,11 +888,11 @@ class BinanceEstimator:
         if hit is not None and self._clock() - hit[0] < CONTRACTS_TTL_SEC:
             return hit[1]
 
-        def compute() -> tuple[float, int, str] | None:
-            return index_beta(self._daily_closes(ticker), self._daily_closes(BETA_INDEX))
-
         try:
-            beta = await asyncio.to_thread(compute)
+            # #858 the stock's and the index's closes side by side: two cold reads cost one round trip, not two
+            stock, index = await asyncio.gather(asyncio.to_thread(self._daily_closes, ticker),
+                                                asyncio.to_thread(self._daily_closes, BETA_INDEX))
+            beta = index_beta(stock, index)
         except Exception:       # no closes for the stock or the index: no beta, the next source decides
             log.warning("beta of %s against %s unavailable", ticker, BETA_INDEX, exc_info=True)
             return None
@@ -881,11 +901,13 @@ class BinanceEstimator:
         self._betas[ticker] = (self._clock(), beta)
         return beta
 
-    async def candidates(self, ticker: str) -> list[tuple[str, str, str | None, float]]:
+    async def candidates(self, ticker: str, *, first: bool = False) -> list[tuple[str, str, str | None, float]]:
         """#1271 every source that could price ``ticker``, best first, each (contract, method, basis, multiple).
         A Korean stock: its Binance contract, its Hyperliquid contract, then the KOSPI 200 contract (Binance,
         else Hyperliquid) times its beta. Anything else: ``resolve``'s one answer. The next one is used when
-        a source fails at read time."""
+        a source fails at read time. #858 ``first``: only the best one (``resolve``) - the later sources are not
+        looked up once one is found (a stock with its own contract reads neither Hyperliquid's listing nor its
+        beta's closes)."""
         ticker = ticker.upper()
         if not ticker.endswith((".KS", ".KQ")) or ticker == BETA_INDEX:
             found = await self.resolve(ticker)
@@ -893,10 +915,14 @@ class BinanceEstimator:
         out: list[tuple[str, str, str | None, float]] = []
         if own := KR_CONTRACTS.get(ticker[:-3]):
             out.append((own, "binance_perp_mark", None, 1.0))
+            if first:
+                return out
         hl_own = hyperliquid.KR_CONTRACTS.get(ticker[:-3])
         try:
             if hl_own and await self._hl.listed(hl_own):
                 out.append((hl_own, "hyperliquid_perp_mark", None, 1.0))
+                if first:
+                    return out
         except Exception:
             log.warning("Hyperliquid listing unavailable", exc_info=True)
         if (beta := await self._beta(ticker)) is not None:
@@ -916,7 +942,7 @@ class BinanceEstimator:
 
         ticker = ticker.upper()
         if ticker.endswith((".KS", ".KQ")) and ticker != BETA_INDEX:
-            found = await self.candidates(ticker)
+            found = await self.candidates(ticker, first=True)
             return found[0] if found else None
         own = await self.contract_for(ticker)
         if own:

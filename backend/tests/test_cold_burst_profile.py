@@ -28,6 +28,16 @@ def test_concurrent_off_hours_boards_share_origin_limits():
     }
 
 
+def test_korean_board_reads_each_close_once_and_hyperliquid_at_most_once():
+    """#858 (#1271) the Korean board in its session: a stock's change base reads its daily closes once - not the
+    beta's index closes or Hyperliquid's listing when it has its own contract - and the listing once for all."""
+    report = asyncio.run(profile(samples=1, origin_ms=20, http=3, bundle="kr-board", cold_only=True))
+    calls = report["states"]["cold"]["origin_calls_per_bundle"]
+
+    assert calls["yahoo_closes"] == 12 and calls["broker_quote"] == 12
+    assert calls.get("hyperliquid_metaAndAssetCtxs", 0) <= 1
+
+
 def test_short_toss_daily_batch_does_not_hold_the_yahoo_slot(db_url, monkeypatch):
     monkeypatch.setattr(api, "BATCH_PARALLEL_CANDLES", 1)
     origin = _Origin(0)

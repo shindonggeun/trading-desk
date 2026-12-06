@@ -51,6 +51,7 @@ from desk.auth import Auth
 from desk.broker.base import Bar
 from desk.broker.mock import MockBroker
 from desk.estimate import BinanceEstimator
+from desk.hyperliquid import HYPERLIQUID_URL, Hyperliquid
 from desk.prices import PriceSource
 from tests.screen_cache_benchmark import _block_network, _isolated_app_state, _settings
 
@@ -58,6 +59,10 @@ USER = "cold-burst@example.test"
 NOW = datetime(2026, 11, 24, 16, 0, tzinfo=UTC)            # a Tuesday, 11:00 New York: the regular session
 OFF_HOURS = NOW.replace(hour=22)                          # 17:00 New York: after the 21:00 UTC close
 BOARD = ("NQ=F", "ES=F", "^KS11", "^KQ11", "^SOX", "GC=F", "KRW=X", "BTC-USD", "ETH-USD", "XRP-USD", "SOL-USD")
+# #858 a Korean quote board: four of the stocks with their own Binance contract (three also on Hyperliquid), the
+# index (KODEX 200) and seven without a contract - their estimate's source is the index times their beta (#1271)
+KR_BOARD = ("005930.KS", "000660.KS", "005380.KS", "035420.KS", "069500.KS", "051910.KS", "006400.KS",
+            "207940.KS", "373220.KS", "105560.KS", "055550.KS", "012330.KS")
 FAVORITES = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "AMD", "NFLX", "COST", "ADBE",
              "INTC", "QCOM", "MU", "ORCL", "CRM", "PLTR", "COIN", "MSTR", "UBER", "SHOP", "ARM", "SMCI")
 BUNDLES = {   # name -> path -> (route, params)
@@ -87,6 +92,8 @@ BUNDLES = {   # name -> path -> (route, params)
         "projection": ("/api/batch/projection", {"tickers": ",".join(FAVORITES[:12]), "horizon": "swing"}),
         "estimates": ("/api/estimates", {"tickers": ",".join(FAVORITES[:12])}),
     },
+    # #858 the Korean quote board in its session (#1271 widened the sources a Korean ticker resolves to)
+    "kr-board": {"kr_estimates": ("/api/estimates", {"tickers": ",".join(KR_BOARD)})},
     **{f"off-hours-{n}": {"off_hours_estimates": ("/api/estimates", {"tickers": ",".join(FAVORITES[:n])})}
        for n in (12, 24)},
     "off-hours-three-boards": {
@@ -184,11 +191,11 @@ class _Origin:
             self._yahoo("yahoo_closes")
         days = []
         day = NOW.date()
-        while len(days) < 10:
+        while len(days) < 70:                 # #1271 enough daily returns for a beta (BETA_MIN_SAMPLES)
             if day.weekday() < 5:
                 days.append(day)
             day -= timedelta(days=1)
-        return [(d, 100.0 + i) for i, d in enumerate(reversed(days))]
+        return [(d, 40.0 + i) for i, d in enumerate(reversed(days))]   # the last ten as before: 100 to 109
 
     # Binance: async
     async def binance(self, request: httpx.Request) -> httpx.Response:
@@ -213,6 +220,17 @@ class _Origin:
             assert "symbol" not in request.url.params
             return httpx.Response(200, json=[{"symbol": f"{t}USDT", "markPrice": "102"} for t in FAVORITES])
         return httpx.Response(404, json={})
+
+    # Hyperliquid (#1271): async, its HIP-3 dex's listing and marks
+    async def hyperliquid(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.hit(f"hyperliquid_{body.get('type')}")
+        await asyncio.sleep(self.delay)
+        if body.get("type") != "metaAndAssetCtxs":
+            return httpx.Response(404, json={})
+        names = ("xyz:SMSN", "xyz:SKHX", "xyz:HYUNDAI", "xyz:KR200")
+        return httpx.Response(200, json=[{"universe": [{"name": n} for n in names]},
+                                         [{"markPx": "100"} for _ in names]])
 
 
 class _Broker(MockBroker):
@@ -253,7 +271,7 @@ async def _regular(_calendar, ticker: str, now: datetime | None = None) -> str:
 def _check(paths: dict, name: str, response: httpx.Response) -> None:
     response.raise_for_status()
     body = response.json()
-    if name == "estimates":
+    if name in ("estimates", "kr_estimates"):
         bad = [i["ticker"] for i in body["items"] if i.get("state") != "live" or i.get("close") is None]
     elif name.startswith("off_hours_estimates"):
         assert [i["ticker"] for i in body["items"]] == paths[name][1]["tickers"].split(",")
@@ -335,8 +353,11 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
 
     binance = httpx.AsyncClient(transport=httpx.MockTransport(origin.binance), base_url=estimate.BINANCE_URL)
 
+    hl = httpx.AsyncClient(transport=httpx.MockTransport(origin.hyperliquid), base_url=HYPERLIQUID_URL)
+
     def fresh_estimator() -> BinanceEstimator:
-        return BinanceEstimator(http=binance, now=lambda: now, clock=clock, after_hours=None)
+        return BinanceEstimator(http=binance, now=lambda: now, clock=clock, after_hours=None,
+                                hl=Hyperliquid(http=hl, clock=clock))
 
     original_session = sessions.session
 
@@ -401,7 +422,8 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                 # every cache the bundle reads, emptied in place (the app holds these objects)
                 source.__init__(broker, yahoo_quote=origin.yahoo_quote, yahoo_candles=origin.yahoo_candles,
                                 clock=clock)
-                estimator.__init__(http=binance, now=lambda: now, clock=clock, after_hours=None)
+                estimator.__init__(http=binance, now=lambda: now, clock=clock, after_hours=None,
+                                   hl=Hyperliquid(http=hl, clock=clock))
                 estimate._CLOSES.clear()
                 estimate._CLOSES_FAILED.clear()
                 sr._CACHE.clear()
@@ -464,6 +486,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                 task.cancel()
             await stack.aclose()
             await binance.aclose()
+            await hl.aclose()
     return {"bundle": bundle, "origin_ms": origin_ms, "http": http, "samples": samples, "late_sec": late_sec,
             **limits, "states": results}
 

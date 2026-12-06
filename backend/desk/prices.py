@@ -76,6 +76,12 @@ REFRESH_AHEAD = 0.8
 # one read; a wide count asked once stops widening the reads after that
 MERGE_MAX_COUNT = 500
 MERGE_REMEMBER_SEC = 300.0
+# #858 a Yahoo family's narrowest read: a Yahoo read costs one request whatever its count (a period), and every
+# horizon's levels read 200 daily bars (desk.horizons, primary or secondary). The market board's 63 daily bars and
+# its tiles' levels asked together after a restart (nothing remembered yet) were two reads of each symbol's daily
+# bars; read 200 wide, the levels' ask joins the board's read (tests/cold_burst_profile.py: 11 of the first look's
+# 104 Yahoo reads). Only the Yahoo lane: the broker's (Toss) counts stay as asked
+YAHOO_WIDTH_FLOOR = {"1d": 200}
 # #874 rows x (indicators + 1) past this are built on desk.pools.COMPUTE, not the event loop: a 2,000-bar chart
 # with every indicator takes ~25 ms; the dashboard's 63 / 78 bars without one ~0.4 ms (not worth a thread hop)
 COMPUTE_MIN_CELLS = 2000
@@ -744,7 +750,8 @@ class PriceSource:
         asked[count] = now
         for c in [c for c, at in asked.items() if now - at >= MERGE_REMEMBER_SEC]:
             del asked[c]
-        return max(asked)
+        floor = YAHOO_WIDTH_FLOOR.get(key[1], 0) if key[2] == "yahoo" else 0
+        return max(max(asked), floor)
 
     def _refresh(self, key: tuple, ticker: str, interval: str, width: int, indicators: tuple[str, ...],
                  ttl: float) -> None:

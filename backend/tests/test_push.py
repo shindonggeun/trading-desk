@@ -185,3 +185,18 @@ def test_after_snapshot_judges_each_market_on_todays_points(db_url, monkeypatch)
     assert [(r["trade_date"], r["market"]) for r in got] == [("2026-11-13", "futures")]
     assert alerts.after_snapshot(lambda day: [], day=date(2026, 11, 13)) == []
     engine.dispose()
+
+
+def test_a_failed_push_logs_no_subscription_endpoint(db_url, caplog):
+    """#1304 a transport error's text carries the push service's URL - the subscription's secret path: the log
+    keeps the device label and the error's type only."""
+    engine = _store_with_sub(db_url)
+
+    def broken(sub, _data):
+        raise ConnectionError(f"Max retries exceeded with url: {sub['endpoint']}")
+
+    with caplog.at_level("WARNING", logger="desk.push"):
+        assert _pusher(engine, broken).to_user(1, {"title": "t"}) == 0
+    assert "ConnectionError" in caplog.text
+    assert SUB["endpoint"] not in caplog.text and "/fcm/send/" not in caplog.text
+    engine.dispose()

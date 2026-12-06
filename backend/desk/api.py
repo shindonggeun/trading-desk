@@ -23,7 +23,7 @@ from fastapi import Path as FastPath
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import not_, select
+from sqlalchemy import and_, not_, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -141,7 +141,7 @@ from .auth import COOKIE, Auth, Busy, LoginThrottle, User, hash_token
 from .broker import kis_stream, make_broker
 from .broker_issuer_lock import BrokerIssuerLock
 from .consensus import fake_summariser, llm_summariser
-from .db import account_owner_binding, make_engine, migrate, now, require_schema_at_head
+from .db import account_owner_binding, make_engine, migrate, now, require_schema_at_head, run_submissions
 from .db import runs as run_rows
 from .estimate import CANDLE_INTERVALS, BinanceEstimator, EstimateStages, naver_overtime, trading_soon
 from .estimate import SHARED_NS as ESTIMATE_NS
@@ -2210,7 +2210,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         # async on purpose: runs on the loop thread, so it cannot land between RunManager's
         # mark_done() and its last plan/done events (no await between them), and Hub is touched
         # from the loop only.
-        scope = run_reader.change_scope(request.state.user.id) if run_reader is not None else account_scope(request)
+        scope = run_reader.change_scope(request.state.user.id) if run_reader is not None else legacy_change_scope(request)
         cache = _RUN_READ_CACHE if run_reader is not None else None
         result = store.delete_run(run_id, scope=scope)
         if result == "missing":
@@ -2231,6 +2231,17 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         """Legacy #775: a run that read the broker account (use_portfolio) is the owner's alone - listed,
         counted and deleted by no other account. None for the owner."""
         return None if owns(request) else not_(account_run(run_rows.c.options))
+
+    def legacy_change_scope(request: Request):
+        """Legacy #1304: the runs an account deletes - the owner any (None); another account only the
+        non-account runs it asked for (run_submissions). A run with no submission recorded is the owner's."""
+        if owns(request):
+            return None
+        submitted = select(run_submissions.c.run_id).where(
+            run_submissions.c.run_id == run_rows.c.id,
+            run_submissions.c.submitted_by_user_id == request.state.user.id,
+        ).correlate(run_rows).exists()
+        return and_(not_(account_run(run_rows.c.options)), submitted)
 
     def legacy_run(request: Request, run_id: str) -> dict | None:
         """Legacy #775: the stored run, or None when it is missing or another account's view of an account
@@ -2281,9 +2292,12 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         async with lock:
             await verify_full_run(request, run_id)
             viewer_id = request.state.user.id
-            can_cache = run_reader is None or run_reader.may_change(viewer_id, run_id)
+            if run_reader is not None:
+                can_cache = run_reader.may_change(viewer_id, run_id)
+            else:   # legacy #1304: kept (and refreshed) by the owner or the run's submitter only
+                can_cache = await asyncio.to_thread(lambda: owns(request) or store.submitter_of(run_id) == viewer_id)
             if refresh and not can_cache:
-                raise HTTPException(403, "cannot change this analysis", headers=_RUN_READ_CACHE)
+                raise HTTPException(403, "cannot change this analysis", headers=cache)
             kept = None if refresh else store.last_event_data(run_id, "explain")
             if kept:
                 return kept
@@ -2387,9 +2401,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         return {"items": brief_desk.list(limit), "generating": brief_desk.generating}
 
     @app.post("/api/briefs/morning/run", status_code=202)
-    async def morning_brief_run():
+    async def morning_brief_run(request: Request):
         """Write one now in the background (one at a time, MANUAL_PER_DAY a Korean day - the plan's quota):
-        poll ``GET /api/briefs/morning`` for ``generating``."""
+        poll ``GET /api/briefs/morning`` for ``generating``. #1304 the desk's owner only (the quota is the desk's)."""
+        if not await asyncio.to_thread(owns, request):
+            raise HTTPException(403, "only the desk's owner runs the morning brief")
         if brief_desk.generating:
             raise HTTPException(409, "이미 만드는 중이에요")
         brief_desk.generating = True      # taken now (no await since the check): a second click gets 409
@@ -3323,8 +3339,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
     @app.put("/api/paper/settings")
     def paper_settings_put(body: PaperSettingsIn, request: Request):
-        if owners is not None:
-            must_own_account(request)
+        must_own_account(request)      # #1304 the shared paper account's settings: the owner's, in legacy mode too
         patch = body.model_dump(exclude_unset=True)
         if "start_date" in patch and patch["start_date"] == "":
             patch["start_date"] = None
@@ -3348,14 +3363,16 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         return await asyncio.to_thread(lambda: paper_for(request).trades(status, direction, ticker, limit))
 
     @app.get("/api/stats/plans")
-    def plan_stats(days: int = 90):
+    def plan_stats(request: Request, days: int = 90):
         """How the plans of the last ``days`` played out (desk.outcome): by horizon, rating,
         direction, the desk's opinion and analyst set, plus a win-probability calibration.
-        Runs older than the retention are gone, so the window stops there."""
+        Runs older than the retention are gone, so the window stops there. #1304 legacy: the runs
+        GET /api/runs lists for the account asking (another account's leave out the account runs)."""
         limit = settings.retention_days if settings.retention_days > 0 else 365
         days = min(max(days, 1), limit)
         since = now() - timedelta(days=days)
-        result = outcome.stats(store.scored_since(since, public_only=protected))
+        scope = None if protected else account_scope(request)
+        result = outcome.stats(store.scored_since(since, public_only=protected, scope=scope))
         return {"days": days, "from": iso(since), "to": iso(now()),
                 "thresholds": {"win_probability": verdict.MIN_PROBABILITY, "agreeing": verdict.MIN_AGREEING},
                 **result}

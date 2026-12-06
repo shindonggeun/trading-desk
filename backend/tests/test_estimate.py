@@ -1243,3 +1243,51 @@ def test_trading_soon_is_the_open_market_or_its_last_half_hour_before(ticker, at
     from desk import estimate
 
     assert estimate.trading_soon(ticker, at.replace(tzinfo=ZoneInfo("Asia/Seoul"))) is soon
+
+
+def test_a_guests_estimate_never_takes_the_owners_cached_or_shared_one(monkeypatch):
+    """#1230 an estimate the owner's board computed (kept ESTIMATE_TTL_SEC, its fetched_at) or the collector shares
+    (the shared tier: a ticker the owner's screens mark) would tell another account which tickers the owner reads
+    off hours. A guest's request computes its own under its own key, never reads the shared tier nor marks; the
+    owner's cached estimate stays the owner's."""
+    from desk import demand, shared_cache, view
+
+    est, _ = _estimator(SATURDAY_KST_10AM)
+    computed: list[bool] = []
+    compute = est._compute
+
+    async def counted(*args, **kwargs):
+        computed.append(view.guest())
+        return await compute(*args, **kwargs)
+
+    reads: list[str] = []
+
+    async def aget(namespace, key):
+        reads.append(key)
+
+    monkeypatch.setattr(est, "_compute", counted)
+    monkeypatch.setattr(demand, "enabled", lambda: True)
+    monkeypatch.setattr(shared_cache, "aget", aget)
+    marked: list[bool] = []
+    real_want = demand.want
+    monkeypatch.setattr(demand, "want", lambda namespace, key: marked.append(view.guest()) or real_want(namespace, key))
+
+    async def as_guest(coro_fn):
+        token = view.GUEST.set(True)
+        try:
+            return await coro_fn()
+        finally:
+            view.GUEST.reset(token)
+
+    async def scenario():
+        owner = await est.estimate("005930.KS")
+        assert reads == ["005930.KS"]
+        guest = await as_guest(lambda: est.estimate("005930.KS"))
+        again = await as_guest(lambda: est.estimate("005930.KS"))     # its own cache, its own key
+        assert await est.estimate("005930.KS") is owner                # the owner's stays the owner's
+        return owner, guest, again
+
+    owner, guest, again = asyncio.run(scenario())
+    assert computed == [False, True] and guest is not owner and again is guest
+    assert reads == ["005930.KS", "005930.KS"]                         # the owner's two reads only
+    assert marked == [False, False]                                    # the owner's closed-market hits only

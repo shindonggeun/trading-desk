@@ -65,7 +65,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from . import demand, hyperliquid, market_calendar, pools, shared_cache
+from . import demand, hyperliquid, market_calendar, pools, shared_cache, view
 from .hyperliquid import Hyperliquid
 from .single_flight import Flights, KeyLocks
 from .ttl_cache import TTLCache
@@ -737,8 +737,15 @@ class BinanceEstimator:
             raise hit[1]
         return True, hit[1]
 
+    @staticmethod
+    def _key(key: str):
+        """#1230 a cache · flight key as the view in hand keeps it (desk.view): a guest's estimates apart from the
+        owner's - an owner's cached one (its ``fetched_at``, how fast it answers) would tell another account which
+        tickers the owner's board reads off hours, the ones the KIS feed subscribes. The owner's key as it was."""
+        return (view.GUEST_KEY, key) if view.guest() else key
+
     def _estimate_entry(self, ticker: str) -> tuple[float, object] | None:
-        hit = self._cache.entry(ticker)
+        hit = self._cache.entry(self._key(ticker))
         if hit is not None and isinstance(hit[1], Estimate) and not current_estimate(
                 ticker, hit[1].fetched_at, self._now()):
             return None
@@ -752,7 +759,9 @@ class BinanceEstimator:
         ticker read on every call that gives a closed market's estimate - a hit too, so that the collector keeps
         computing it (no contract, or the market open: nothing for it to collect)."""
         ticker = ticker.upper()
-        if demand.enabled():
+        # #1230 a guest's request neither reads the shared tier (a hit there is a ticker the owner's screens mark)
+        # nor marks (desk.demand.want): it computes its own, kept under its own key
+        if demand.enabled() and not view.guest():
             hit = await shared_cache.aget(SHARED_NS, ticker)
             if (hit is not None and (shared := shared_estimate(ticker, hit[0])) is not None
                     and current_estimate(ticker, shared.fetched_at, self._now())):
@@ -760,8 +769,8 @@ class BinanceEstimator:
                 return shared
         found, value = self._cached(self._estimate_entry(ticker))   # its value may be None: no contract
         if not found:
-            value = await self._flights.run(ticker, lambda: self._estimate(ticker, stages))
-        if value is not None and value.market_state == "closed":     # only a closed market's estimate is collected
+            value = await self._flights.run(self._key(ticker), lambda: self._estimate(ticker, stages))
+        if value is not None and value.market_state == "closed" and not view.guest():   # #1230 the owner's marks only
             demand.want(SHARED_NS, ticker)
         return value  # type: ignore[return-value]
 
@@ -851,7 +860,7 @@ class BinanceEstimator:
         return sum(1 for g in got if g is True)
 
     def _remember(self, ticker: str, value: object) -> None:
-        self._cache.put(ticker, value)
+        self._cache.put(self._key(ticker), value)
 
     async def _beta(self, ticker: str) -> tuple[float, int, str] | None:
         """#1271 the stock's beta against KODEX 200, cached for a day (the closes are daily)."""
@@ -1056,7 +1065,7 @@ class BinanceEstimator:
         if interval not in CANDLE_INTERVALS:
             raise ValueError(f"interval must be one of {', '.join(CANDLE_INTERVALS)}")
         ticker = ticker.upper()
-        key = f"candles:{ticker}:{interval}"
+        key = self._key(f"candles:{ticker}:{interval}")      # #1230 a guest's apart, as estimate's
         # #858: the cache holds the value (since #628), not (stamp, value) - reading it as a pair raised
         # KeyError 0 on every ask inside the window ("estimated candles for NQ=F failed: 0")
         found, value = self._cached(self._cache.entry(key))
@@ -1064,7 +1073,7 @@ class BinanceEstimator:
             return value  # type: ignore[return-value]
         return await self._flights.run(key, lambda: self._candles_kept(key, ticker, interval))
 
-    async def _candles_kept(self, key: str, ticker: str, interval: str) -> dict | None:
+    async def _candles_kept(self, key, ticker: str, interval: str) -> dict | None:
         try:
             result = await self._candles(ticker, interval)
         except Exception as exc:

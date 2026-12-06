@@ -37,6 +37,7 @@ class Observation:
     observed_at: datetime
     direction: Direction
     fetched_at: datetime | None = None
+    details: dict = field(default_factory=dict)  # 숫자 보조값(예: 원 단위 값, 5일 변화)
 
 
 Candles = Callable[[str, str, int], Awaitable[dict]]
@@ -195,8 +196,10 @@ def _measure_evidence(id_: str, unit: str, item: Observation | _Evidence | None,
         return _Evidence(id_, unit, "missing", "invalid_observation")
     # 보조 지표는 공개 지연을 감안해 직전 거래일 자료까지 판정에 쓴다.
     stale = day < market_calendar.previous_open("us", _last_closed_day(now))
+    extra = item.details if isinstance(item.details, dict) else {}
+    details = {key: round(n, 2) for key, raw in extra.items() if isinstance(key, str) and (n := _number(raw)) is not None}
     return _Evidence(id_, unit, "stale" if stale else "available", "publication_lag" if stale else None,
-                     item.source, _iso(at), _iso(fetched), _age(now, at), val, item.direction)
+                     item.source, _iso(at), _iso(fetched), _age(now, at), val, item.direction, details)
 
 
 def _archived_observation(series: ObservationSeries, now: datetime) -> Observation | None:

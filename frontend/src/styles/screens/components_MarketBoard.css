@@ -21,12 +21,27 @@ a.mb-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px;
 .fear-empty .fg-value,
 .fear-empty .fg-name { fill: var(--text); opacity: .7; }
 
-/* 글자로 쓰는 노랑 · 연두는 밝은 바탕에서 흐려 조금 어둡게 */
+/* 글자로 쓰는 단계 색은 본문색(--text)과 섞어 --surface-2 위 4.5:1 이상으로(#1286).
+   다크는 극공포만 섞고(빨강 3.8 → 4.95), 라이트는 노랑 · 주황 · 연두 · 초록이 흰 바탕에서 흐려 더 많이 섞는다 */
 .fg-band.fg-neutral,
 .fg-name.fg-neutral { color: color-mix(in srgb, var(--fg-n) 70%, var(--text)); fill: color-mix(in srgb, var(--fg-n) 70%, var(--text)); }
 
 .fg-band.fg-greed,
 .fg-name.fg-greed { color: color-mix(in srgb, var(--fg-g) 75%, var(--text)); fill: color-mix(in srgb, var(--fg-g) 75%, var(--text)); }
+
+.fg-band.fg-extreme_fear,
+.fg-name.fg-extreme_fear { color: color-mix(in srgb, var(--fg-ef) 75%, var(--text)); fill: color-mix(in srgb, var(--fg-ef) 75%, var(--text)); }
+
+@media (prefers-color-scheme: light) {
+  .fg-band.fg-fear,
+  .fg-name.fg-fear { color: color-mix(in srgb, var(--fg-f) 55%, var(--text)); fill: color-mix(in srgb, var(--fg-f) 55%, var(--text)); }
+  .fg-band.fg-neutral,
+  .fg-name.fg-neutral { color: color-mix(in srgb, var(--fg-n) 40%, var(--text)); fill: color-mix(in srgb, var(--fg-n) 40%, var(--text)); }
+  .fg-band.fg-greed,
+  .fg-name.fg-greed { color: color-mix(in srgb, var(--fg-g) 45%, var(--text)); fill: color-mix(in srgb, var(--fg-g) 45%, var(--text)); }
+  .fg-band.fg-extreme_greed,
+  .fg-name.fg-extreme_greed { color: color-mix(in srgb, var(--fg-eg) 55%, var(--text)); fill: color-mix(in srgb, var(--fg-eg) 55%, var(--text)); }
+}
 
 .fg-seg.fg-extreme_fear,
 .fg-seg.fg-fear,

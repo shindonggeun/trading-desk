@@ -22,6 +22,7 @@ const TESTS = [
   ["chart-older-bars", "build"],
   ["chart-tail", "build"],
   ["chat-model-fallback", "loopback"],
+  ["color-contrast", "loopback"],
   ["daily-resistance-context", "dev"],
   ["estimate-stream", "loopback"],
   ["extreme-fear", "dev"],

@@ -6,8 +6,8 @@ import { useEffect, useState } from "react";
  * 여기 FALLBACK 은 토큰을 못 읽을 때(스타일이 아직 없을 때)만 쓰는 다크 테마 값이다 — 색을 바꿀 때는 styles.css 만 고친다.
  */
 const FALLBACK: Record<string, string> = {
-  "--up": "#f2464b", "--down": "#3a86f8", "--long": "#f2464b", "--short": "#3a86f8", "--flat": "#8c939d",
-  "--text": "#e8eaed", "--muted": "#8c939d", "--border": "#2a3038", "--accent": "#c9d1db",
+  "--up": "#f45a5e", "--down": "#4a90f9", "--long": "#f45a5e", "--short": "#4a90f9", "--flat": "#8c939d",
+  "--text": "#e8eaed", "--muted": "#959ca6", "--border": "#2a3038", "--accent": "#c9d1db",
   "--ok": "#3fb68b", "--warn": "#e5a23a", "--danger": "#ff6a3d",
   "--sr-support": "#2bb3a3", "--sr-resistance": "#b58cf0",
   "--flow-foreigner": "#a371f7", "--flow-institution": "#1fa39a", "--flow-individual": "#cf6f2a",

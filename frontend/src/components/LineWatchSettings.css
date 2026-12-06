@@ -19,6 +19,9 @@
 .line-watch-checks label span { display: flex; align-items: center; gap: .3rem; }
 .line-watch-checks small { padding-inline-start: 1.3rem; }
 .line-watch-remove { justify-self: start; }
+.line-watch-auto { display: grid; gap: .3rem; }
+.line-watch-auto p { margin: 0; }
+.line-watch-held { list-style: none; margin: 0; padding: 0; }
 .line-watch-examples { margin-block: .65rem; }
 .line-watch-examples p { margin: .25rem 0; }
 .line-watch-delivery dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .3rem .65rem; }

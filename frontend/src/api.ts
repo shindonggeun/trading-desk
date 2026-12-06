@@ -981,6 +981,10 @@ export interface LineWatch {
   events: Partial<Record<LineWatchEvent, boolean>>;
   can_edit: boolean;
   rules?: LineWatchRule[] | null;
+  /** #1284 보유 종목 자동 포함(기본 켬). 예전 서버는 보내지 않는다. */
+  holdings?: boolean;
+  /** #1284 설정 밖에서 스스로 보는 종목. held 는 주인에게만, 마지막으로 읽은 보유 종목(종목 코드만) */
+  auto?: LineWatchAuto;
   allowed: {
     timeframes: string[];
     events: LineWatchEvent[];
@@ -992,8 +996,16 @@ export interface LineWatch {
   recent: LineSignal[];
 }
 
+export interface LineWatchAuto {
+  always: string[];               // 설정에 없는 NQ=F(설정에 적었으면 설정을 따르므로 빈다)
+  held: string[];
+  holdings_available: boolean;    // 보호 모드면 false
+  timeframes?: string[];          // 자동 종목이 쓰는 시간봉 · 이벤트(종목별 규칙 모드면 1시간봉 닿음만)
+  events?: Partial<Record<LineWatchEvent, boolean>>;
+}
+
 /** rules 생략은 유지, 배열은 전체 교체, null은 보존한 공통 모드로 돌아간다. */
-export type LineWatchPatch = Partial<Pick<LineWatch, "enabled" | "tickers" | "timeframes" | "events" | "rules">>;
+export type LineWatchPatch = Partial<Pick<LineWatch, "enabled" | "tickers" | "timeframes" | "events" | "rules" | "holdings">>;
 
 /** #714 보유 종목 손절 · 익절 알림(#694 GET · PUT /api/holding-watch) — 감시는 주인이 켜기 전까지 꺼짐.
  *  수량 · 금액은 없다. 손절선이 최대 손실선(평단 −n%)이면 stop 은 null(가격을 쓰면 평단이 드러난다). */

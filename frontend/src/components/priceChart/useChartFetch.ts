@@ -5,7 +5,8 @@ import type { LinesReport, LineTf } from "../../types";
 import { usePoll } from "../../poll";
 import { sameTicker } from "../../ticker";
 import { beginnerLines } from "../../chartRead";
-import { INTRADAY, baseCode, type ChartCtxProps } from "./model";
+import { loadChartFills } from "../../chartFills";
+import { INTRADAY, type ChartCtxProps } from "./model";
 import type { useChartLayers } from "./useChartLayers";
 import type { useReadingState } from "./useReadingState";
 import type { useChartFeeds } from "./useChartFeeds";
@@ -98,10 +99,7 @@ export function useChartFetch(c: Ctx) {
   useEffect(() => {
     let live = true;
     setFills([]);
-    api.review(180).then(
-      ({ fills }) => live && setFills(fills.filter((f) => baseCode(f.ticker) === baseCode(ticker))),
-      () => {},
-    );
+    loadChartFills(ticker, api.review).then((fills) => live && setFills(fills)); // #1260 그 종목만 요청
     return () => {
       live = false;
     };

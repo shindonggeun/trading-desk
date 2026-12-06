@@ -11,6 +11,7 @@ import type { StockSocialResponse } from "./stockSocial";
 import type { DayCallSectorsResponse } from "./components/DayCallSectors";
 import type { ChartRead, GapReport, LinesReport, LineTf } from "./types";
 import type { RunRead } from "./types";
+import { reviewPath } from "./chartFills";
 import type { DayCallHistory, DayCallMarket, DayCallStats, DayCallToday, MorningBrief, MorningBriefEmpty, MorningBriefList } from "./types";
 import type { EarningsPreview, FuturesCandles, FuturesInterval, FuturesQuote, FuturesSession, PaperEquity, PaperSettings, PaperSettingsPatch, PaperSummary, PaperTrades, RunExplain, TipsView } from "./types";
 import type { BacktestReport, BacktestSummary, WeeklyHistoryRow, WeeklyMap, WeeklyMapError, CreditView, DeskConfig, EconCalendar, Favorite, Positioning, Sector, DeskEvent, BoardItem, Estimate, EstimatedCandles, FlowInterval, FuturesFlow, FlowMarket, Instrument, LivePlaybooks, MacroBrief, MarketFlow, PlanStats, Portfolio, RegimeSnapshot, RunPage, SupportResistance, BottomZone, ReportDetail, ReportList, Halving, FundBrief, FundChanges, FundDetail, FearIndex, FuturesDaily, FuturesIntraday, IntradayBucket, IntradayFlow, MarketMonth, SectorNewsView, LongShortItem, Projection, StockProfile } from "./types";
@@ -395,8 +396,8 @@ export const api = {
   /** #444 그 세션의 분봉(오래된 것부터) */
   futuresCandles: (session?: FuturesSession, interval: FuturesInterval = "1m") =>
     call<FuturesCandles>(`/api/market/futures/candles?interval=${interval}${session ? `&session=${session}` : ""}`),
-  /** 매매 복기(백엔드 desk/review.py): 최근 days 일 체결을 그때의 분석 계획과 묶는다. 읽기 전용. */
-  review: (days: number) => request<ReviewResponse>(`/api/review?days=${days}`, { cache: "no-store" }),
+  /** 매매 복기(백엔드 desk/review.py): 최근 days 일 체결을 그때의 분석 계획과 묶는다. 읽기 전용. ticker 를 주면 그 종목만(#1260 차트) */
+  review: (days: number, ticker?: string) => request<ReviewResponse>(reviewPath(days, ticker), { cache: "no-store" }),
   quote: (ticker: string) =>
     call<{ ticker: string; price: number; currency: string | null; source: string; fetched_at: string }>(
       `/api/quote?ticker=${encodeURIComponent(ticker)}`,

@@ -397,6 +397,10 @@ class KisStockFlow:
                 merged[name] = old[name]
         return merged
 
+    async def call(self, path: str, tr_id: str, params: dict) -> tuple[dict, datetime]:
+        """One paced KIS call under this module's gate, so sibling readers (#1270) share the app key's budget."""
+        return await self._call(path, tr_id, params)
+
     async def _call(self, path: str, tr_id: str, params: dict) -> tuple[dict, datetime]:
         async with self._gate:
             async with self._pace:

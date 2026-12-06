@@ -83,6 +83,14 @@ KRX_STALE_DAYS = 10                # a last KRX close older than this does not s
 PCT_WINDOW = 252                   # exchange sessions in the percentile, including the observation
 PCT_MIN = 200                      # fewer past closes than this: no percentile
 ORIGIN_KO = {"kis": "한국투자증권", "krx": "KRX", "estimate": "추정"}
+# #1267 without a KRX key the year of closes is paged back from KIS' index daily price (about 30 sessions a page):
+# one pass a KIS_HISTORY_TTL_SEC, a pause between pages and EGW00201 (calls a second, #1223) asked again
+KIS_HISTORY_TTL_SEC = 6 * 60 * 60
+KIS_PAGE_GAP_SEC = 0.6
+KIS_MAX_PAGES = 14
+KIS_RATE_CODE = "EGW00201"
+KIS_RATE_TRIES = 4
+KIS_RATE_RETRY_SEC = 1.0
 
 BANDS = ("extreme_fear", "fear", "neutral", "greed", "extreme_greed")
 BAND_KO = {"extreme_fear": "극단적 공포", "fear": "공포", "neutral": "중립", "greed": "탐욕",
@@ -249,6 +257,66 @@ _PREV_KO = {"prev_day": "어제", "prev_week": "지난주"}
 FIELDS = ("value", "prev_day", "prev_week")
 
 
+def _daily_closes(body: dict) -> dict[date, float]:
+    out: dict[date, float] = {}
+    for row in (body or {}).get("output2") or []:
+        text, close = str(row.get("stck_bsop_date") or ""), _num(row.get("bstp_nmix_prpr"))
+        if len(text) != 8 or not text.isdigit() or close is None:
+            continue
+        try:
+            out[date.fromisoformat(text)] = close
+        except ValueError:
+            continue
+    return out
+
+
+async def kis_history(rest, today: date, want: int = PCT_WINDOW + 5, sleep=asyncio.sleep) -> list[tuple[str, float]]:
+    """#1267 the VKOSPI's daily closes (ISO day, close, oldest first) paged back from ``today`` through KIS
+    FHPUP02120000 until ``want`` days are in, a page brings nothing older, or KIS_MAX_PAGES. A page refused for
+    the calls-a-second limit is asked again after a pause; any other failure after the first page keeps what
+    was read (the first page failing raises)."""
+    from .futures_flow import KisError
+
+    closes: dict[date, float] = {}
+    upto = today
+    for page in range(KIS_MAX_PAGES):
+        if page:
+            await sleep(KIS_PAGE_GAP_SEC)
+        body = None
+        for attempt in range(KIS_RATE_TRIES):
+            try:
+                body = await rest.get(KIS_INDEX_DAILY_PATH, KIS_INDEX_DAILY_TR, {
+                    "FID_PERIOD_DIV_CODE": "D", "FID_COND_MRKT_DIV_CODE": "U", "FID_INPUT_ISCD": VKOSPI_CODE,
+                    "FID_INPUT_DATE_1": upto.strftime("%Y%m%d")})
+                break
+            except KisError as exc:
+                if KIS_RATE_CODE in str(exc) and attempt + 1 < KIS_RATE_TRIES:
+                    await sleep(KIS_RATE_RETRY_SEC * (attempt + 1))
+                    continue
+                if not closes:
+                    raise
+                return sorted((d.isoformat(), c) for d, c in closes.items())
+        got = _daily_closes(body)
+        oldest = min(got, default=None)
+        if oldest is None or (closes and oldest >= min(closes)):
+            break                                   # nothing older than what is in
+        closes.update(got)
+        if len(closes) >= want:
+            break
+        upto = oldest - timedelta(days=1)
+    return sorted((d.isoformat(), c) for d, c in closes.items())
+
+
+def merge_history(krx_rows: list[tuple[str, float]], kis_rows: list[tuple[str, float]]
+                  ) -> tuple[list[tuple[str, float]], str | None]:
+    """#1267 the two sources' closes by day, KRX's value where both have the day; with which source it came from
+    (``krx`` · ``kis`` · ``mixed``, None for no rows)."""
+    by_day = {**dict(kis_rows), **dict(krx_rows)}
+    kinds = {"krx" if d in dict(krx_rows) else "kis" for d in by_day}
+    origin = None if not kinds else kinds.pop() if len(kinds) == 1 else "mixed"
+    return sorted(by_day.items()), origin
+
+
 def _norm(name: str) -> str:
     return "".join(str(name).split())
 
@@ -347,7 +415,8 @@ def _published_history(rows: list[tuple[str, float]], published: date) -> dict[d
     return history
 
 
-def _relative_point(item: dict, key: str, day: date | None, history: dict[date, float], published: date) -> dict:
+def _relative_point(item: dict, key: str, day: date | None, history: dict[date, float], published: date,
+                    no_key: bool = False) -> dict:
     origin = (item.get("origin") or {}).get(key)
     value = item.get(key)
     point = {"as_of": day.isoformat() if day else None, "status": "missing_value", "percentile": None,
@@ -371,24 +440,27 @@ def _relative_point(item: dict, key: str, day: date | None, history: dict[date, 
     if key == "value" and day < published:
         point["status"] = "stale"
     elif official is None or prior_days[0] not in history:
-        point["status"] = "history_delayed" if history else "insufficient_history"
+        point["status"] = "history_delayed" if history else "no_krx_key" if no_key else "insufficient_history"
     elif round(official, 2) != value:
         point["status"] = "unconfirmed_source"
     else:
         result = percentile(official, [history[d] for d in observations])
-        point.update(status="available" if result is not None else "insufficient_history", percentile=result)
+        short = "no_krx_key" if no_key else "insufficient_history"   # #1267 no key and KIS' year not enough: say so
+        point.update(status="available" if result is not None else short, percentile=result)
     return point
 
 
-def _with_relative(item: dict, history: dict[date, float], published: date) -> dict:
+def _with_relative(item: dict, history: dict[date, float], published: date, origin: str | None = None,
+                   no_key: bool = False) -> dict:
     as_of = item.get("as_of")
     field_days = _field_days(date.fromisoformat(as_of)) if as_of else {}
     if item.get("_undated_current"):
         field_days.pop("value", None)
-    points = {k: _relative_point(item, k, field_days.get(k), history, published) for k in FIELDS}
+    points = {k: _relative_point(item, k, field_days.get(k), history, published, no_key) for k in FIELDS}
     out = {k: v for k, v in item.items() if k not in {"_estimate_dates", "_undated_current"}}
     return {**out, "percentile_1y": points["value"]["percentile"],
-            "relative": {"window_sessions": PCT_WINDOW, "min_history": PCT_MIN, "points": points}}
+            "relative": {"window_sessions": PCT_WINDOW, "min_history": PCT_MIN, "history_origin": origin,
+                         "points": points}}
 
 
 def _get_json(url: str, get: Callable[..., httpx.Response], **params) -> dict:
@@ -416,7 +488,8 @@ class Fear:
     def __init__(self, candles: Callable | None = None, get: Callable[..., httpx.Response] = httpx.get,
                  clock: Callable[[], float] = time.monotonic, kis: Callable[[], object | None] | None = None,
                  history: Callable[[], list[tuple[str, float]]] | None = None,
-                 now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+                 now: Callable[[], datetime] = lambda: datetime.now(UTC), krx_no_key: bool = False,
+                 sleep=asyncio.sleep) -> None:
         if candles is None:
             from .prices import yahoo_candles as candles
         self._fetch: dict[str, Callable[[], dict]] = {
@@ -431,6 +504,9 @@ class Fear:
         self._kis = kis or (lambda: None)        # #486 desk.futures_flow.KisRest, read when asked
         self._history = history                  # #602 the VKOSPI's KRX closes (krx_history), cached
         self._history_cache: tuple[float, list[tuple[str, float]]] | None = None
+        self._krx_no_key = krx_no_key            # #1267 the KRX collector is off for want of a key
+        self._sleep = sleep
+        self._kis_cache: tuple[float, list[tuple[str, float]]] | None = None
         self._cache: dict[str, tuple[float, dict]] = {}
         self._lock = asyncio.Lock()
 
@@ -470,12 +546,35 @@ class Fear:
         self._history_cache = (now + ttl, got)
         return got
 
+    async def _kis_closes(self, today: date) -> list[tuple[str, float]]:
+        """#1267 the KIS-paged closes, one pass a KIS_HISTORY_TTL_SEC (FAIL_TTL_SEC after a failure)."""
+        rest = self._kis()
+        if rest is None:
+            return []
+        now = self._clock()
+        if self._kis_cache and self._kis_cache[0] > now:
+            return self._kis_cache[1]
+        try:
+            got, ttl = await kis_history(rest, today, sleep=self._sleep), KIS_HISTORY_TTL_SEC
+        except Exception as exc:  # noqa: BLE001 - no KIS history: the card says why
+            log.info("fear: vkospi kis history failed: %s", type(exc).__name__)
+            got, ttl = [], FAIL_TTL_SEC
+        self._kis_cache = (now + ttl, got)
+        return got
+
     async def _vkospi(self) -> tuple[dict, float]:
         now = self._now()
+        today = now.astimezone(KST).date()
         published = _published_close(now)
-        history = _published_history(await self._krx(), published)
-        item, ttl = await self._vkospi_value(history, now.astimezone(KST).date())
-        return _with_relative(item, history, published), ttl
+        krx_rows = await self._krx()
+        history = _published_history(krx_rows, published)
+        merged, origin = history, "krx" if history else None
+        if len(history) <= PCT_MIN:                   # #1267 KRX has not a year (or no key): KIS fills, KRX first
+            kis_rows = await self._kis_closes(today)
+            rows, origin = merge_history([(d.isoformat(), c) for d, c in history.items()], kis_rows)
+            merged = _published_history(rows, published)
+        item, ttl = await self._vkospi_value(history, today)
+        return _with_relative(item, merged, published, origin, self._krx_no_key), ttl
 
     async def _vkospi_value(self, history: dict[date, float], today: date) -> tuple[dict, float]:
         """KIS first, the day and week before it lacks from KRX (#602); without KIS keys, or when KIS

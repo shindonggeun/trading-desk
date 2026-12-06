@@ -49,7 +49,7 @@ function LiveChartInner({ ticker, plan, onPrice }: {
     setIv(next);
     saveLiveInterval(next);
   };
-  const [state, setState] = useState<"loading" | "open" | "closed" | "error">("loading");
+  const [state, setState] = useState<"loading" | "waiting" | "empty" | "open" | "closed" | "error">("loading");
   const [stream, setStream] = useState<StreamState>("live");
   const [updated, setUpdated] = useState<string | null>(null);
   const [source, setSource] = useState<string | null>(null);
@@ -139,6 +139,8 @@ function LiveChartInner({ ticker, plan, onPrice }: {
         const end = load(c);
         chart.timeScale().fitContent();
         if (end) onPriceRef.current?.(end[1].close);
+        // #1287 지난 봉은 받았는데 흐름의 첫 값이 아직이면(원천 없음 · 연결 실패) "불러오는 중" 에 멈추지 않는다
+        setState((s) => (s === "loading" ? (end ? "waiting" : "empty") : s));
       })
       .catch(() => alive && setState("error"))
       .finally(() => {
@@ -232,6 +234,8 @@ function LiveChartInner({ ticker, plan, onPrice }: {
 
   const label = {
     loading: "불러오는 중",
+    waiting: stream === "live" ? "지난 봉까지 — 실시간 첫 값을 기다리는 중" : "지난 봉까지 — 실시간 연결 실패, 다시 연결하는 중",
+    empty: "봉 없음 — 시세 원천에서 받은 봉이 없습니다",
     open: stream === "live" ? "장중 · 실시간" : "연결 끊김 — 다시 연결하는 중",
     closed: "장 마감 — 장이 열리면 이어서 갱신",
     error: "봉을 불러오지 못했습니다",

@@ -1,0 +1,22 @@
+{
+  "_note": "Open DART 공시검색(list.json) 응답 형식의 녹화 픽스처(#934). 필드·상태 코드는 공식 개발가이드(https://opendart.fss.or.kr/guide/detail.do?apiGrpCd=DS001&apiId=2019001) 예시를 따르고, 접수번호·보고서명은 합성이다. 인증키는 응답에 없다.",
+  "samsung": {
+    "status": "000", "message": "정상", "page_no": 1, "page_count": 100, "total_count": 3, "total_page": 1,
+    "list": [
+      {"corp_code": "00126380", "corp_name": "삼성전자", "stock_code": "005930", "corp_cls": "Y",
+       "report_nm": "기업설명회(IR)개최(안내공시)", "rcept_no": "20261124800101", "flr_nm": "삼성전자",
+       "rcept_dt": "20261124", "rm": "유"},
+      {"corp_code": "00126380", "corp_name": "삼성전자", "stock_code": "005930", "corp_cls": "Y",
+       "report_nm": "임원ㆍ주요주주특정증권등소유상황보고서", "rcept_no": "20261123000100", "flr_nm": "합성 제출인",
+       "rcept_dt": "20261123", "rm": ""},
+      {"corp_code": "00126380", "corp_name": "삼성전자", "stock_code": "005930", "corp_cls": "Y",
+       "report_nm": "분기보고서 (2026.09)", "rcept_no": "20261114000300", "flr_nm": "삼성전자",
+       "rcept_dt": "20261114", "rm": ""}
+    ]
+  },
+  "hynix_empty": {"status": "013", "message": "조회된 데이타가 없습니다."},
+  "key_rejected": {"status": "010", "message": "등록되지 않은 키입니다."},
+  "ip_denied": {"status": "012", "message": "접근할 수 없는 IP입니다."},
+  "rate_limited": {"status": "020", "message": "요청 제한을 초과하였습니다."},
+  "maintenance": {"status": "800", "message": "시스템 점검으로 인한 서비스가 중지 중입니다."}
+}

@@ -216,7 +216,7 @@ export function WeeklyDrawdownTip() {
         <li>장기 회복은 주봉 상승 흐름과 이전 고점 위 종가가 이어지는지 따로 확인해요.</li>
       </ol>
       <p className="muted small">겹침을 관찰한 표본이 적었고 일반 조정보다 우위가 있는지는 확인되지 않았어요.</p>
-      <a className="small" href="#/chart/NQ%3DF?interval=1w&amp;read=1">나스닥100 선물 주봉과 차트 읽기 열기</a>
+      <a className="small tap-target" href="#/chart/NQ%3DF?interval=1w&amp;read=1">나스닥100 선물 주봉과 차트 읽기 열기</a>
     </article>
   );
 }

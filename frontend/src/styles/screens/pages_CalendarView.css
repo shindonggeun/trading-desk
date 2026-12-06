@@ -14,6 +14,11 @@
 .cal-filters { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 
 .cal-filters label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+/* #1290 휴대폰: 필터 줄 높이 36px + 줄 간격 8px — 체크박스(13px)가 아니라 글자까지 이어진 줄을 누른다 */
+@media (max-width: 640px), (pointer: coarse) {
+  .cal-filters { row-gap: 8px; }
+  .cal-filters label { min-height: 36px; }
+}
 
 .cal-past-toggle { justify-self: start; margin-bottom: 4px; }
 

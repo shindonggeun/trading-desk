@@ -53,7 +53,7 @@ function Row({ r }: { r: TrendRow }) {
         </p>
       )}
       <details className="trend-more" open={WIDE}>
-      <summary className="muted small">근거 {r.evidence.length}개 · 과거 기록</summary>
+      <summary className="muted small tap-target">근거 {r.evidence.length}개 · 과거 기록</summary>
       <ul className="trend-ev small">
         {r.evidence.map((e) => (
           <li key={e.id} className={e.vote === 1 ? "up" : e.vote === -1 ? "down" : "muted"}>

@@ -32,8 +32,12 @@
 
 .trend-guide > summary h3 { display: inline; }
 
-.term-q { margin-left: 2px; width: 16px; height: 16px; padding: 0; border-radius: 50%; border: 1px solid var(--border); background: none;
+.term-q { position: relative; margin-left: 2px; width: 16px; height: 16px; min-height: 0; padding: 0; border-radius: 50%; border: 1px solid var(--border); background: none;
   color: var(--muted); font-size: 11px; line-height: 14px; cursor: help; vertical-align: 1px; }
+/* #1290 휴대폰: 16px 동그라미는 그대로, 누르는 곳만 44×44(손가락 기기의 button min-height 36px 도 받지 않는다) */
+@media (max-width: 640px), (pointer: coarse) {
+  .term-q::after { content: ""; position: absolute; inset: -14px; border-radius: 50%; }
+}
 
 @media (max-width: 720px) {
   .trend-rows,

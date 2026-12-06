@@ -238,7 +238,7 @@ export default function DayCallCard() {
           )}
         <DayCallSectors key={market} market={market} preset={market === firstMarket && !switched ? sectors : null} />
         <p className="daycall-note small muted">
-          확률은 추정이에요{note ? ` — ${note}` : ""}. <a href="#/day-call">적중 기록</a>
+          확률은 추정이에요{note ? ` — ${note}` : ""}. <a className="tap-target" href="#/day-call">적중 기록</a>
         </p>
       </div>
     </div>

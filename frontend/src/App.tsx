@@ -282,7 +282,7 @@ export default function App() {
       {/* #1215 첫 Tab — 메뉴 약 20개를 건너뛴다. 해시 라우터라 기본 이동(#main)은 막고 포커스만 옮긴다 */}
       <a className="skip-link" href="#main" onClick={(e) => { e.preventDefault(); focusScreen(mainRef.current, false); }}>본문으로 건너뛰기</a>
       <header className="topbar">
-        <a className="brand" href="#/">
+        <a className="brand tap-target" href="#/">
           <span className="brand-mark">TD</span> Trading Desk
         </a>
         {user && (

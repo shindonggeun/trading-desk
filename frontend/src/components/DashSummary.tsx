@@ -78,7 +78,7 @@ export default function DashSummary() {
         </span>
       ))}
       {hvNow && (
-        <a className="dash-sum-item dash-sum-link" href="#/halving"
+        <a className="dash-sum-item dash-sum-link tap-target" href="#/halving"
           title="비트코인 반감기 뒤 일수 — 누르면 사이클 비교 화면">
           <span className="muted">반감기</span> {hvNow.days_since_halving}일째
           {hvWhere && <span className="muted"> · 과거 바닥 {WHERE_DAYS_SHORT[hvWhere]}</span>}

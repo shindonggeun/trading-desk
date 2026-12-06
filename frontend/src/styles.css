@@ -561,6 +561,11 @@ button.secondary { background: none; color: var(--text); border: 1px solid var(-
   .brand, a.link { display: inline-flex; align-items: center; min-height: 32px; }
   input[type="checkbox"], .new-run label.inline input[type="checkbox"] { width: 18px; height: 18px; }
 }
+/* #1290 휴대폰에서 글자 높이뿐인 링크 · 요약(.tap-target): 겉모양은 그대로, 누르는 곳만 위아래로 넓힌다(19px → 45px) */
+@media (max-width: 640px), (pointer: coarse) {
+  .tap-target { position: relative; }
+  .tap-target::after { content: ""; position: absolute; inset: -13px -4px; }
+}
 @media (max-width: 640px) {
   /* 짧은 숫자 칸은 한 줄에 넷 — 카드 한 장이 길어지지 않게 */
   .runs.stack-table tr { grid-template-columns: repeat(4, minmax(0, 1fr)); }

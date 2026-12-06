@@ -9,6 +9,8 @@ import { chipText, gapTitle, nearest } from "../gapOdds";
 import type { Estimate, GapReport, SupportResistance } from "../types";
 import DeepRunConfirm from "./DeepRunConfirm";
 import FearIndexStrip from "./FearIndexStrip";
+import LiquidationPanel from "./LiquidationPanel";
+import WhenVisible from "./WhenVisible";
 import { TrendStrip } from "./TrendChips";
 import { usePoll } from "../poll";
 
@@ -274,6 +276,8 @@ export default function MarketBoard({ embedded = false }: { embedded?: boolean }
       {/* #461 지수별 지금 추세(코스피 · 나스닥100 · S&P500 · 반도체) */}
       {open && <TrendStrip />}
       {open && <FearIndexStrip />}
+      {/* #1269 비트코인 청산(총 · 롱 · 숏 · 비중) — 화면에 보일 때 받는다 */}
+      {open && <WhenVisible placeholderPx={150}><LiquidationPanel /></WhenVisible>}
       {open && markets.length === 0 && (
         <p className="muted small">표시할 종목이 없습니다. 설정에서 추가하세요.</p>
       )}

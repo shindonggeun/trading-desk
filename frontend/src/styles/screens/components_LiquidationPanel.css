@@ -1,0 +1,61 @@
+/* #1269 components/LiquidationPanel.tsx — 비트코인 청산 카드 4개(시장 · 지수 · 선물, 공포지수 띠 아래).
+   넓으면 총 · 롱 · 숏 · 비중 한 줄(비중이 가장 넓다), 중간 폭은 총 청산 한 줄 + 롱 · 숏 두 칸 + 비중 막대, 좁으면 세로로 쌓는다.
+   폭은 화면이 아니라 이 구역의 폭으로 정한다(대시보드 3열 안처럼 좁은 칸에도 놓인다). */
+
+:root { --liq-long: #2fb36b; --liq-short: #e5484d; }
+@media (prefers-color-scheme: light) {
+  :root { --liq-long: #16884f; --liq-short: #d1343a; }
+}
+
+.liq { container-type: inline-size; margin: 2px 0 12px; }
+.liq-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.liq-title { margin: 0; font-size: var(--fs-s); font-weight: 650; color: var(--muted); letter-spacing: 0.01em; }
+.liq-windows .chip { padding: 3px 9px; font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+
+.liq-grid { display: grid; gap: 8px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas: "total total" "long short" "ratio ratio"; }
+.liq-total { grid-area: total; }
+.liq-long { grid-area: long; }
+.liq-short { grid-area: short; }
+.liq-ratio { grid-area: ratio; }
+
+@container (min-width: 760px) {
+  .liq-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.6fr);
+    grid-template-areas: "total long short ratio"; }
+}
+@container (max-width: 420px) {
+  .liq-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "total" "long" "short" "ratio"; gap: 6px; }
+}
+
+.liq-card { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 9px 11px;
+  border-radius: var(--radius-s); background: var(--surface-2); }
+.liq-label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-s); color: var(--muted); white-space: nowrap; }
+.liq-value { font-size: 20px; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; letter-spacing: -0.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.liq-total .liq-value { font-size: 22px; }
+.liq-long .liq-value { color: var(--liq-long); }
+.liq-short .liq-value { color: var(--liq-short); }
+.liq-hint { font-size: var(--fs-xs); }
+
+.liq-dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.liq-long .liq-dot, .liq-dot-long { background: var(--liq-long); }
+.liq-short .liq-dot, .liq-dot-short { background: var(--liq-short); }
+
+.liq-bar { display: flex; gap: 2px; height: 10px; margin: 4px 0 2px; border-radius: 999px; overflow: hidden; background: var(--surface-3); }
+.liq-bar > span { flex-basis: 0; min-width: 0; }
+.liq-bar-long { background: var(--liq-long); }
+.liq-bar-short { background: var(--liq-short); }
+.liq-bar-empty > span { display: none; }
+.liq-ratio-nums { display: flex; justify-content: space-between; font-size: var(--fs-s); font-weight: 650; font-variant-numeric: tabular-nums; }
+.liq-long-text { color: var(--liq-long); }
+.liq-short-text { color: var(--liq-short); }
+.liq-sentence { font-size: var(--fs-s); }
+
+.liq-warn { margin: 6px 0 0; padding: 5px 9px; border-radius: var(--radius-s); color: var(--text);
+  background: color-mix(in srgb, #e8c547 16%, transparent); box-shadow: inset 3px 0 0 #e8c547; }
+.liq-source { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; margin: 6px 0 0; }
+.liq-legend { display: inline-flex; align-items: center; gap: 5px; }
+.liq-legend .liq-dot-short { margin-left: 6px; }
+.liq-empty { margin: 4px 0; padding: 12px; border-radius: var(--radius-s); background: var(--surface-2); }
+.liq-note { margin: 6px 0 0; }

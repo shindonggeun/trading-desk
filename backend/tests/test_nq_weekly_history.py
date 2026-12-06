@@ -92,3 +92,20 @@ def test_prior_drawdown_counts_a_severe_edge_with_full_lookback():
     assert prior["observed_count"] == result["coverage"]["edge_sample_count"]
     assert prior["severe_count"] >= 1
     assert prior["unverified_count"] == 0
+
+
+def test_drop_inconsistent_turns_a_settlement_close_into_a_recorded_gap():
+    cutoff = _scheduled_confirmation(LAST)
+    rows = _rows()[:LAST + 2]
+    rows[44]["low"] = 50
+    rows[47]["close"] = rows[47]["high"] + 1          # a quarterly settlement close outside the traded range
+    with pytest.raises(ValueError, match="inconsistent"):
+        history.report(rows, cutoff, _rules())
+
+    result = history.report(rows, cutoff, _rules(), drop_inconsistent=True)
+    expected = history.report(rows[:47] + rows[48:], cutoff, _rules())
+    assert result["coverage"]["dropped_inconsistent_weeks"] == [_monday(47).isoformat()]
+    assert result["coverage"]["input_weeks"] == len(rows)
+    assert result["coverage"]["missing_ranges"] == expected["coverage"]["missing_ranges"]
+    assert result["horizons"] == expected["horizons"]
+    assert result["edges"] == expected["edges"]

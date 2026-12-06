@@ -12,13 +12,35 @@ from . import nq_weekly_research as nq
 from . import nq_weekly_signal as signal
 
 
-def report(rows: list[dict], as_of: datetime, settings: dict) -> dict:
-    """Replay independent contiguous runs and retain gaps in the coverage."""
+def _inconsistent(row: dict) -> bool:
+    """A bar whose close/open lies outside its own low-high range (e.g. Yahoo's quarterly settlement close)."""
+    prices = [row.get(name) for name in ("open", "high", "low", "close")]
+    if any(type(value) not in (int, float) for value in prices):
+        return False                 # left for nq._closed to reject as a malformed bar
+    opened, high, low, close = prices
+    return not low <= min(opened, close) <= max(opened, close) <= high
+
+
+def report(rows: list[dict], as_of: datetime, settings: dict, *, drop_inconsistent: bool = False) -> dict:
+    """Replay independent contiguous runs and retain gaps in the coverage.
+
+    ``drop_inconsistent`` removes bars whose OHLC contradict each other instead of failing: each removed
+    week becomes a gap (its neighbours rewarm separately) and is listed in ``dropped_inconsistent_weeks``.
+    """
     if as_of.utcoffset() is None:
         raise ValueError("as_of must include a UTC offset")
     if not isinstance(rows, list):
         raise TypeError("input must be a JSON array of weekly OHLC records")
     rules = signal.validate_settings(settings)
+    dropped: list[str] = []
+    if drop_inconsistent:
+        kept = []
+        for row in rows:
+            if isinstance(row, dict) and isinstance(row.get("at"), str) and _inconsistent(row):
+                dropped.append(nq._monday(row["at"]).isoformat())
+            else:
+                kept.append(row)
+        rows = kept
     local_day = as_of.astimezone(nq.NY).date()
     latest = local_day - timedelta(days=local_day.weekday())
     if as_of < signal._confirmed_at(latest):
@@ -72,7 +94,8 @@ def report(rows: list[dict], as_of: datetime, settings: dict) -> dict:
         "as_of": as_of.isoformat(),
         "settings": rules,
         "coverage": {
-            "input_weeks": len(rows),
+            "input_weeks": len(rows) + len(dropped),
+            "dropped_inconsistent_weeks": dropped,
             "first_input_week": first.isoformat() if first else None,
             "last_input_week": previous.isoformat() if previous else None,
             "first_confirmed_week": segments[0]["first_week"] if segments else None,
@@ -103,11 +126,13 @@ def main() -> None:
     parser.add_argument("bars", type=Path, help="approved local JSON array of NQ=F weekly OHLC records")
     parser.add_argument("--as-of", required=True, help="ISO timestamp with UTC offset")
     parser.add_argument("--settings", type=Path, help="optional local JSON file with the complete #914 settings")
+    parser.add_argument("--drop-inconsistent", action="store_true",
+                        help="treat bars with contradictory OHLC as missing weeks instead of failing")
     args = parser.parse_args()
     try:
         raw = args.bars.read_bytes()
         rules = json.loads(args.settings.read_bytes()) if args.settings else signal.DEFAULT_SETTINGS
-        result = report(json.loads(raw), nq._aware(args.as_of), rules)
+        result = report(json.loads(raw), nq._aware(args.as_of), rules, drop_inconsistent=args.drop_inconsistent)
         result["input_sha256"] = hashlib.sha256(raw).hexdigest()
         print(json.dumps(result, allow_nan=False, indent=2))
     except (OSError, TypeError, ValueError, ArithmeticError) as exc:

@@ -436,3 +436,5 @@ export function chartCtxProps(props: ChartProps): ChartCtxProps {
   const { lists = true, startExpanded = false, highlight = null, includeHighlightInScale = false, outlook = null, readable = false, readOpen = false } = props;
   return { ...props, lists, startExpanded, highlight, includeHighlightInScale, outlook, readable, readOpen };
 }
+
+export const patternKey = (p: ChartPattern) => `${p.kind}-${p.timeframe}-${p.upper.from.at}`;

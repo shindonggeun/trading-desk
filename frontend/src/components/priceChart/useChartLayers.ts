@@ -18,8 +18,7 @@ import type {
   VolumeProfile,
 } from "../../types";
 import { PROJECTION_HORIZON } from "../chartProjection";
-import { patternKey } from "../PatternCard";
-import { Show, US_TICKER, Preset, OVERLAYS, applyPreset, NEAR_LEVELS, BEGINNER_MA, savePrefs, SrMode, Hover, type ChartCtxProps } from "./model";
+import { Show, US_TICKER, Preset, OVERLAYS, applyPreset, NEAR_LEVELS, BEGINNER_MA, savePrefs, SrMode, Hover, type ChartCtxProps, patternKey } from "./model";
 import type { useReadingState } from "./useReadingState";
 
 type Ctx = Pick<ChartCtxProps, "plan" | "onTrendPick" | "trendPick" | "ticker" | "onIntervalChange"> &

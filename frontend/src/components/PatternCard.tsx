@@ -2,7 +2,6 @@ import { price } from "../format";
 import type { ChartPattern } from "../types";
 
 /** #630 패턴 하나를 가리키는 열쇠(차트 선 · 목록 칩 · 카드가 같이 쓴다) */
-export const patternKey = (p: ChartPattern) => `${p.kind}-${p.timeframe}-${p.upper.from.at}`;
 
 /** "11/25 02:00"(분봉 · 시간봉) 또는 "11/25"(일봉 · 주봉) — 한국 시각 */
 const kst = (iso: string | null | undefined, tf: string) => {

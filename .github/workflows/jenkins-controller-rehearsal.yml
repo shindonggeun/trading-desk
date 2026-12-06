@@ -10,8 +10,8 @@ on:
       - scripts/jenkins/backend-deploy-lease.sh
       - scripts/jenkins/backend-fence.sh
       - scripts/tests/backend-deploy-lease.test.sh
-  # #1289: a merge to develop runs the same check, and a weekly run keeps the
-  # job from going unexercised when no PR touches the filtered paths.
+  # #1289: a merge to develop runs the same check. The weekly run uses the
+  # default branch (main), so it starts once this file reaches main.
   push:
     branches: [develop]
     paths:

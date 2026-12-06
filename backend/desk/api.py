@@ -61,6 +61,7 @@ from . import (
     holding_watch,
     horizons,
     kis_stock_flow,
+    kis_stock_investors,
     kr_flow_data,
     kr_short_sales,
     krx,
@@ -861,6 +862,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     # #916 the flow board's per-stock foreign trading and ownership, on the same client (one token)
     if stock_flow is None:
         stock_flow = kis_stock_flow.KisStockFlow(getattr(futures, "rest", None))
+    stock_investors = kis_stock_investors.KisStockInvestors(stock_flow)     # #1270 on demand, one stock at a time
 
     async def _futures_note() -> str | None:
         return futures_note(await futures.get())
@@ -3474,6 +3476,43 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if ticker:
             return await profiles.one(names[0])
         return {"items": await profiles.many(names)}
+
+    def _kr_code(ticker: str) -> str:
+        """#1270 a KRX ticker (``005930.KS`` / ``.KQ``) -> its six-character code; 422 for anything else."""
+        try:
+            cleaned = clean_ticker(ticker)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        code, suffix = cleaned[:-3], cleaned[-3:]
+        if suffix not in KR_SUFFIX.values() or not re.fullmatch(r"[0-9][0-9A-Z]{5}", code):
+            raise HTTPException(422, "ticker must be a Korean stock such as 005930.KS")
+        return code
+
+    async def _investors(read, ticker: str, empty: dict):
+        # Public market data (as the flow board's): any signed-in account; a source failure is said, not a 5xx
+        try:
+            body = {**await read(), "ticker": ticker}
+        except kis_stock_investors.SourceError as exc:
+            body = {"ticker": ticker, "source": kis_stock_investors.SOURCE, **empty, "error": str(exc)}
+        return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
+
+    @app.get("/api/stock/investors")
+    async def stock_investors_daily(ticker: str, days: Annotated[int, Query(ge=1, le=kis_stock_investors.MAX_DAYS)] = 20):
+        """#1270 one Korean stock's daily net buying by individual / foreign / institution (newest first):
+        ``qty`` shares and ``amount`` won, signed, each null when unreadable; ``confirmed`` once KRX's figures
+        are final. A source failure answers ``days: []`` with ``error``."""
+        code = _kr_code(ticker)
+        return await _investors(lambda: stock_investors.daily(code, days),
+                                clean_ticker(ticker), {"unit": "KRW", "days": []})
+
+    @app.get("/api/stock/investors/intraday")
+    async def stock_investors_intraday(ticker: str):
+        """#1270 today's (else the last session's, dated ``session``) time-slot foreign / institution net shares:
+        KIS' estimate, so always ``provisional``; ``slots`` fill as KIS publishes them. A source failure answers
+        ``slots: []`` with ``error``."""
+        code = _kr_code(ticker)
+        return await _investors(lambda: stock_investors.intraday(code),
+                                clean_ticker(ticker), {"provisional": True, "unit": "shares", "slots": []})
 
     @app.get("/api/stock-social")
     async def stock_social_get(ticker: str = "SOXX", days: int = 7):

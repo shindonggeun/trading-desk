@@ -1,0 +1,27 @@
+{
+  "_note": "KIS 응답 모양(필드명 · 부호 · 문자열 숫자)을 문서대로 옮긴 합성 픽스처. 실제 호출로 녹화한 값이 아니다(#1270 운영 확인 항목).",
+  "daily": {
+    "rt_cd": "0",
+    "output1": {},
+    "output2": [
+      {"stck_bsop_date": "20261124", "stck_hgpr": "61000", "stck_lwpr": "59000", "acml_vol": "1000000",
+       "acml_tr_pbmn": "60000000000", "prsn_ntby_qty": "-150000", "frgn_ntby_qty": "100000", "orgn_ntby_qty": "50000",
+       "prsn_ntby_tr_pbmn": "-9000000000", "frgn_ntby_tr_pbmn": "6000000000", "orgn_ntby_tr_pbmn": "3000000000"},
+      {"stck_bsop_date": "20261123", "stck_hgpr": "61000", "stck_lwpr": "59000", "acml_vol": "800000",
+       "acml_tr_pbmn": "48000", "prsn_ntby_qty": "20000", "frgn_ntby_qty": "-30000", "orgn_ntby_qty": "",
+       "prsn_ntby_tr_pbmn": "1200", "frgn_ntby_tr_pbmn": "-1800", "orgn_ntby_tr_pbmn": ""},
+      {"stck_bsop_date": "20261122", "stck_hgpr": "61000", "stck_lwpr": "59000", "acml_vol": "0",
+       "acml_tr_pbmn": "0", "prsn_ntby_qty": "0", "frgn_ntby_qty": "0", "orgn_ntby_qty": "0",
+       "prsn_ntby_tr_pbmn": "0", "frgn_ntby_tr_pbmn": "0", "orgn_ntby_tr_pbmn": "0"}
+    ]
+  },
+  "intraday": {
+    "rt_cd": "0",
+    "output1": {"hts_kor_isnm": "삼성전자"},
+    "output2": [
+      {"bsop_hour_gb": "1", "frgn_fake_ntby_qty": "-12000", "orgn_fake_ntby_qty": "8000", "sum_fake_ntby_qty": "-4000"},
+      {"bsop_hour_gb": "2", "frgn_fake_ntby_qty": "-20000", "orgn_fake_ntby_qty": "15000", "sum_fake_ntby_qty": "-5000"},
+      {"bsop_hour_gb": "3", "frgn_fake_ntby_qty": "", "orgn_fake_ntby_qty": "", "sum_fake_ntby_qty": ""}
+    ]
+  }
+}

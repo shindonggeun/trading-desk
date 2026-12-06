@@ -67,6 +67,8 @@ class OptionContract:
 class OptionCatalog:
     source: str
     expirations: tuple[date, ...]
+    # Shown with the data, e.g. "지연 견적 · 원천 Cboe": what kind of quote it is and whose.
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -251,6 +253,7 @@ class OptionsDetail:
             raise ValueError("invalid strike range")
 
         response = {"ticker": ticker, "status": "unavailable", "reason": "no_provider", "source": None,
+                    "source_label": None,
                     "expiration": _day(expiration), "expirations": [], "expirations_truncated": False,
                     "fetched_at": None, "spot": {"price": None, "as_of": None, "delay_sec": None},
                     "volume": _metric_payload(None, None, "missing", MetricTime()),
@@ -262,7 +265,8 @@ class OptionsDetail:
 
         async def get_catalog() -> OptionCatalog:
             catalog = await provider.catalog(ticker)
-            if not catalog.source.strip() or any(type(d) is not date for d in catalog.expirations):
+            if (not catalog.source.strip() or any(type(d) is not date for d in catalog.expirations)
+                    or (catalog.label is not None and not catalog.label.strip())):
                 raise ValueError("invalid option catalog")
             return catalog
 
@@ -271,7 +275,7 @@ class OptionsDetail:
             return {**response, "reason": "catalog_unavailable"}
         today = self._now().astimezone(ET).date()
         dates = sorted({day for day in catalog.expirations if day >= today})
-        response.update(source=catalog.source, expirations=[d.isoformat() for d in dates[:MAX_EXPIRATIONS]],
+        response.update(source=catalog.source, source_label=catalog.label, expirations=[d.isoformat() for d in dates[:MAX_EXPIRATIONS]],
                         expirations_truncated=len(dates) > MAX_EXPIRATIONS)
         if not catalog.expirations:
             return {**response, "status": "no_options", "reason": "not_listed"}

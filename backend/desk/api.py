@@ -91,6 +91,7 @@ from . import (
     nq_fast,
     nq_watch,
     nq_weekly_alerts,
+    options_cboe,
     options_detail,
     oscillator,
     otp,
@@ -4522,7 +4523,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
     # --- #154 short selling & options positioning ------------------------------------------
 
-    option_details = options_detail.OptionsDetail(options_provider)
+    # #887 Cboe delayed quotes (owner's decision, one-person non-commercial use); fake runs stay offline
+    option_details = options_detail.OptionsDetail(
+        options_provider if options_provider is not None
+        else None if settings.fake_runs else options_cboe.CboeOptions())
     funding = funding_history if funding_history is not None else binance_funding.FundingHistory(
         enabled=not settings.fake_runs)
 

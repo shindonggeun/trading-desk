@@ -60,7 +60,7 @@ def test_options_detail_reports_unconfigured_source(db_url):
         assert (got["ticker"], got["status"], got["reason"], got["source"]) == (
             "SPY", "unavailable", "no_provider", None,
         )
-        assert got["expiration"] is None and got["expirations"] == []
+        assert got["expiration"] is None and got["expirations"] == [] and got["source_label"] is None
         assert got["fetched_at"] is None and got["spot"]["price"] is None
         for metric in ("volume", "oi"):
             assert (got[metric]["status"], got[metric]["put_call_ratio"]) == ("missing", None)

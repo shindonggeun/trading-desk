@@ -1,0 +1,197 @@
+"""Cboe delayed option quotes as the #887 option-detail source.
+
+Owner decision (2026-12-01): Cboe's public delayed quotes are the source, for this one-person,
+non-commercial desk. One JSON per underlying (cdn.cboe.com/api/global/delayed_quotes/options/<T>.json,
+the page behind cboe.com/delayed_quotes) carries every listed contract with its volume and open
+interest, the underlying price and the snapshot time. Quotes are 15 minutes delayed.
+
+Terms-minded use (the response and the screen say "지연 견적 · 원천 Cboe"):
+
+- one download per underlying serves both the expiry catalog and every expiry's chain;
+- a parsed snapshot is kept CACHE_SEC (a refetch inside the delay window shows nothing new), a failure
+  FAIL_SEC, and at most MAX_TICKERS underlyings are held;
+- concurrent askers share one download (single flight), and downloads start at least MIN_INTERVAL_SEC
+  apart, so a burst over many tickers does not hammer the CDN;
+- nothing is stored or redistributed: the desk shows aggregates to its one owner.
+
+Field meaning:
+
+- Contract symbols are OSI without padding: ROOT + YYMMDD + C/P + strike x 1000. A root other than the
+  ticker's own (an adjusted series after a split or a deal: "NVDA1", "B1VDA") is passed on as a
+  non-standard contract, so it is counted as excluded instead of mixed into the ratios.
+- ``volume`` is the day's volume as of the snapshot ``timestamp`` (New York wall time). Its trade date
+  is that timestamp's date and its delay the declared 15 minutes.
+- ``open_interest`` is OCC's start-of-day figure. Cboe does not stamp it, so its date and time stay
+  unknown (None) rather than guessed.
+- A 404 means no listed options. Any other refusal (Cloudflare's 403 for an unregistered client, a 5xx)
+  is a failure, never "not listed".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import date, datetime
+
+import httpx
+
+from . import positioning
+from .options_detail import ET, MetricTime, OptionCatalog, OptionChain, OptionContract, Underlying
+from .single_flight import Flights
+from .ttl_cache import TTLCache
+
+log = logging.getLogger(__name__)
+
+SOURCE = "cboe"
+LABEL = "지연 견적 · 원천 Cboe"
+DELAY_SEC = 15 * 60
+CACHE_SEC = 10 * 60
+FAIL_SEC = 3 * 60
+MIN_INTERVAL_SEC = 2.0
+MAX_TICKERS = 8
+
+_SYMBOL = re.compile(r"(?P<root>[A-Z0-9]{1,8})(?P<expiry>[0-9]{6})(?P<side>[CP])(?P<strike>[0-9]{8})")
+
+Fetch = Callable[[str], Awaitable[tuple[int, bytes]]]
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """One parsed Cboe download: standard expiries and every contract grouped by expiry."""
+
+    expirations: tuple[date, ...]
+    contracts: dict[date, tuple[OptionContract, ...]]
+    volume: MetricTime
+    oi: MetricTime
+    spot: Underlying
+
+
+class NotListed(Exception):
+    """Cboe has no option file for the underlying."""
+
+
+def _wall_time(value: object) -> datetime | None:
+    """Cboe's ``timestamp`` ("2026-12-04 16:15:02", New York) or an ISO string, as an aware datetime."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=ET) if parsed.tzinfo is None else parsed
+
+
+def _root(ticker: str) -> str:
+    return ticker.upper().replace(".", "").replace("-", "")
+
+
+def parse(raw: bytes | str | dict, ticker: str) -> Snapshot:
+    """A Snapshot from one Cboe delayed-quote file; raises ValueError/TypeError on a body that is not one."""
+    payload = json.loads(raw) if isinstance(raw, bytes | str) else raw
+    data = payload.get("data") if isinstance(payload, dict) else None
+    rows = data.get("options") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise TypeError("not a Cboe delayed-quote file")
+    root = _root(ticker)
+    contracts: dict[date, list[OptionContract]] = {}
+    standard: set[date] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        match = _SYMBOL.fullmatch(str(row.get("option") or ""))
+        if not match:
+            continue
+        try:
+            expiry = datetime.strptime(match["expiry"], "%y%m%d").date()
+        except ValueError:
+            continue
+        own = match["root"] == root
+        if own:
+            standard.add(expiry)
+        contracts.setdefault(expiry, []).append(OptionContract(
+            symbol=match[0], side="call" if match["side"] == "C" else "put", strike=int(match["strike"]) / 1000,
+            volume=row.get("volume"), oi=row.get("open_interest"), standard=own))
+    stamp = _wall_time(payload.get("timestamp"))
+    trade_date = stamp.astimezone(ET).date() if stamp else None
+    price = data.get("current_price")
+    return Snapshot(
+        expirations=tuple(sorted(standard)),
+        contracts={day: tuple(rows) for day, rows in contracts.items()},
+        volume=MetricTime(trade_date, stamp, DELAY_SEC),
+        oi=MetricTime(),
+        spot=Underlying(price if isinstance(price, int | float) and not isinstance(price, bool) else None,
+                        stamp, DELAY_SEC),
+    )
+
+
+async def _download(url: str) -> tuple[int, bytes]:
+    return await positioning._fetch(None, url, positioning.CBOE_MAX_BYTES)
+
+
+class CboeOptions:
+    """``OptionSource`` over Cboe's delayed quotes, with its own cache and request spacing."""
+
+    def __init__(self, fetch: Fetch = _download, *, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
+        self._fetch = fetch
+        self._clock = clock
+        self._sleep = sleep
+        self._cache: TTLCache[str, Snapshot | Exception] = TTLCache(MAX_TICKERS, CACHE_SEC, clock)
+        self._flights = Flights()
+        self._spacing = asyncio.Lock()
+        self._last_start: float | None = None
+
+    async def _wait_turn(self) -> None:
+        async with self._spacing:
+            if self._last_start is not None:
+                wait = self._last_start + MIN_INTERVAL_SEC - self._clock()
+                if wait > 0:
+                    await self._sleep(wait)
+            self._last_start = self._clock()
+
+    async def _load(self, ticker: str) -> Snapshot | Exception:
+        await self._wait_turn()
+        try:
+            status, body = await self._fetch(positioning.CBOE_URL.format(ticker=ticker))
+            if status == 404:
+                raise NotListed(ticker)
+            if status != 200:
+                raise httpx.HTTPError(f"Cboe answered {status}")
+            snapshot = await asyncio.to_thread(parse, body, ticker)
+        except NotListed as exc:
+            self._cache.put(ticker, exc)
+            return exc
+        except Exception as exc:  # noqa: BLE001 - kept briefly, then asked again
+            log.info("cboe option detail for %s failed (%s)", ticker, type(exc).__name__)
+            self._cache.put(ticker, exc, ttl=FAIL_SEC)
+            return exc
+        self._cache.put(ticker, snapshot)
+        return snapshot
+
+    async def snapshot(self, ticker: str) -> Snapshot | None:
+        """The parsed file, None when the underlying has no listed options; raises on a failure."""
+        if not positioning.is_us_ticker(ticker):
+            raise ValueError("Cboe options need a US ticker")
+        got = self._cache.get(ticker)
+        if got is None:
+            got = await self._flights.run(ticker, lambda: self._load(ticker))
+        if isinstance(got, NotListed):
+            return None
+        if isinstance(got, Exception):
+            raise RuntimeError("Cboe option file unavailable") from got  # noqa: TRY004 - a held failure
+        return got
+
+    async def catalog(self, ticker: str) -> OptionCatalog:
+        snapshot = await self.snapshot(ticker)
+        return OptionCatalog(SOURCE, snapshot.expirations if snapshot else (), LABEL)
+
+    async def chain(self, ticker: str, expiration: date) -> OptionChain:
+        snapshot = await self.snapshot(ticker)
+        if snapshot is None or expiration not in snapshot.expirations:
+            raise LookupError("expiration not in the current Cboe file")
+        return OptionChain(expiration, snapshot.contracts[expiration], snapshot.volume, snapshot.oi, snapshot.spot)

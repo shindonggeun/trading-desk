@@ -31,6 +31,8 @@ export interface UsOptionsResponse {
   status: "ok" | "unavailable" | "no_options" | "invalid_expiration" | "no_data";
   reason: string | null;
   source: string | null;
+  /** #887 what kind of quote and whose, e.g. "지연 견적 · 원천 Cboe" */
+  source_label: string | null;
   expiration: string | null;
   expirations: string[];
   expirations_truncated: boolean;

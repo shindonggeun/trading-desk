@@ -7,6 +7,12 @@
 ## 출처와 기준 시각
 
 기존 #154 요약은 Cboe 견적 JSON과 Yahoo 체인을 사용한다. 새 상세는 출처가 확인된 별도 원천을 주입받는다.
+사용자 결정(2026-12-01)에 따라 운영 기본 원천은 **Cboe 지연 견적**(1인 비상업 용도, `desk/options_cboe.py`)이다.
+응답의 `source`는 `cboe`, `source_label`은 화면에 그대로 보이는 고지 `지연 견적 · 원천 Cboe`다. 거래량은 원천
+`timestamp`(뉴욕 시각) 기준일과 15분 지연(`delay_sec: 900`)을 쓰고, OI는 Cboe가 기준일 · 시각을 밝히지 않아
+`null`로 둔다. 기초자산 가격도 같은 `timestamp`와 15분 지연이다. 조정 루트(`NVDA1` 등) 계약은 비표준으로 제외한다.
+가짜 실행(`DESK_FAKE_RUNS=true`)은 원천 없이 `no_provider`를 반환한다.
+
 Yahoo Finance는 OPRA 옵션 시세의 명목 지연을 15분으로 안내하지만, yfinance 체인의 `lastTradeDate`는 개별 계약의
 마지막 체결 시각이다. 거래량 집계와 OI의 기준 시각은 원천에서 받아야 한다. Yahoo 약관은 자동 수집에 사전 허가를
 요구한다. 신규 상세 조회에 적용할 원천의 허가와 업체별 시각 계약은 별도 확인이 필요하다. [Yahoo 지연 안내](https://help.yahoo.com/kb/finance/article-exchanges-data-delays-sln2310.html) · [Yahoo 이용약관](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html) · [yfinance 체인 구현](https://github.com/ranaroussi/yfinance/blob/main/yfinance/ticker.py)
@@ -20,8 +26,8 @@ Yahoo Finance는 OPRA 옵션 시세의 명목 지연을 15분으로 안내하지
 | 응답 상태 | 의미 |
 |----------|------|
 | `ok` | 선택 만기의 표준 계약 분포가 있다. |
-| `unavailable` | 승인된 원천이 구성되지 않았거나 원천 조회가 실패했다. 기본 구성은 `reason: no_provider`, `source: null`을 반환한다. |
-| `no_options` | 원천이 사용 가능한 만기 목록을 비어 있는 것으로 반환했다. |
+| `unavailable` | 원천이 구성되지 않았거나(`reason: no_provider`, `source: null` — 가짜 실행) 원천 조회가 실패했다(`catalog_unavailable` · `chain_unavailable`). |
+| `no_options` | 원천이 사용 가능한 만기 목록을 비어 있는 것으로 반환했다. Cboe는 404일 때만이며, 403 등 다른 거절은 실패다. |
 | `invalid_expiration` | 요청한 만기가 유효 만기 목록에 없다. |
 | `no_data` | 선택 만기에서 표시할 수 있는 계약이 없다. |
 
@@ -36,6 +42,12 @@ Yahoo Finance는 OPRA 옵션 시세의 명목 지연을 15분으로 안내하지
   따른 잘림을 전달한다. 집중 계약 수는 매수·매도 방향을 뜻하지 않는다.
 
 만기 목록은 종목별, 표준 계약 집계는 종목·만기별로 180초 동안 보관한다. 같은 키의 동시 요청은 원천 조회
-한 건을 공유한다. 원천 장애는 30초 동안 유지하며, 원천 동시 요청은 3건으로 제한한다.
+한 건을 공유한다. 원천 장애는 30초 동안 유지하며(8초 시간 초과는 보관하지 않는다 — 원천의 다운로드가 계속 진행된다),
+원천 동시 요청은 3건으로 제한한다.
+
+Cboe 어댑터는 이용 조건에 맞춰 종목당 파일 한 번으로 만기 목록과 모든 만기 체인을 채운다. 파싱한 파일은 10분,
+실패는 3분 보관하고(최대 8종목), 다운로드 사이는 2초 이상 띄운다. 두 캐시가 겹쳐 같은 다운로드가 최대 약 13분
+서빙될 수 있고, 그동안 `fetched_at`은 집계를 만든 시각이다. 원천 견적 시각은 `volume.as_of`를 본다.
+
 응답은 가까운 만기부터 최대 128개와 선택 범위에서 최대 500개 행사가를 제공한다. 요청한 범위에 더 많은 행사가가
 있으면 기초자산 가격에 가까운 행부터 표시하고 `range.truncated`를 설정한다.

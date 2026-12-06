@@ -28,6 +28,8 @@ export type DiagnosisMetric<T extends DiagnosisPoint> = {
   latest: T | null;
   series: T[];
   interpretation: string | null;
+  /** #1290 원천이 아직 연결되지 않음(#1034) — 파일 손상 · 읽기 실패는 아니다 */
+  pending?: boolean;
 };
 
 export type PbrBaseline = {

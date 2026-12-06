@@ -501,6 +501,7 @@ button.secondary { background: none; color: var(--text); border: 1px solid var(-
   .topbar nav {
     order: 3; display: flex; gap: 0; width: calc(100% + 32px); margin: 0 -16px;
     border-top: 1px solid var(--border); overflow-x: auto; scrollbar-width: none;
+    position: relative;   /* #1290 로고의 넓힌 누르는 곳(.tap-target::after)보다 위 — 메뉴 탭 윗부분을 가져가지 않게 */
   }
   .topbar nav a { flex: 1; text-align: center; padding: 10px 8px; border-bottom: 2px solid transparent; }
   .topbar nav a.active { border-bottom-color: var(--accent); }

@@ -40,7 +40,7 @@ function fixture(index, range) {
       interpretation: kr ? "신고가와 신저가 비율이 같습니다." : "신저가 비율이 더 높습니다.",
     },
     pbr: {
-      status: kr ? "ok" : "unsupported", reason: kr ? null : "승인된 PBR 원천이 없습니다.", unit: "x",
+      status: kr ? "ok" : "unsupported", reason: kr ? null : "승인된 PBR 원천이 없습니다.", unit: "x", pending: !kr,
       source: kr ? "합성 지수 PBR" : null, method: "일별 PBR의 주간 평균",
       latest: kr ? pbrSeries.at(-1) : null, series: kr ? window(pbrSeries) : [],
       interpretation: kr ? "PBR은 이 지수의 과거 평균보다 높습니다." : null, baseline: kr ? baseline : missingBaseline,

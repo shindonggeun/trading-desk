@@ -1328,3 +1328,24 @@ def test_board_close_reads_the_daily_closes_beside_a_cold_contract_list():
         closes_read.clear()
         assert await est.last_close("AAPL") is None and closes_read == []       # list known: no contract, no read
     asyncio.run(go())
+
+
+def test_board_close_of_a_table_answer_or_crypto_never_reads_closes_early():
+    """#858 an index, FX or a crypto pair: Binance's list never gives it a contract, so the cold list is no reason to
+    read its daily closes - none is read for a ticker that answers None."""
+    read = []
+
+    def closes(ticker):
+        read.append(ticker)
+        return CLOSES["NVDA"]
+
+    http = httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(FakeBinance()))
+    est = BinanceEstimator(http=http, daily_closes=closes, now=lambda: SATURDAY_KST_10AM, clock=Clock(),
+                           after_hours=None)
+
+    async def go():
+        for ticker in ("KRW=X", "^VIX", "BTC-USD"):
+            assert await est.last_close(ticker) is None
+        await asyncio.sleep(0.05)
+    asyncio.run(go())
+    assert read == []

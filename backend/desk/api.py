@@ -171,6 +171,7 @@ from .portfolio import Portfolio
 from .prices import (
     BROKER_MAX_COUNT,
     FAILED_READS,
+    GUEST_YAHOO_PARALLEL,
     INTERVALS,
     PriceSource,
     ViewPrices,
@@ -241,6 +242,12 @@ SCREEN_PARALLEL = 14
 # owner's are the gates above, never shared with a guest's)
 GUEST_BATCH_PARALLEL = 2
 GUEST_SCREEN_PARALLEL = 4
+# #1366 the guest lane's read-ahead gate (its read-ahead and Yahoo-only candles items) and its candles gate (the watch
+# group; candles items with a broker read in them) take as many as a guest's Yahoo reads may be under way
+# (desk.prices.GUEST_YAHOO_PARALLEL, the bound that keeps a guest off the owner's SOURCE threads) - a guest's broker
+# calls inside them stay desk.prices.PRIVATE_BROKER_PARALLEL. At GUEST_BATCH_PARALLEL they used half the Yahoo bound:
+# a guest's cold sparks (24 tickers) took 2.1 s, 1.0 s now, 0.36 s before #1335 (tests/screen_view_profile.py)
+GUEST_YAHOO_BATCH = GUEST_YAHOO_PARALLEL
 BATCH_MAX_COUNT = 500    # bars a ticker in one batch (the chart's own path allows more, one ticker at a time)
 # #858 /api/batch/candles takes bars up to this long past their TTL at once while a background read brings new ones
 # (desk.prices.STALE_OK): one minute's poll of the market tiles and a margin - a page back within that no longer
@@ -3998,7 +4005,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     # sized as before; every other account's take ``guest_lane``, a few at a time. A guest's batch item waits for
     # its own work's slots (desk.shared_cache.DERIVED, its own price source) inside its gates, so in the owner's
     # gates it held the owner's items back behind it - the owner's lower section 0.8 s alone, 2.9 s beside two
-    # guests' (tests/owner_guest_batch_profile.py). Its own lane keeps the owner's gates the owner's
+    # guests' (tests/owner_guest_batch_profile.py). Its own lane keeps the owner's gates the owner's. #1366 its
+    # Yahoo-only waits (read-ahead, Yahoo-only candles, the candles gate) are GUEST_YAHOO_BATCH: the guest's Yahoo bound
     def batch_lane(parallel: int, bars: int, candles: int, toss_daily: int, screen: int, ahead: int):
         return SimpleNamespace(
             gates={k: asyncio.Semaphore(candles if k == "candles" else bars if k == "estimate-candles" else parallel)
@@ -4010,7 +4018,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
     owner_lane = batch_lane(BATCH_PARALLEL, BATCH_PARALLEL_BARS, BATCH_PARALLEL_CANDLES, BATCH_PARALLEL_TOSS_DAILY,
                             SCREEN_PARALLEL, BATCH_READ_AHEAD)
-    guest_lane = batch_lane(*(GUEST_BATCH_PARALLEL,) * 4, GUEST_SCREEN_PARALLEL, GUEST_BATCH_PARALLEL)
+    guest_lane = batch_lane(GUEST_BATCH_PARALLEL, GUEST_BATCH_PARALLEL, GUEST_YAHOO_BATCH, GUEST_BATCH_PARALLEL,
+                            GUEST_SCREEN_PARALLEL, GUEST_YAHOO_BATCH)
 
     def lane():
         return guest_lane if request_view.guest() else owner_lane
@@ -4102,7 +4111,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         first visit: bottom zones, the market tiles' bars, levels and futures gaps, the today strip's
         playbooks and projections, the favourites' sparks - about 60 of its ~100 requests). ``kind``:
         bottom-zone · candles · levels · playbooks · projection · gaps · estimate-candles; up to MAX_BOARD tickers, BATCH_PARALLEL at a time
-        (#1335 the view's lane: a guest's GUEST_BATCH_PARALLEL), each
+        (#1335 the view's lane: a guest's GUEST_BATCH_PARALLEL, #1366 its Yahoo-only candles GUEST_YAHOO_BATCH), each
         answered by the same handler as its own path (same caches, same validation). ``items`` is keyed by
         the ticker as asked; a ticker that fails is ``{"error": status, "detail": ...}`` and the others
         still come - like /api/estimates."""

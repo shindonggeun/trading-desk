@@ -1,4 +1,5 @@
 import asyncio
+import gc
 from datetime import UTC, date, datetime, timedelta
 
 import httpx
@@ -166,6 +167,46 @@ def test_a_finra_outage_with_nothing_kept_is_an_error():
         asyncio.run(go())
 
 
+def test_a_finra_outage_day_is_remembered_briefly_for_every_ticker():
+    # #1339 a 5xx / timeout was not remembered: each ticker asked the same ~24 day files again
+    asked, clock, down = [], Clock(), {"on": True}
+
+    def handler(request):
+        name = request.url.path.rsplit("CNMSshvol", 1)[1][:8]
+        asked.append(name)
+        if down["on"]:
+            if name == "20261105":
+                raise httpx.ReadTimeout("slow", request=request)
+            return httpx.Response(503)
+        return httpx.Response(200, content=_finra([("NVDA", 400, 1000), ("AMD", 300, 1000)]))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            sv = pz.ShortVolume(client, clock=clock)
+            out = []
+            together = await asyncio.gather(sv.history("NVDA", TODAY), sv.history("AAPL", TODAY),
+                                            return_exceptions=True)
+            out.append((together, len(asked), len(set(asked))))
+            asked.clear()
+            for ticker in ("AMD", "MSFT"):
+                with pytest.raises(httpx.HTTPError) as err:
+                    await sv.history(ticker, TODAY)
+                out.append(type(err.value).__name__)
+            out.append(len(asked))
+            down["on"] = False
+            clock.t += pz.FINRA_FAIL_TTL_SEC + 1
+            out.append(await sv.history("AMD", TODAY))
+            asked.clear()
+            out.append((await sv.history("NVDA", TODAY), len(asked)))
+            return out
+    (together, n, distinct), first, second, again, amd, (nvda, after) = asyncio.run(go())
+    assert all(isinstance(r, httpx.HTTPError) for r in together)
+    assert n == distinct                          # asked together: each day once
+    assert first in ("HTTPError", "ReadTimeout") and second in ("HTTPError", "ReadTimeout")
+    assert again == 0                             # the other tickers do not ask those days again meanwhile
+    assert amd[-1]["ratio"] == 0.3 and nvda[-1]["ratio"] == 0.4 and after == 0   # retried after it, then kept
+
+
 def test_summarise_short_trend_and_crowding():
     hist = [{"date": f"d{i}", "ratio": 0.40, "short": 1, "total": 1} for i in range(19)]
     rising = pz.summarise_short(hist + [{"date": "d19", "ratio": 0.52, "short": 1, "total": 1}], {"pct_float": 12.0})
@@ -236,6 +277,61 @@ def test_a_failed_source_is_reported_kept_briefly_and_the_others_still_answer():
     clock.t += pz.FAIL_TTL_SEC + 1
     asyncio.run(p.get("NVDA", 100.0, TODAY))
     assert calls["chains"] == 2
+
+
+def test_the_quote_is_asked_beside_the_chains():
+    # #1339 the quote waited for the chains; the two reads are independent
+    started = asyncio.Event()
+    chains = {"spot": 100.0, "iv30": None, "source": "cboe",
+              "chains": [(TODAY + timedelta(days=7), [_row(110, 100)], [_row(90, 300)])]}
+
+    async def get_chains(ticker, today):
+        await asyncio.wait_for(started.wait(), 1)   # times out if the quote is asked only after the chains
+        return chains
+
+    async def spot_of():
+        started.set()
+        await asyncio.sleep(0.01)
+        return 101.0
+    p = pz.Positioning(FakeShortVolume(), chains=get_chains, interest=lambda t: None, clock=Clock())
+    got = asyncio.run(p.get("NVDA", today=TODAY, spot_of=spot_of))
+    assert got["options"]["spot"] == 101.0 and got["errors"] is None
+
+
+@pytest.mark.parametrize("chains", [None, ConnectionError("cboe down")])
+def test_a_quote_nobody_needs_is_dropped_quietly(chains):
+    seen, noise = {}, []
+
+    async def get_chains(ticker, today):
+        await asyncio.sleep(0.01)
+        if isinstance(chains, BaseException):
+            raise chains
+        return chains
+
+    async def slow_spot():
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            seen["cancelled"] = True
+            raise
+
+    async def failing_spot():
+        raise RuntimeError("quote down")
+
+    async def go():
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: noise.append(ctx))
+        out = []
+        for spot_of in (slow_spot, failing_spot):
+            p = pz.Positioning(FakeShortVolume(), chains=get_chains, interest=lambda t: None, clock=Clock())
+            out.append(await asyncio.wait_for(p.get("NVDA", today=TODAY, spot_of=spot_of), 1))
+        await asyncio.sleep(0)
+        gc.collect()
+        return out
+    got = asyncio.run(go())
+    assert seen == {"cancelled": True} and noise == []
+    assert all(g["options"] is None and g["short"] for g in got)
+    if chains is not None:
+        assert got[0]["errors"] == ["options: ConnectionError"]
 
 
 def test_an_expiry_today_is_left_out():

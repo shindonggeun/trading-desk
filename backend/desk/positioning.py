@@ -51,6 +51,7 @@ FINRA_LOOKBACK = 35           # calendar days walked back to find them (holidays
 FINRA_PARALLEL = 4
 FINRA_SETTLED_DAYS = 7        # a miss older than this is a holiday for good; a newer one is retried
 MISS_TTL_SEC = 30 * 60        # a recent miss (not posted yet, or refused) is asked again after this
+FINRA_FAIL_TTL_SEC = 60       # #1339 a day file's 5xx / timeout: the other tickers do not ask that day again meanwhile
 TIMEOUT_SEC = 20.0
 OPTION_DAYS = 45              # expiries within this many days feed the walls and ratios
 OPTION_EXPIRIES = 12          # at most this many expiries per ticker (both sources)
@@ -323,46 +324,67 @@ def finra_row(raw: bytes, symbol: str) -> tuple[float, float] | None:
 class ShortVolume:
     """Day files as raw bytes, searched per symbol. A day older than FINRA_SETTLED_DAYS that is
     missing is a holiday for good; a newer miss (not posted yet, or a refusal) is retried after
-    MISS_TTL_SEC. A body that is not a FINRA file is never kept."""
+    MISS_TTL_SEC. A body that is not a FINRA file is never kept. A failed read (5xx, timeout) is
+    raised again for FINRA_FAIL_TTL_SEC without asking (#1339: in an outage every ticker asked the
+    same ~24 files again, in line behind one FINRA_PARALLEL gate)."""
 
     def __init__(self, client: httpx.AsyncClient | None = None, clock=time.monotonic) -> None:
         self._client = client
         self._clock = clock
         self._days: dict[date, bytes | None] = {}       # None = settled holiday
         self._misses: dict[date, float] = {}            # recent miss -> retry after (clock)
+        self._failures: dict[date, tuple[float, Exception]] = {}   # failed read -> (retry after, its error)
         self._locks: dict[date, asyncio.Lock] = {}
         self._gate: asyncio.Semaphore | None = None
 
-    async def _day(self, day: date, today: date) -> bytes | None:
+    def _known(self, day: date) -> tuple[bool, bytes | None]:
+        """(known, file) without asking FINRA; a remembered failure is raised again."""
         if day in self._days:
-            return self._days[day]
-        if self._misses.get(day, 0) > self._clock():
-            return None
+            return True, self._days[day]
+        now = self._clock()
+        if self._misses.get(day, 0) > now:
+            return True, None
+        failed = self._failures.get(day)
+        if failed and failed[0] > now:
+            raise failed[1].with_traceback(None)
+        return False, None
+
+    async def _day(self, day: date, today: date) -> bytes | None:
+        known, raw = self._known(day)
+        if known:
+            return raw
         async with self._locks.setdefault(day, asyncio.Lock()):
-            if day in self._days:
-                return self._days[day]
-            if self._misses.get(day, 0) > self._clock():
-                return None
-            self._gate = self._gate or asyncio.Semaphore(FINRA_PARALLEL)
-            async with self._gate:
-                status, body = await _fetch(self._client, FINRA_URL.format(day=day), FINRA_MAX_BYTES)
-            if status == 200 and body.startswith(b"Date|Symbol|ShortVolume"):
-                self._days[day] = body
-                self._misses.pop(day, None)
-                return body
-            if status in (403, 404) and (today - day).days > FINRA_SETTLED_DAYS:
-                self._days[day] = None                   # long past and absent: a holiday
-                return None
-            if status == 403 and (today - day).days > 3:
-                # FINRA also answers 403 for a file not posted yet: only an older refusal is news
-                log.warning("FINRA refused the short-volume file of %s (403)", day)
-            elif status not in (200, 404):
-                raise httpx.HTTPError(f"FINRA answered {status}")
-            self._misses[day] = self._clock() + MISS_TTL_SEC
+            known, raw = self._known(day)
+            if known:
+                return raw
+            try:
+                return await self._read(day, today)
+            except httpx.HTTPError as exc:          # 5xx, timeouts, transport: not news for a minute
+                self._failures[day] = (self._clock() + FINRA_FAIL_TTL_SEC, exc)
+                raise
+
+    async def _read(self, day: date, today: date) -> bytes | None:
+        self._gate = self._gate or asyncio.Semaphore(FINRA_PARALLEL)
+        async with self._gate:
+            status, body = await _fetch(self._client, FINRA_URL.format(day=day), FINRA_MAX_BYTES)
+        if status == 200 and body.startswith(b"Date|Symbol|ShortVolume"):
+            self._days[day] = body
+            self._misses.pop(day, None)
+            self._failures.pop(day, None)
+            return body
+        if status in (403, 404) and (today - day).days > FINRA_SETTLED_DAYS:
+            self._days[day] = None                   # long past and absent: a holiday
             return None
+        if status == 403 and (today - day).days > 3:
+            # FINRA also answers 403 for a file not posted yet: only an older refusal is news
+            log.warning("FINRA refused the short-volume file of %s (403)", day)
+        elif status not in (200, 404):
+            raise httpx.HTTPError(f"FINRA answered {status}")
+        self._misses[day] = self._clock() + MISS_TTL_SEC
+        return None
 
     def _forget_before(self, oldest: date) -> None:
-        for store in (self._days, self._misses, self._locks):
+        for store in (self._days, self._misses, self._failures, self._locks):
             for day in [d for d in store if d < oldest]:
                 del store[day]
 
@@ -428,6 +450,12 @@ class _Cache:
 _MISS = object()
 
 
+def _retrieved(task: asyncio.Future) -> None:
+    """A side task nobody awaits in the end (its caller failed or no longer needs it) logs nothing."""
+    if not task.cancelled():
+        task.exception()
+
+
 class Positioning:
     def __init__(self, short_volume: ShortVolume | None = None, chains: Callable = any_options,
                  interest: Callable = yahoo_short_interest, clock=time.monotonic) -> None:
@@ -467,10 +495,18 @@ class Positioning:
 
     async def _get(self, ticker, spot, today, spot_of) -> dict:
         async def options():
-            got = await self._chains(ticker, today)
-            if not got:
-                return None
-            price = spot or (await spot_of() if spot_of else None) or got.get("spot")
+            # #1339 the quote is asked beside the chains, not after them; dropped when there are none
+            quote = asyncio.ensure_future(spot_of()) if spot_of and not spot else None
+            if quote is not None:
+                quote.add_done_callback(_retrieved)
+            try:
+                got = await self._chains(ticker, today)
+                if not got:
+                    return None
+                price = spot or (await quote if quote is not None else None) or got.get("spot")
+            finally:
+                if quote is not None and not quote.done():
+                    quote.cancel()
             if not price:
                 return None
             summary = await asyncio.to_thread(summarise_options, got["chains"], price, today, got.get("iv30"))

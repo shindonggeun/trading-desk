@@ -14,12 +14,13 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { price } from "../../format";
 import { keepAxisLabelsApart, withAlpha } from "../chartBands";
 import { crosshairTime, ticksClearOfLabels } from "../chartFormat";
 import { levelsContradict } from "../../listLevels";
 import { css } from "../../chartColors";
+import { afterNextPaint } from "./afterPaint";
 import {
   Interval,
   INTRADAY,
@@ -44,17 +45,45 @@ import type { useReadingState } from "./useReadingState";
 import type { useChartLayers } from "./useChartLayers";
 
 type Ctx = Pick<ChartCtxProps, "includeHighlightInScale" | "highlight" | "plan" | "planLabels" | "extraLines" | "tradeDate" | "ticker"> &
-  Pick<ReturnType<typeof useReadingState>, "show"> &
+  Pick<ReturnType<typeof useReadingState>, "show" | "readOn" | "chartRead" | "readFailed"> &
   Pick<ReturnType<typeof useChartFeeds>, "candles" | "keepView" | "loadingOlder" | "setOlder" | "olderKeyRef" | "setDrawn" | "setFailed" | "drawn" | "fills" | "pickedFill" | "osc"> &
   Pick<ReturnType<typeof useReadOverlays>, "box"> &
   Pick<ReturnType<typeof useChartLayers>, "optionData" | "bottom">;
 
+/** 첫 차트를 차트 읽기 답을 기다리며 미루는 최대 시간(ms, 봉이 온 때부터) */
+const FIRST_DRAW_WAIT = 300;
+
 export function useChartBuild(c: Ctx) {
-  const { box, candles, keepView, loadingOlder, setOlder, olderKeyRef, setDrawn, setFailed, includeHighlightInScale, highlight, drawn, show, optionData, plan, planLabels, extraLines, bottom, tradeDate, fills, ticker, pickedFill, osc } = c;
+  const { readOn, chartRead, readFailed, box, candles, keepView, loadingOlder, setOlder, olderKeyRef, setDrawn, setFailed, includeHighlightInScale, highlight, drawn, show, optionData, plan, planLabels, extraLines, bottom, tradeDate, fills, ticker, pickedFill, osc } = c;
   // 차트 · 봉 · 거래량 · RSI — 봉이 바뀔 때만 새로 만든다(계획 · 체결이 늦게 와도 확대 · 이동 상태가 유지된다).
+  // #1342 처음 한 번은 차트 읽기 글(휴대폰 LCP 요소)이 먼저 화면에 나간 다음 프레임에 만든다 — 차트 생성 · 첫 캔버스
+  // 그리기(CPU 4배에서 200ms 남짓)가 그 글의 그리기를 막았다. 읽기 칸이 없거나 답 · 실패가 왔으면 바로, 늦어도 봉이 온 뒤
+  // FIRST_DRAW_WAIT 뒤에는 만든다. 다시 만들기(주기 · 과거 봉 · 종목)는 지금처럼 같은 커밋에서 — 빈 칸이 깜빡이지 않게
+  const builtOnce = useRef(false);
+  const readSettled = !readOn || chartRead != null || readFailed;
+  const [waitOver, setWaitOver] = useState(false);
+  const hasBars = !!candles && candles.bars.length > 0;
+  useEffect(() => {
+    if (builtOnce.current || readSettled || !hasBars) return;
+    const t = window.setTimeout(() => setWaitOver(true), FIRST_DRAW_WAIT);
+    return () => window.clearTimeout(t);
+  }, [readSettled, hasBars]);
+  const firstGo = builtOnce.current || readSettled || waitOver;
   useEffect(() => {
     const el = box.current;
-    if (!el || !candles || candles.bars.length === 0) return;
+    if (!el || !candles || candles.bars.length === 0 || !firstGo) return;
+    if (!builtOnce.current) {
+      builtOnce.current = true;
+      let undo: (() => void) | void;
+      const cancel = afterNextPaint(() => { undo = build(el, candles); });
+      return () => { cancel(); undo?.(); };
+    }
+    return build(el, candles);
+    // firstGo 는 처음 한 번 false → true 로만 바뀐다(그 뒤로는 builtOnce 가 잡아 둔다)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candles, firstGo]);
+
+  function build(el: HTMLDivElement, candles: NonNullable<Ctx["candles"]>): (() => void) | void {
     const iv = candles.interval as Interval;
     const intraday = INTRADAY.has(iv);
     let chart: IChartApi | null = null;
@@ -187,7 +216,7 @@ export function useChartBuild(c: Ctx) {
       setDrawn(null);
       made.remove();
     };
-  }, [candles]);
+  }
 
   // 계획선 · 마커 · 축 범위 — 차트를 다시 만들지 않고 갈아 끼운다. 끈 선은 축 범위에서도 뺀다.
   const selectedScalePrice = includeHighlightInScale ? highlight : null;

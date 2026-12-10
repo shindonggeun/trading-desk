@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { barScale, estimateSource, flowPath, instrumentName, intradayCaption, investorUnit, isKrStock, provisionalText, sharesShort,
   sumOf, tradingPhase } from "./krStock.ts";
+import { isKrxTicker } from "./ticker.ts";
 
 // KST = UTC+9. 2026-12-04 금, 12-05 토
 const at = (iso) => Date.parse(iso);
@@ -109,4 +110,10 @@ test("시간대별 선: 09:00 의 0 에서 받은 구간까지", () => {
   assert.equal(d, "M0.0,50.0 L24.0,0.0 L48.0,100.0");
   // 값이 없는 구간은 건넌다
   assert.equal(flowPath([{ time: "10:00", foreign: 1, institution: null }], "institution", 120, 100, 0), "M0.0,50.0");
+});
+
+test("#1342 the chart prefetch's KRX check (ticker.ts) agrees with isKrStock", () => {
+  for (const t of ["005930", "005930.KS", "005930.kq", " 0080G0.KS ", "005930.KX", "00593", "AAPL", "NQ=F", "BTC-USD", "", "5930.KS", "A05930"]) {
+    assert.equal(isKrxTicker(t), isKrStock(t), t);
+  }
 });

@@ -20,6 +20,8 @@ assert.ok(existsSync(`${root}dist/index.html`), "build first: npm run build");
 const TESTS = [
   ["chart-switch", "dev"],
   ["chart-older-bars", "build"],
+  // the build: StrictMode's double effects on the dev server would double the request counts (#1342)
+  ["chart-prefetch", "build"],
   ["chart-tail", "build"],
   ["chat-model-fallback", "loopback"],
   ["color-contrast", "loopback"],

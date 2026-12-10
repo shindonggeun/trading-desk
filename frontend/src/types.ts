@@ -2010,7 +2010,8 @@ export type FearBand = "extreme_fear" | "fear" | "neutral" | "greed" | "extreme_
 export interface FearRelativePoint {
   as_of: string | null;
   status: "available" | "missing_value" | "estimate" | "unconfirmed_source" | "stale" | "history_delayed" | "insufficient_history" | "no_krx_key"
-    | "kis_history_partial";
+    | "kis_history_partial"
+    | "provisional"; // #1323 장중 값 — 확정 종가 이력 대비 잠정 백분위(percentile 이 있다)
   percentile: number | null;
   samples: number;
   baseline_from: string | null;

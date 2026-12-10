@@ -72,7 +72,9 @@ function Past({ label, keyName, v }: { label: string; keyName: string; v: number
   );
 }
 
-const RELATIVE_REASON: Record<Exclude<FearRelativePoint["status"], "available">, string> = {
+type HistoryOrigin = NonNullable<NonNullable<FearItem["relative"]>["history_origin"]>;
+
+const RELATIVE_REASON: Record<Exclude<FearRelativePoint["status"], "available" | "provisional">, string> = {
   missing_value: "값 없음",
   estimate: "추정값",
   unconfirmed_source: "KRX 종가 미확인",
@@ -86,6 +88,25 @@ const RELATIVE_REASON: Record<Exclude<FearRelativePoint["status"], "available">,
 
 // #1267 백분위 기준 이력의 출처 — KRX 키가 없으면 한국투자증권 일별 종가로 채운다
 const HISTORY_KO = { krx: "KRX", kis: "한국투자증권", mixed: "KRX · 한국투자증권" } as const;
+// #1323 미확인 사유는 실제로 쓴 이력의 출처로 말한다(한투 이력인데 "KRX 종가 미확인" 이라 하지 않는다)
+const UNCONFIRMED_KO: Record<HistoryOrigin, string> = {
+  krx: "KRX 종가 미확인", kis: "한투 종가 미확인", mixed: "종가 미확인",
+};
+
+function reasonOf(status: FearRelativePoint["status"], origin: HistoryOrigin | null | undefined): string | null {
+  if (status === "available" || status === "provisional") return null;
+  if (status === "unconfirmed_source" && origin) return UNCONFIRMED_KO[origin];
+  return RELATIVE_REASON[status];
+}
+
+function verdict(point: FearRelativePoint | undefined, reason: string | null): string {
+  if (point?.percentile != null && point.status === "available") return `백분위 ${point.percentile} · ${point.samples}표본`;
+  // #1323 장중 값: 확정 종가 이력 대비 위치 — 마감 뒤 종가가 확정되면 바뀐다
+  if (point?.percentile != null && point.status === "provisional") {
+    return `잠정 백분위 ${point.percentile} · 장중 · ${point.samples}표본`;
+  }
+  return `판정 불가${reason ? ` · ${reason}` : ""}`;
+}
 
 function VkospiGauge({ item }: { item: FearItem }) {
   const basis = item.relative;
@@ -99,19 +120,20 @@ function VkospiGauge({ item }: { item: FearItem }) {
       <dl className="fg-relative small">
         {periods.map(([label, key]) => {
           const point = basis?.points[key];
-          const percentile = point?.status === "available" ? point.percentile : null;
           const value = item[key];
-          const reason = point && point.status !== "available" ? RELATIVE_REASON[point.status] : null;
+          const reason = point ? reasonOf(point.status, basis?.history_origin) : null;
+          const provisional = point?.status === "provisional" && point.percentile != null;
+          const range = point?.baseline_from && point.baseline_to
+            ? `${point.baseline_from} ~ ${point.baseline_to} · ${point.samples}표본` : undefined;
           return (
             <div className="fg-relative-row" key={key}>
               <dt className="muted">{label}</dt>
               <dd>
                 <strong>{value == null ? "—" : fmt(value)}</strong>
                 {point?.as_of && <span className="muted"> · {point.as_of}</span>}
-                <span className="fg-relative-status" title={point?.baseline_from && point.baseline_to
-                  ? `${point.baseline_from} ~ ${point.baseline_to} · ${point.samples}표본` : undefined}>
-                  {point && percentile != null ? `백분위 ${percentile} · ${point.samples}표본`
-                    : `판정 불가${reason ? ` · ${reason}` : ""}`}
+                <span className={`fg-relative-status${provisional ? " muted" : ""}`}
+                  title={provisional ? `확정 종가 이력 대비 장중 값의 위치 — 마감 뒤 종가로 다시 판정${range ? ` · ${range}` : ""}` : range}>
+                  {verdict(point, reason)}
                 </span>
               </dd>
             </div>

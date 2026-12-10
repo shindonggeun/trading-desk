@@ -138,6 +138,23 @@ def test_the_analyst_claims_only_as_many_as_its_gate_lets_run(db_url):
         engine.dispose()
 
 
+def test_the_queue_hands_each_claimed_run_the_view_stored_with_it(db_url):
+    # #1336 the owner's view stored at submit, nothing for any other run (desk.runner.RunManager.start: a guest)
+    migrate(db_url)
+    engine = make_engine(db_url)
+    store = Store(engine)
+    store.create_run("NVDA", "2026-11-20", {"ticker": "NVDA", "trade_date": "2026-11-20"}, owner_view=True)
+    store.create_run("AAPL", "2026-11-20", {"ticker": "AAPL", "trade_date": "2026-11-20"})
+    manager = _Manager(room=2)
+    queue = run_queue.RunQueue(store, manager, run_queue.Holder(engine))
+    try:
+        assert asyncio.run(queue.take()) == 2
+        assert dict(zip(manager.started, manager.views, strict=True)) == {"NVDA": "owner", "AAPL": None}
+    finally:
+        asyncio.run(queue.close())
+        engine.dispose()
+
+
 def test_a_newer_option_the_analyst_does_not_know_is_dropped_and_reused_is_never_read_back():
     request = run_queue._request({"ticker": "NVDA", "trade_date": "2026-11-20", "from_the_future": 1,
                                   "reused": {"news": "a report nobody wrote"}})
@@ -146,7 +163,7 @@ def test_a_newer_option_the_analyst_does_not_know_is_dropped_and_reused_is_never
 
 class _Manager:
     def __init__(self, room=1):
-        self.started, self.on_free, self.slots = [], None, room
+        self.started, self.views, self.on_free, self.slots = [], [], None, room
 
     def room(self):
         return len(self.started) < self.slots
@@ -154,8 +171,9 @@ class _Manager:
     def run_ids(self):
         return set()
 
-    def start(self, run_id, request):
+    def start(self, run_id, request, *, submitted_view=None):
         self.started.append(request.ticker)
+        self.views.append(submitted_view)
 
 
 def test_a_run_ending_claims_the_next_at_once_and_a_stopped_queue_claims_nothing(db_url):

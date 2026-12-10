@@ -35,6 +35,7 @@ from . import (
     verdict,
 )
 from . import underlying as under
+from . import view as desk_view
 from .broker.base import Broker
 from .consensus import CONSENSUS_TIMEOUT_SEC, ConsensusContext, llm_summariser
 from .consensus import parse as parse_consensus
@@ -58,6 +59,7 @@ from .recent import prompt_note as recent_note
 from .related import collect as collect_related
 from .related import inverse_pair
 from .related import prompt_note as related_note
+from .run_access import OWNER_VIEW
 from .sr import frame_bars, live_note, prompt_note, support_resistance
 from .store import Store
 
@@ -70,6 +72,7 @@ REUSABLE = {"news": ("news_analyst", "news_report"), "fundamentals": ("fundament
 _SOURCE_REPORTS = {"social": ("sentiment_analyst", "sentiment_report"), "news": REUSABLE["news"]}
 
 Emit = Callable[[dict], None]
+_INHERIT = object()     # RunManager.start: the run keeps the view of whoever starts it (submit's request)
 
 
 @dataclass
@@ -505,10 +508,14 @@ class RunManager:
                  direct: bool = True, protect_account_runs: bool = False,
                  calibration_table: calibration.Table | None = None,
                  account_broker: Callable[[], Broker | None] | None = None, *,
-                 runner_for: Callable[[str], Runner | None] | None = None) -> None:
+                 runner_for: Callable[[str], Runner | None] | None = None,
+                 market_owner: Callable[[], int | None] | None = None) -> None:
         # #688 direct (DESK_ROLE=all): a submitted run runs here. Otherwise submit only queues it and the
         # analyst's desk.run_queue claims it (start), calling on_free when one of its runs ends
         self.direct = direct
+        # #1336 the account whose view is the owner's right now (desk.api market_owner; None: none, fails closed). A
+        # claimed run (start's submitted_view) gets the owner's view only when its submitter is that account.
+        self.market_owner = market_owner
         # #775 runner_for(run id) may pick another runner for a stored run (None: the default one)
         self.pick_runner = runner_for
         self.protect_account_runs = protect_account_runs
@@ -701,7 +708,9 @@ class RunManager:
             return None
 
     def submit(self, request: RunRequest, *, authenticated_submitter_id: int | None = None,
-               owner_generation: str | None = None) -> str:
+               owner_generation: str | None = None, owner_view: bool = False) -> str:
+        """``owner_view`` (#1336): the submitting request reads as the owner (desk.view). Run here (direct) the run
+        keeps the request's own view; queued, it is stored with the run for the analyst that claims it."""
         # #688 the run and its first event in one transaction: an analyst can claim the run the moment it is
         # committed, and its own events must come after this one. Queued for the analyst: the screen says so.
         queued = {"type": "status", "agent": "system", "content": "queued",
@@ -709,6 +718,7 @@ class RunManager:
         run_id = self.store.create_run(
             request.ticker, request.trade_date, asdict(request), first_event=queued, guarded_writer=True,
             authenticated_submitter_id=authenticated_submitter_id, owner_generation=owner_generation,
+            owner_view=owner_view is True,
         )
         self.hub.notify(run_id)
         if self.direct:
@@ -745,10 +755,20 @@ class RunManager:
         self._account_source(run_id)
         return book
 
-    def start(self, run_id: str, request: RunRequest) -> None:
-        """Run a queued run here (submit's own, or one desk.run_queue claimed)."""
-        with calibration.use_table(self.calibration_table):
-            task = asyncio.create_task(self._execute(run_id, request))
+    def start(self, run_id: str, request: RunRequest, *, submitted_view: object = _INHERIT) -> None:
+        """Run a queued run here (submit's own, or one desk.run_queue claimed).
+
+        #1336 submit's own run keeps its request's view (the task copies the context). One the run queue claimed
+        passes ``submitted_view``, the view stored with it: the run starts as a guest (desk.view - fail closed: no
+        shared prices, KIS feed, demand or shared cache) and reads as the owner only when, once it holds its
+        slot, the stored view is the owner's and its submitter is the market owner still (``_reads_as_owner``)."""
+        token = desk_view.GUEST.set(True) if submitted_view is not _INHERIT else None
+        try:
+            with calibration.use_table(self.calibration_table):
+                task = asyncio.create_task(self._execute(run_id, request, submitted_view))
+        finally:
+            if token is not None:
+                desk_view.GUEST.reset(token)
         self._tasks.add(task)
         self._run_ids[task] = run_id
         task.add_done_callback(self._ended)
@@ -1127,13 +1147,31 @@ class RunManager:
         key = (lever[0] if lever else request.ticker).upper()
         return self._instrument_locks.setdefault(key, asyncio.Lock())
 
-    async def _execute(self, run_id: str, request: RunRequest) -> None:
+    def _reads_as_owner(self, run_id: str, submitted_view: object) -> bool:
+        """#1336 whether a claimed run reads as the owner: its submitting request did (the stored view) and its
+        submitter is the market owner now (an approval lapsed or a binding moved since: a guest). Anything
+        else - no stored view (an older run), no submitter, no owner check, a failure - is a guest's."""
+        if submitted_view != OWNER_VIEW or self.market_owner is None:
+            return False
+        try:
+            submitter = self.store.submitter_of(run_id)
+            owner = self.market_owner()
+        except Exception as exc:  # noqa: BLE001 - fails closed: the run reads as a guest
+            log.warning("run %s: owner check failed, it runs as a guest: %s", run_id, type(exc).__name__)
+            return False
+        return type(submitter) is int and type(owner) is int and submitter == owner
+
+    async def _execute(self, run_id: str, request: RunRequest, submitted_view: object = _INHERIT) -> None:
         # the instrument first: a second run of it waits without holding a slot another ticker could use
         async with self._instrument(request), self._slots:
             try:
                 self.store.mark_running(run_id)
             except PolicyChanged:
                 return
+            # #1336 a claimed run started as a guest (start); just before it reads anything, the owner's view only
+            # for the owner's own run. Set in this task: what it starts from here on carries it.
+            if submitted_view is not _INHERIT and await asyncio.to_thread(self._reads_as_owner, run_id, submitted_view):
+                desk_view.GUEST.set(False)
             # A leveraged/inverse product is analysed through its underlying (desk.underlying, #82):
             # TradingAgents reads SOXX, then the leverage analyst turns the call into one on SOXL.
             lever = under.leverage_of(request.ticker)

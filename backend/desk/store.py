@@ -21,7 +21,9 @@ from .plan import with_sides
 from .privacy import PolicyChanged, ProcessPolicy
 from .run_access import (
     LEGACY_WRITER,
+    OWNER_VIEW,
     PROTECTED_WRITER,
+    SUBMITTED_VIEW,
     VISIBILITY_WORKER,
     VISIBILITY_WRITER,
     legacy_submission,
@@ -79,12 +81,14 @@ class Store:
     def create_run(
         self, ticker: str, trade_date: str, options: dict, first_event: dict | None = None, *,
         guarded_writer: bool = False, authenticated_submitter_id: int | None = None,
-        owner_generation: str | None = None,
+        owner_generation: str | None = None, owner_view: bool = False,
     ) -> str:
         """Save a queued run, its first event, and any verified submission together.
 
         The caller must obtain the submitter ID from the authenticated session.
         The server's effective portfolio option determines the submission proof.
+        ``owner_view`` (#1336): the submitting request read as the owner (desk.view) - kept in the options, private,
+        so an analyst that claims the run can run it as its submitter would have; anything else is a guest's.
         """
         non_account_submission = None
         if authenticated_submitter_id is not None:
@@ -103,6 +107,8 @@ class Store:
             options = _public_options(options)
             if guarded_writer is True:
                 options[VISIBILITY_WRITER] = PROTECTED_WRITER if self.protected else LEGACY_WRITER
+            if owner_view is True:
+                options[SUBMITTED_VIEW] = OWNER_VIEW
         if self.protected and non_account_submission is None:
             raise ValueError("protected runs require authenticated submission provenance")
         run_id = uuid.uuid4().hex[:12]
@@ -463,7 +469,7 @@ def _light(run: dict) -> dict:
 
 
 def _public_options(options: dict) -> dict:
-    return {key: value for key, value in options.items() if key not in (VISIBILITY_WRITER, VISIBILITY_WORKER)}
+    return {key: value for key, value in options.items() if key not in (VISIBILITY_WRITER, VISIBILITY_WORKER, SUBMITTED_VIEW)}
 
 
 def _run(row: RowMapping) -> dict:

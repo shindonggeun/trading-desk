@@ -7,6 +7,10 @@ from sqlalchemy.sql import ColumnElement
 
 VISIBILITY_WRITER = "_run_visibility_writer"
 VISIBILITY_WORKER = "_run_visibility_worker"
+# #1336 the view the submitting request had (desk.view): OWNER_VIEW when the session check read it as the owner,
+# absent otherwise. Server-written only (create_run drops a caller's), never shown (desk.store._public_options).
+SUBMITTED_VIEW = "_run_submitted_view"
+OWNER_VIEW = "owner"
 LEGACY_WRITER = "1"
 PROTECTED_WRITER = "2"
 

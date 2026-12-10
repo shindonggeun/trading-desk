@@ -25,14 +25,21 @@ PATH = "/api/stock/profile"
 def fresh(monkeypatch):
     """Module caches of the test's own (the guest gate is per event loop already)."""
     monkeypatch.setattr(sp, "_INFO", TTLCache(sp.INFO_CACHE_MAX, sp.INFO_TTL_SEC))
-    monkeypatch.setattr(sp, "_GUEST_INFO", TTLCache(sc.GUEST_MAX, sc.GUEST_TTL_SEC), raising=False)
+    guest = getattr(sp, "_GUEST_INFO", None)
+    monkeypatch.setattr(sp, "_GUEST_INFO", TTLCache(guest.max_items, guest.ttl) if guest else
+                        TTLCache(sc.GUEST_MAX, sc.GUEST_TTL_SEC), raising=False)   # the module's own limits
+
+
+def test_a_guests_info_limits_are_the_guest_tiers():
+    assert (sp._GUEST_INFO.max_items, sp._GUEST_INFO.ttl) == (sc.GUEST_MAX, sc.GUEST_TTL_SEC)
+    assert (sp._GUEST_READS.parallel, sp._GUEST_READS.waiting) == (sp.GUEST_INFO_PARALLEL, sp.GUEST_INFO_WAITING)
 
 
 class Info:
     """Yahoo ``info`` stand-in: counts its calls (thread-safe), answers a whole card."""
 
-    def __init__(self, fail=()):
-        self.calls, self.fail, self.running, self.most = [], set(fail), 0, 0
+    def __init__(self, fail=(), delay=0.02):
+        self.calls, self.fail, self.running, self.most, self.delay = [], set(fail), 0, 0, delay
         self._lock = threading.Lock()
 
     def __call__(self, ticker):
@@ -41,7 +48,7 @@ class Info:
             self.running += 1
             self.most = max(self.most, self.running)
         try:
-            time.sleep(0.1)                               # long enough for the reads under way to overlap
+            time.sleep(self.delay)
             if ticker in self.fail:
                 raise ValueError("yahoo info down")
             return {"longName": ticker, "marketCap": 1}
@@ -139,7 +146,7 @@ def test_a_failure_is_held_per_view_and_a_guests_a_minute_at_most():
 
 
 def test_a_guests_info_reads_go_a_few_at_a_time_and_the_owners_do_not_wait():
-    info = Info()
+    info = Info(delay=0.1)                                       # long enough for the reads under way to overlap
     p = sp.Profiles(_Prices(), info=info, levels=_levels)
 
     async def guest():

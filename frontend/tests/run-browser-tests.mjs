@@ -18,6 +18,7 @@ assert.ok(playwrightPath, "supply Playwright's index.mjs (and optionally a test 
 assert.ok(existsSync(`${root}dist/index.html`), "build first: npm run build");
 
 const TESTS = [
+  ["calendar-a11y", "loopback"],
   ["chart-a11y", "dev"],
   ["chart-switch", "dev"],
   ["chart-older-bars", "build"],

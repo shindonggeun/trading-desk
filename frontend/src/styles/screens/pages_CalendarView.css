@@ -36,11 +36,16 @@
 
 .cal-cell.cal-pad { visibility: hidden; cursor: default; }
 
-.cal-cell.cal-weekend { opacity: .65; }
+/* #1376 주 줄(role="row")은 상자를 만들지 않는다 — 칸이 .cal-grid 의 7칸에 바로 놓인다 */
+.cal-row { display: contents; }
+
+/* #1376 주말은 칸 바탕만 카드 면으로 낮춘다 — opacity 는 날짜 숫자(--up · --down)를 4.5:1 아래로 흐렸다 */
+.cal-cell.cal-weekend { background: transparent; }
 
 .cal-num { font-weight: 650; font-variant-numeric: tabular-nums; }
 
-.cal-tag { display: inline-block; font-size: 11px; line-height: 1.4; padding: 0 4px; border-radius: 3px; white-space: nowrap; }
+/* #1376 글자는 --text — 범례(.muted 안)의 --muted 는 밝게에서 반투명 빨강 · 파랑 바탕 위 2.96~3.21:1 이었다 */
+.cal-tag { display: inline-block; font-size: 11px; line-height: 1.4; padding: 0 4px; border-radius: 3px; white-space: nowrap; color: var(--text); }
 
 .cal-tag-kr { background: color-mix(in srgb, var(--up) 22%, transparent); }
 

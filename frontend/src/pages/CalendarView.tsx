@@ -138,10 +138,12 @@ export default function CalendarView({ query }: { query: URLSearchParams }) {
     return (y - ty) * 12 + (mo - tm);
   };
 
-  const cells = useMemo(() => {
+  const weeks = useMemo(() => {
     if (!data) return [];
     const lead = WEEK.indexOf(data.days[0]?.weekday ?? "일");
-    return [...Array<null>(Math.max(lead, 0)).fill(null), ...data.days];
+    const all = [...Array<null>(Math.max(lead, 0)).fill(null), ...data.days];
+    // #1376 주(7칸)마다 한 줄 — 달력 격자의 role="row"
+    return Array.from({ length: Math.ceil(all.length / 7) }, (_, w) => all.slice(w * 7, w * 7 + 7));
   }, [data]);
   const selected = data?.days.find((d) => d.date === day) ?? null;
   const [y, m] = month.split("-");
@@ -176,45 +178,52 @@ export default function CalendarView({ query }: { query: URLSearchParams }) {
       {data && view === "grid" && (
         <section className="card cal-grid-card">
           <div className="cal-grid" role="grid" aria-label={`${y}년 ${Number(m)}월 달력`}>
-            {WEEK.map((w) => <div key={w} className={`cal-wd${w === "토" || w === "일" ? " cal-weekend" : ""}${dayTone(w)}`} role="columnheader">{w}</div>)}
-            {cells.map((d, i) => {
-              if (!d) return <div key={`pad-${i}`} className="cal-cell cal-pad" />;
-              const s = shownDay(d, filters);
-              const top = s.events.filter((e) => e.importance >= 2).length;
-              const rest = s.events.length - top;
-              const watched = s.earnings.filter((r) => r.watched).length;
-              return (
-                <button key={d.date} type="button" role="gridcell"
-                  className={`cal-cell${d.date === day ? " cal-on" : ""}${d.date === today ? " cal-today" : ""}${d.weekday === "토" || d.weekday === "일" ? " cal-weekend" : ""}${dayTone(d.weekday)}`}
-                  aria-selected={d.date === day} onClick={() => setPicked(d.date)}
-                  aria-label={`${Number(d.date.slice(8))}일 ${d.weekday}요일${s.closed.length ? ` · ${s.closed.map((c) => c.text).join(", ")}` : ""}${s.events.length ? ` · 발표 ${s.events.length}건` : ""}${s.earnings.length ? ` · 실적 ${s.earnings.length}건` : ""}`}>
-                  <span className="cal-num">{Number(d.date.slice(8))}</span>
-                  {s.closed.map((c) => (
-                    <span key={c.text} className={`cal-tag cal-tag-${c.market}${c.early ? " cal-tag-early" : ""}`}>
-                      {c.market === "kr" ? "국" : "미"} {c.early ? "조기" : "휴장"}
-                    </span>
-                  ))}
-                  <span className="cal-marks" aria-hidden>
-                    {Array.from({ length: Math.min(top, 3) }, (_, k) => <span key={`t${k}`} className="cal-dot cal-dot-top" />)}
-                    {Array.from({ length: Math.min(rest, 3) }, (_, k) => <span key={`r${k}`} className="cal-dot" />)}
-                    {s.earnings.length > 0 && <span className={`cal-earn-n${watched ? " cal-watched" : ""}`}>실적 {s.earnings.length}</span>}
-                  </span>
-                  {/* #386 실적이 없는 날도 무슨 발표인지 한 줄 — 중요도 높은 것부터 */}
-                  {s.earnings.length === 0 && s.events.length > 0 && (
-                    <span className="cal-earn-names cal-ev-names" aria-hidden>
-                      <span className="cal-earn-name">{[...s.events].sort((a, b) => b.importance - a.importance)[0].label}</span>
-                      {s.events.length > 1 && <span className="cal-earn-more">+{s.events.length - 1}</span>}
-                    </span>
-                  )}
-                  {s.earnings.length > 0 && (
-                    <span className={`cal-earn-names${watched ? " cal-watched" : ""}`} aria-hidden>
-                      {s.earnings.slice(0, 2).map((r) => <span key={r.ticker} className="cal-earn-name">{r.name || shortTicker(r.ticker)}</span>)}
-                      {s.earnings.length > 2 && <span className="cal-earn-more">+{s.earnings.length - 2}</span>}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+            {/* #1376 grid > row > columnheader · gridcell — 주 줄은 display: contents 라 7칸 배치는 그대로 */}
+            <div className="cal-row" role="row">
+              {WEEK.map((w) => <div key={w} className={`cal-wd${w === "토" || w === "일" ? " cal-weekend" : ""}${dayTone(w)}`} role="columnheader">{w}</div>)}
+            </div>
+            {weeks.map((week, wi) => (
+              <div key={week.find(Boolean)?.date ?? wi} className="cal-row" role="row">
+                {week.map((d, i) => {
+                  if (!d) return <div key={`pad-${i}`} className="cal-cell cal-pad" role="gridcell" />;
+                  const s = shownDay(d, filters);
+                  const top = s.events.filter((e) => e.importance >= 2).length;
+                  const rest = s.events.length - top;
+                  const watched = s.earnings.filter((r) => r.watched).length;
+                  return (
+                    <button key={d.date} type="button" role="gridcell"
+                      className={`cal-cell${d.date === day ? " cal-on" : ""}${d.date === today ? " cal-today" : ""}${d.weekday === "토" || d.weekday === "일" ? " cal-weekend" : ""}${dayTone(d.weekday)}`}
+                      aria-selected={d.date === day} onClick={() => setPicked(d.date)}
+                      aria-label={`${Number(d.date.slice(8))}일 ${d.weekday}요일${s.closed.length ? ` · ${s.closed.map((c) => c.text).join(", ")}` : ""}${s.events.length ? ` · 발표 ${s.events.length}건` : ""}${s.earnings.length ? ` · 실적 ${s.earnings.length}건` : ""}`}>
+                      <span className="cal-num">{Number(d.date.slice(8))}</span>
+                      {s.closed.map((c) => (
+                        <span key={c.text} className={`cal-tag cal-tag-${c.market}${c.early ? " cal-tag-early" : ""}`}>
+                          {c.market === "kr" ? "국" : "미"} {c.early ? "조기" : "휴장"}
+                        </span>
+                      ))}
+                      <span className="cal-marks" aria-hidden>
+                        {Array.from({ length: Math.min(top, 3) }, (_, k) => <span key={`t${k}`} className="cal-dot cal-dot-top" />)}
+                        {Array.from({ length: Math.min(rest, 3) }, (_, k) => <span key={`r${k}`} className="cal-dot" />)}
+                        {s.earnings.length > 0 && <span className={`cal-earn-n${watched ? " cal-watched" : ""}`}>실적 {s.earnings.length}</span>}
+                      </span>
+                      {/* #386 실적이 없는 날도 무슨 발표인지 한 줄 — 중요도 높은 것부터 */}
+                      {s.earnings.length === 0 && s.events.length > 0 && (
+                        <span className="cal-earn-names cal-ev-names" aria-hidden>
+                          <span className="cal-earn-name">{[...s.events].sort((a, b) => b.importance - a.importance)[0].label}</span>
+                          {s.events.length > 1 && <span className="cal-earn-more">+{s.events.length - 1}</span>}
+                        </span>
+                      )}
+                      {s.earnings.length > 0 && (
+                        <span className={`cal-earn-names${watched ? " cal-watched" : ""}`} aria-hidden>
+                          {s.earnings.slice(0, 2).map((r) => <span key={r.ticker} className="cal-earn-name">{r.name || shortTicker(r.ticker)}</span>)}
+                          {s.earnings.length > 2 && <span className="cal-earn-more">+{s.earnings.length - 2}</span>}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
           <p className="muted small cal-legend">
             <span className="cal-dot cal-dot-top" /> 중요도 상 · <span className="cal-dot" /> 중 · <span className="cal-tag cal-tag-kr">국</span> 국장 ·{" "}

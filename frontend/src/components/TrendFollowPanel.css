@@ -63,7 +63,8 @@
 }
 
 button.trend-key { cursor: pointer; }
-button.trend-key.on { background: color-mix(in srgb, var(--accent) 10%, transparent); border-color: var(--accent); }
+/* #1363 고른 카드 — .trend-ev.on 과 같은 불투명 8%: transparent 10% 면 크게 보기(--bg) · --surface-2 위에서 글자가 4.0~4.25:1 */
+button.trend-key.on { background: color-mix(in srgb, var(--accent) 8%, var(--surface)); border-color: var(--accent); }
 
 .trend-key-hold { border-inline-start: 3px solid var(--ok); }
 .trend-key-break { border-inline-start: 3px solid var(--warn); }

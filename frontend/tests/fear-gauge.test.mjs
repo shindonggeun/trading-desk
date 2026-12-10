@@ -27,6 +27,16 @@ test("VKOSPI shows relative results and unknown states while VIX keeps its absol
     assert.match(html, /백분위 0 · 200표본/);
     assert.match(html, /판정 불가 · KRX 종가 누락·지연/);
     assert.doesNotMatch(html, /극단적 공포|fg-needle|<svg/);
+    // #1323 장중 값은 잠정 백분위, 미확인 사유는 실제 이력 출처로 말한다
+    const kis = render({ ...item, relative: { window_sessions: 252, min_history: 200, history_origin: "kis", points: {
+      value: { ...dated, as_of: "2026-11-17", status: "provisional", percentile: 37 },
+      prev_day: { ...dated, status: "unconfirmed_source", percentile: null },
+      prev_week: dated,
+    } } });
+    assert.match(kis, /한국투자증권 종가 252거래일 기준/);
+    assert.match(kis, /잠정 백분위 37 · 장중 · 200표본/);
+    assert.match(kis, /판정 불가 · 한투 종가 미확인/);
+    assert.doesNotMatch(kis, /KRX 종가 미확인/);
     assert.match(render(item), /판정 불가/);
     assert.doesNotMatch(render(item), /극단적 공포/);
     assert.match(render({ ...item, key: "vix", name: "VIX" }), /극단적 공포/);

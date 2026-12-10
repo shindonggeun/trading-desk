@@ -153,9 +153,15 @@ export default function RunsCard() {
                 const label = r.options.name ? `${r.options.name}(${r.ticker})` : r.ticker;
                 const lv = listLevels(r.plan);
                 return (
-                <tr role="row" key={r.id} onClick={() => (window.location.hash = `#/runs/${r.id}`)}>
+                // #1375 행 클릭은 마우스 편의일 뿐 — 키보드 · 낭독기는 종목 칸의 링크로 연다(링크 · 삭제 버튼에서 온 클릭은 두 번 처리하지 않는다)
+                <tr role="row" key={r.id} onClick={(e) => {
+                  if (!(e.target as Element).closest("a, button")) window.location.hash = `#/runs/${r.id}`;
+                }}>
                   <td role="cell" className="ticker stack-wide" data-label="종목">
-                    {r.options.name && r.options.name !== r.ticker ? <>{r.options.name} <span className="muted small">{r.ticker}</span></> : r.ticker}
+                    <a className="run-open" href={`#/runs/${r.id}`}>
+                      {r.options.name && r.options.name !== r.ticker ? <>{r.options.name} <span className="muted small">{r.ticker}</span></> : r.ticker}
+                      <span className="sr-only"> {r.trade_date} 분석 열기</span>
+                    </a>
                   </td>
                   <td role="cell" data-label="기준일">{r.trade_date}</td>
                   <td role="cell" data-label="시간축">{HORIZON[horizonOf(r)]?.ko ?? horizonOf(r)}</td>

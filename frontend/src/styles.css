@@ -199,6 +199,8 @@ table.runs { width: 100%; border-collapse: collapse; }
 .runs td { padding: 9px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .runs tbody tr { cursor: pointer; }
 .runs tbody tr:hover { background: var(--surface-2); }
+/* #1375 키보드로 종목 링크에 닿으면 마우스 hover 와 같은 행 강조 */
+.runs tbody tr:has(.run-open:focus-visible) { background: var(--surface-2); }
 .ticker { font-weight: 700; }
 .rating { font-weight: 600; }
 

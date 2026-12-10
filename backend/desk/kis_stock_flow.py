@@ -31,14 +31,15 @@ desk.kis_stock_investors') takes a guest slot first: ``GUEST_PARALLEL`` (1) of t
 owner always has one. Guest flights are ``GUEST_FLIGHTS`` at most and owner flights ``MAX_FLIGHTS``, each counted on
 its own, and the LRU bound is per view: guests cannot crowd out or evict the owner's.
 
-#1338 the gate hands its slots out in two turns: the front (a read a screen asks for itself - the stock screen's
-investor trend through ``call``, the board's favorites) before the back (the board's Top 50 fill), each in arrival
-order. A cold board books about 150 calls at once; without turns the stock screen's one call waited behind all of
-them (15 s). Pacing, the gate's size, the guest slot and the calls made are unchanged. A flight joined by a request
-that wants it at the front moves to the front. After ``FRONT_STREAK`` front grants in a row while the back waits, the
-back's oldest goes next, so a busy screen slows the fill but never stops it. A guest view's calls are ordered by
-turn in its own guest slot only: in the shared gate they are all at the back, so they never pass the owner's fill and
-their wait shows no more of the owner's queue than before (docs/security.md #1230: how busy KIS is, not which stock).
+#1338 the gate hands its slots out by turn: the front - first a read a screen asks for itself (the stock screen's
+investor trend through ``call``), then the board's favorites - before the back (the board's Top 50 fill and the
+background refresh of an expired entry), each in arrival order. A cold board books about 150 calls at once; without
+turns the stock screen's one call waited behind all of them (15 s). Pacing, the gate's size, the guest slot and the
+calls made are unchanged. A flight joined by a request that wants it as a favorite moves up. After ``FRONT_STREAK``
+front grants in a row while the back waits, the back's oldest goes next, so a busy screen slows the fill but never
+stops it. A guest view's calls are ordered by turn in its own guest slot only: in the shared gate they are all at the
+back, never ahead of the owner's fill; front calls may pass a waiting guest call (at most ``FRONT_STREAK`` per back
+grant), so its wait shows how busy the queue is, never which stock (docs/security.md #1230).
 """
 
 from __future__ import annotations
@@ -309,22 +310,30 @@ def _checked(value, code: str, session: date) -> dict | None:
     return value if ok else None
 
 
+# #1338 turns, the lowest first: the first two are the front, the last the back
+SCREEN, FAVORITE, FILL = 0, 1, 2
+
+
 class _Turn:
-    """#1338 a fetch's place in the KIS queue: ``front`` (a screen's own read) or the back (the board's fill).
-    Only ever moved up: a flight's turn turns front when a request wanting it at the front joins it."""
+    """#1338 a fetch's place in the KIS queue (``rank``: SCREEN, FAVORITE or FILL). Only ever moved up: a flight's
+    turn becomes FAVORITE when a request wanting that stock as a favorite joins it."""
 
-    __slots__ = ("front",)
+    __slots__ = ("rank",)
 
-    def __init__(self, front: bool):
-        self.front = front
+    def __init__(self, rank: int):
+        self.rank = rank
+
+    @property
+    def front(self) -> bool:
+        return self.rank < FILL
 
 
-_FRONT = _Turn(True)    # ``call``'s (the stock screen's reads)
-_BACK = _Turn(False)    # a guest view's place in the shared gate (never stored in a flight, never moved up)
+_FRONT = _Turn(SCREEN)    # ``call``'s (the stock screen's reads)
+_BACK = _Turn(FILL)       # a guest view's place in the shared gate (never stored in a flight, never moved up)
 
 
 class _Queue:
-    """#1338 ``slots`` KIS calls at a time, handed out front turn first and in arrival order within a turn; after
+    """#1338 ``slots`` KIS calls at a time, handed out by turn (``rank``) and in arrival order within one; after
     ``FRONT_STREAK`` front grants in a row while a back call waits, the back's oldest goes next (no starvation).
 
     A waiter cancelled while queued leaves the queue; one cancelled just after being handed a slot passes it on."""
@@ -352,21 +361,22 @@ class _Queue:
 
     def release(self) -> None:
         self._free += 1
-        while self._free > 0 and self._waiting:
+        while self._free > 0:
+            # Cancelled while queued (its own except finds it gone) or its loop is closed: no slot, no turn counted
+            self._waiting = [w for w in self._waiting if not (w[2].done() or w[2].get_loop().is_closed())]
+            if not self._waiting:
+                return
             waiter = self._next()
             self._waiting.remove(waiter)
-            future = waiter[2]
-            if future.done() or future.get_loop().is_closed():
-                continue        # cancelled while queued, or its loop is gone: no slot taken
             self._free -= 1
-            future.set_result(None)
+            waiter[2].set_result(None)
 
     def _next(self) -> tuple[int, _Turn, asyncio.Future]:
         front = [w for w in self._waiting if w[1].front]
         back = [w for w in self._waiting if not w[1].front]
         if front and (not back or self._streak < FRONT_STREAK):
             self._streak = self._streak + 1 if back else 0
-            return min(front, key=lambda w: w[0])
+            return min(front, key=lambda w: (w[1].rank, w[0]))
         self._streak = 0
         return min(back, key=lambda w: w[0])
 
@@ -388,7 +398,7 @@ class KisStockFlow:
         self._last_call = -min_gap_sec   # time.monotonic() of the last KIS call's start
         self._clock = clock
         self._now = now          # wall time of each KIS call: finality and the holding's session are judged on it
-        self._gate = _Queue(KIS_PARALLEL)     # #1338 front turn first (a screen's read before the board's fill)
+        self._gate = _Queue(KIS_PARALLEL)     # #1338 by turn: a screen's read, the board's favorites, its fill
         self._guest_gate: _Queue | None = None      # per loop, as kis_stock_investors' (#1334)
         self._guest_loop: asyncio.AbstractEventLoop | None = None
         self._cache: OrderedDict[tuple, _Entry] = OrderedDict()     # keys are view.scoped((code, session))
@@ -401,8 +411,8 @@ class KisStockFlow:
         """Rows for ``codes`` (in priority order) that are cached or fetched within ``budget_sec``.
 
         Read in the view in hand (#1334): a guest's request neither hits, joins nor shares the owner's.
-        #1338 the KIS calls of ``front`` codes (the account's favorites) take the queue's front turn, the rest
-        (the Top 50 fill) its back."""
+        #1338 the KIS calls of ``front`` codes (the account's favorites) take the queue's FAVORITE turn, behind a
+        screen's own read; the rest (the Top 50 fill) and an expired entry's background refresh its back."""
         if self._rest is None:
             return None
         ordered = [code for code in dict.fromkeys(codes) if _CODE.fullmatch(code)]
@@ -421,7 +431,7 @@ class KisStockFlow:
                 found[code] = entry.data
                 if entry.expires_at <= self._clock():
                     # Served at once; its refresh runs in the background for the next request
-                    self._flight(code, latest_session, code in front)
+                    self._flight(code, latest_session)    # no one waits on it: the back (#1338)
                 continue
             task = self._flight(code, latest_session, code in front)
             if task is None:
@@ -456,18 +466,19 @@ class KisStockFlow:
     def _flight(self, code: str, session: date, front: bool = False) -> asyncio.Task | None:
         """One fetch per (view, code, session) however many requests want it at once; None past the view's bound
         (``MAX_FLIGHTS`` for the owner's, ``GUEST_FLIGHTS`` for guests'). ``front``: its calls take the queue's
-        front turn (#1338) - also when it joins a flight already queued at the back."""
+        FAVORITE turn (#1338) - also when it joins a flight already queued at the back."""
         key = view.scoped((code, session.isoformat()))
         task = self._flights.get(key)
         if task is not None:
             if front:
-                self._turns[key].front = True
+                turn = self._turns[key]
+                turn.rank = min(turn.rank, FAVORITE)
         else:
             guest = _guest_key(key)
             if sum(_guest_key(k) == guest for k in self._flights) >= (GUEST_FLIGHTS if guest else MAX_FLIGHTS):
                 return None
             # The task runs in a copy of this context: its KIS calls are made in the requesting view
-            turn = self._turns[key] = _Turn(front)
+            turn = self._turns[key] = _Turn(FAVORITE if front else FILL)
             task = asyncio.create_task(self._load(code, session, key, turn))
             self._flights[key] = task
 
@@ -519,7 +530,7 @@ class KisStockFlow:
 
     async def call(self, path: str, tr_id: str, params: dict) -> tuple[dict, datetime]:
         """One paced KIS call under this module's gate, so sibling readers (#1270) share the app key's budget.
-        #1338 a screen's own read: the queue's front turn, ahead of the board's Top 50 fill."""
+        #1338 a screen's own read: the queue's first turn, ahead of the board's favorites and its Top 50 fill."""
         return await self._call(path, tr_id, params, _FRONT)
 
     async def _call(self, path: str, tr_id: str, params: dict, turn: _Turn) -> tuple[dict, datetime]:
@@ -527,8 +538,7 @@ class KisStockFlow:
             return await self._gated_call(path, tr_id, params, turn)
         # #1334 a guest view's call (the board's or the investors') holds a guest slot before the shared gate.
         # #1338 turns order the guest slot (a guest's screen read is not queued behind its own board's fill), but in
-        # the shared gate every guest call is at the back: never ahead of the owner's fill, and its wait there does
-        # not tell how many front calls (the owner's uncached favorites) are queued
+        # the shared gate every guest call is at the back: never ahead of the owner's fill or favorites
         slot = self._guest_slot()
         await slot.acquire(turn)
         try:

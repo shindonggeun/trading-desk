@@ -7,6 +7,8 @@ synthetic: every call answers after ``--origin-ms``. A fresh app on a temporary 
 used PostgreSQL: the snapshot is read once a request, the wait under study is the KIS queue's), logged in over
 httpx.ASGITransport (no socket); any other network call fails the run.
 
+``--favorites N`` stars N KOSPI stocks for the account first: the board fetches them ahead of its Top 50.
+
 Each sample empties the board's KIS cache (memory; the shared tier is off) and asks the investors for a stock not
 asked before, so both are cold. Printed: the board's and the investors' latency (the target: investors 1 s or less
 right after a cold board), the investors when the queue is idle, ``/api/health``'s worst latency meanwhile, how
@@ -108,12 +110,13 @@ def _gaps(calls: list[tuple[float, str, str]]) -> float:
     return min((b - a for a, b in pairwise(starts)), default=float("nan")) * 1000
 
 
-async def profile(samples: int = 2, origin_ms: float = 170.0, after_sec: float = 0.5) -> dict:
+async def profile(samples: int = 2, origin_ms: float = 170.0, after_sec: float = 0.5, favorites: int = 0) -> dict:
     kis = FakeKis(origin_ms / 1000)
     flow = kis_stock_flow.KisStockFlow(kis)
     report: dict = {"samples": [], "idle": [], "limits": {
         "KIS_PARALLEL": kis_stock_flow.KIS_PARALLEL, "MIN_GAP_SEC": kis_stock_flow.MIN_GAP_SEC,
-        "BUDGET_SEC": kis_stock_flow.BUDGET_SEC, "origin_ms": origin_ms, "after_sec": after_sec, "stocks": STOCKS}}
+        "BUDGET_SEC": kis_stock_flow.BUDGET_SEC, "origin_ms": origin_ms, "after_sec": after_sec, "stocks": STOCKS,
+        "favorites": favorites}}
     with ExitStack() as patches:
         patches.enter_context(_block_network())
         patches.enter_context(_isolated_app_state())
@@ -133,6 +136,8 @@ async def profile(samples: int = 2, origin_ms: float = 170.0, after_sec: float =
             client = await stack.enter_async_context(httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="https://bench.test", trust_env=False, timeout=120))
             (await client.post("/api/auth/login", json={"username": USER, "password": password})).raise_for_status()
+            for i in range(favorites):     # KOSPI favorites outside the snapshot: each a cold KIS fetch, at the front
+                (await client.post("/api/favorites", json={"ticker": f"{300000 + i:06d}.KS"})).raise_for_status()
             screen = iter(SCREEN)
             for _ in range(samples):
                 await _drained(flow)
@@ -169,7 +174,7 @@ async def profile(samples: int = 2, origin_ms: float = 170.0, after_sec: float =
 
 def _table(report: dict) -> str:
     rows = report["samples"]
-    lines = ["| 상황 | 결과 |", "|---|---|"]
+    lines = [f"관심종목 {report['limits']['favorites']}개", "", "| 상황 | 결과 |", "|---|---|"]
     lines.append("| 현황판 냉간 | " + " / ".join(f"{r['board_ms']:,.0f} ms" for r in rows)
                  + f" · KIS {rows[0]['board_calls']}회 · 채우기 "
                  + " / ".join(f"{r['fill_sec']:.1f} s" for r in rows) + " |")
@@ -188,9 +193,10 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=2)
     parser.add_argument("--origin-ms", type=float, default=170.0)
     parser.add_argument("--after", type=float, default=0.5, help="seconds between the board and the investors")
+    parser.add_argument("--favorites", type=int, default=0, help="KOSPI favorites of the account (cold each sample)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
-    report = asyncio.run(profile(args.samples, args.origin_ms, args.after))
+    report = asyncio.run(profile(args.samples, args.origin_ms, args.after, args.favorites))
     if args.json:
         print(json.dumps(report, indent=2))
     print(_table(report))

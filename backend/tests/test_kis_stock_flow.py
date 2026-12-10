@@ -786,8 +786,8 @@ def test_the_back_turn_is_never_starved_by_front_calls():
             queue.release()
 
         await queue.acquire(ksf._FRONT)
-        tasks = [asyncio.ensure_future(take("back", ksf._Turn(False)))]
-        tasks += [asyncio.ensure_future(take(f"front{i}", ksf._Turn(True))) for i in range(ksf.FRONT_STREAK + 2)]
+        tasks = [asyncio.ensure_future(take("back", ksf._Turn(ksf.FILL)))]
+        tasks += [asyncio.ensure_future(take(f"front{i}", ksf._Turn(ksf.FAVORITE))) for i in range(ksf.FRONT_STREAK + 2)]
         await asyncio.sleep(0)
         queue.release()
         await asyncio.gather(*tasks)
@@ -802,9 +802,9 @@ def test_a_cancelled_waiter_leaves_the_queue_and_never_keeps_a_slot():
     async def run():
         queue = ksf._Queue(1)
         await queue.acquire(ksf._FRONT)
-        queued = asyncio.ensure_future(queue.acquire(ksf._Turn(False)))
-        handed = asyncio.ensure_future(queue.acquire(ksf._Turn(False)))
-        last = asyncio.ensure_future(queue.acquire(ksf._Turn(False)))
+        queued = asyncio.ensure_future(queue.acquire(ksf._Turn(ksf.FILL)))
+        handed = asyncio.ensure_future(queue.acquire(ksf._Turn(ksf.FILL)))
+        last = asyncio.ensure_future(queue.acquire(ksf._Turn(ksf.FILL)))
         await asyncio.sleep(0)
         queued.cancel()
         await asyncio.sleep(0)
@@ -832,3 +832,32 @@ def test_a_guests_screen_read_takes_the_back_turn_in_the_shared_gate():
         return [code for _, code in sorted(kis.starts)]
     order = asyncio.run(run())
     assert order.index(SEC) == len(order) - 1         # after the owner's 12 back calls queued before it
+
+
+def test_a_screens_read_goes_ahead_of_the_boards_favorites_too():
+    """#1338 many favorites queued at the front still leave a screen's read one slot away."""
+    kis = TimedKis(DELAY)
+    favorites = [f"{300000 + i:06d}" for i in range(10)]
+    latency, order = _queued(kis, [*favorites, *RANKED], front=set(favorites))
+    assert order.index(SEC) <= 2 * ksf.KIS_PARALLEL + 1
+    assert latency < 4 * (GAP + DELAY)
+    # then the favorites, with only the fill's anti-starvation share (one per FRONT_STREAK) among them
+    front = 3 * len(favorites) + 1
+    assert max(i for i, code in enumerate(order) if code in favorites) < front + front // ksf.FRONT_STREAK + 2
+    assert len(order) == 3 * (len(favorites) + len(RANKED)) + 1
+
+
+def test_turns_are_dropped_with_their_flights():
+    async def run():
+        flow = service(FakeKis(), kst(TUE, 21))
+        await flow.collect([SEC, HYNIX], "kospi", TUE, front={SEC})
+        await asyncio.gather(*list(flow._flights.values()))
+        assert not flow._flights and not flow._turns
+        kis = FakeKis()
+        kis.gates[SEC] = asyncio.Event()
+        flow = service(kis, kst(TUE, 21))
+        await flow.collect([SEC], "kospi", TUE, budget_sec=0.01)
+        assert flow._turns
+        await flow.aclose()
+        assert not flow._flights and not flow._turns
+    asyncio.run(run())

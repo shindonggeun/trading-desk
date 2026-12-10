@@ -212,7 +212,7 @@ async def _with_stock_flow(
     ranked = [ticker[:6] for ticker in ranked_tickers(sources, market, latest, now)]
     starred = _favorite_codes(favorites, market, favorite_markets)
     codes = list(dict.fromkeys(starred + ranked))
-    # #1338 the favorites' KIS calls go ahead of the Top 50 fill (and of no screen's read)
+    # #1338 the favorites' KIS calls go ahead of the Top 50 fill (behind a screen's own read)
     stock = await stock_flow.collect(codes, market, latest, front=frozenset(starred))
     if stock is None:
         return sources

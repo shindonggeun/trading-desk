@@ -13,6 +13,9 @@ blocking reads (Yahoo ~0.2-1 s each, dozens at once) took its threads and every 
   threads would not run it faster; two keep one long job from holding up the next.
 - ``PREWARM``: desk.prewarm's passes (#864) - a slow pass never takes the pages' threads.
 - ``ADMISSION``: each request's policy and session checks (#858) - never behind a source read.
+- ``WEEKLY``: desk.weekly_map's cold weekly bars for its few targets (#1306), side by side - a pool made once
+  instead of one per call, and outside SOURCE so ten years of weekly bars never take the screens' bar reads'
+  threads (SOURCE's 14 was measured without them). Its reads still hold YAHOO permits.
 
 ``run`` is ``asyncio.to_thread`` on one of them (the caller's context goes along, as to_thread's does).
 
@@ -47,11 +50,13 @@ SOURCE_WORKERS = 14
 COMPUTE_WORKERS = 2
 PREWARM_WORKERS = 4      # #864
 ADMISSION_WORKERS = 4    # #858
+WEEKLY_WORKERS = 5       # #1306 desk.weekly_map.TARGETS
 
 SOURCE = ThreadPoolExecutor(max_workers=SOURCE_WORKERS, thread_name_prefix="desk-source")
 COMPUTE = ThreadPoolExecutor(max_workers=COMPUTE_WORKERS, thread_name_prefix="desk-compute")
 PREWARM = ThreadPoolExecutor(max_workers=PREWARM_WORKERS, thread_name_prefix="desk-prewarm")
 ADMISSION = ThreadPoolExecutor(max_workers=ADMISSION_WORKERS, thread_name_prefix="desk-admission")
+WEEKLY = ThreadPoolExecutor(max_workers=WEEKLY_WORKERS, thread_name_prefix="desk-weekly")
 
 
 async def run(pool: ThreadPoolExecutor, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:

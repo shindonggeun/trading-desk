@@ -422,21 +422,119 @@ def test_history_rows_are_built_once_for_the_same_bars(monkeypatch):
     assert maps.history("SOXX", 8) == first and len(built) == n + 8
 
 
-def test_a_warm_weekly_map_starts_no_thread_and_a_cold_one_reads_on_the_source_pool(monkeypatch):
+def test_a_warm_weekly_map_starts_no_thread_and_cold_ones_read_on_the_weekly_pool(monkeypatch):
     # #1306 a ThreadPoolExecutor was made on every /api/market/weekly
     from desk import pools
 
     submitted = []
-    real_submit = pools.SOURCE.submit
 
-    def submit(fn, *args, **kwargs):
-        submitted.append(args[0])
-        return real_submit(fn, *args, **kwargs)
-    monkeypatch.setattr(pools.SOURCE, "submit", submit)
-    maps = wm.Maps(candles=lambda s, i, c: _bars_obj(_rise(90)) if s != "QQQ" else [])
+    real = pools.WEEKLY
+
+    class Pool:
+        def submit(self, fn, *args):
+            submitted.append(args[0])
+            return real.submit(fn, *args)
+    monkeypatch.setattr(pools, "WEEKLY", Pool())
+    clock = [0.0]
+    maps = wm.Maps(candles=lambda s, i, c: _bars_obj(_rise(90)) if s != "QQQ" else [], clock=lambda: clock[0])
     cold = maps.all()
     assert submitted == [s for s, _n, _f in wm.TARGETS]
     assert maps.all()["maps"] == cold["maps"] and len(submitted) == len(wm.TARGETS)
     assert cold["maps"][1]["symbol"] == "QQQ" and "error" in cold["maps"][1]   # too few bars: the others still come
-    maps.one("SOXX")
-    assert len(submitted) == len(wm.TARGETS)
+    with maps._lock:                                                       # one target expired: read right here
+        at, used, bars = maps._rows["SOXX"]
+        maps._rows["SOXX"] = (at - maps.ttl - 1, used, bars)
+    assert maps.all()["maps"] == cold["maps"] and len(submitted) == len(wm.TARGETS)
+
+
+def test_a_target_whose_read_raises_on_the_pool_answers_its_error_alone(monkeypatch):
+    maps = wm.Maps(candles=lambda s, i, c: _bars_obj(_rise(90)))
+    real = maps.bars
+
+    def bars(symbol, ahead=0.0):
+        if symbol == "SOXX":
+            raise KeyError("boom")
+        return real(symbol, ahead)
+    monkeypatch.setattr(maps, "bars", bars)
+    out = {m["symbol"]: m for m in maps.all()["maps"]}
+    assert out["SOXX"]["error"] == "KeyError" and all("error" not in m for s, m in out.items() if s != "SOXX")
+
+
+def _old_line_breaks(bars, i, black_w, red_w):
+    # origin/develop's per-week loop (before #1306), kept as the reference the memo must match
+    closes = [b["close"] for b in bars]
+    breaks, reached, weeks_to, v_dates, open_breaks, gaps = 0, 0, [], [], 0, []
+    for j in range(max(black_w, red_w), i + 1):
+        black, red = wm._sma(closes, black_w, j), wm._sma(closes, red_w, j)
+        prev_black = wm._sma(closes, black_w, j - 1)
+        if prev_black is not None and closes[j - 1] >= prev_black and closes[j] < black and closes[j] > red:
+            if j + wm.REACH_WEEKS > i:
+                open_breaks += 1
+                continue
+            breaks += 1
+            gaps.append((red / closes[j] - 1) * 100)
+            hit = next((w for w in range(1, wm.REACH_WEEKS + 1)
+                        if bars[j + w]["low"] <= (wm._sma(closes, red_w, j + w) or red)), None)
+            if hit:
+                reached += 1
+                weeks_to.append(hit)
+            elif any(closes[j + w] >= (wm._sma(closes, black_w, j + w) or black) for w in range(1, wm.V_WEEKS + 1)):
+                v_dates.append(bars[j]["at"][:10])
+    return (breaks, reached, weeks_to, v_dates, open_breaks, gaps)
+
+
+def _old_touches(bars, i):
+    import statistics
+
+    closes = [b["close"] for b in bars]
+    touches, rebounds, deeper, open_touches, last_touch = 0, 0, [], 0, -10 ** 9
+    for j in range(max(wm.BLACK, wm.RED), i + 1):
+        mid = wm._sma(closes, wm.BB_WEEKS, j)
+        sd = statistics.pstdev(closes[j - wm.BB_WEEKS + 1:j + 1])
+        touching = bars[j]["low"] <= mid - wm.BB_SIGMA * sd
+        fresh = touching and j - last_touch >= wm.TOUCH_GAP
+        if touching:
+            last_touch = j
+        if fresh:
+            if j + wm.REBOUND_WEEKS > i:
+                open_touches += 1
+            else:
+                touches += 1
+                if closes[j + wm.REBOUND_WEEKS] > closes[j]:
+                    rebounds += 1
+                else:
+                    deeper.append(bars[j]["at"][:10])
+    return touches, rebounds, deeper, open_touches
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_the_memo_matches_the_per_week_loops_at_every_week(seed):
+    import random
+    import statistics
+
+    rng = random.Random(seed)
+    closes, c = [], 100.0
+    for _ in range(160):
+        c = max(1.0, c * (1 + rng.gauss(0, 0.05)))
+        closes.append(round(c, 1 if seed == 3 else 4))                # seed 3: ties
+    bars = _weeks(closes, wick=rng.random())
+    series = wm._Series(bars)
+    for i in range(len(bars)):
+        for black_w, red_w in ((20, 60), (10, 40), (26, 100)):
+            if i < max(black_w, red_w):
+                continue
+            n, reached, weeks_to, v_dates, pending, gaps = _old_line_breaks(bars, i, black_w, red_w)
+            got = wm.line_breaks(bars, i, black_w, red_w, series)
+            assert (got["n"], got["reached_red"], got["pending"], got["v_count"]) == (n, reached, pending, len(v_dates))
+            assert got["v_exceptions"] == v_dates[-5:]
+            assert got["median_weeks"] == (statistics.median(weeks_to) if weeks_to else None)
+            assert got["gap_pct"] == (round(statistics.median(gaps), 1) if gaps else None)
+        if i >= wm.RED:
+            touches, rebounds, deeper, pending = _old_touches(bars, i)
+            got = wm.record(bars, i, series)["bb_lower_touch"]
+            assert (got["n"], got["rebounded"], got["lower_after"], got["pending"]) == (touches, rebounds, deeper[-5:], pending)
+            lows, highs = series.swings(i)
+            assert lows == [bars[j]["low"] for j in range(3, i - 2)
+                            if bars[j]["low"] == min(x["low"] for x in bars[j - 3:j + 4])]
+            assert highs == [bars[j]["high"] for j in range(3, i - 2)
+                             if bars[j]["high"] == max(x["high"] for x in bars[j - 3:j + 4])]

@@ -2202,8 +2202,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             response.headers.update(_RUN_READ_CACHE)
             return {"items": items, "total": total, "page": page, "size": size}
         scope = account_scope(request)
-        return {"items": with_queue(store.list_runs(size, (page - 1) * size, scope=scope)),
-                "total": store.count_runs(scope=scope), "page": page, "size": size}
+        items = store.list_runs(size, (page - 1) * size, scope=scope)
+        # #1304 the delete button as legacy_change_scope decides (another account sees no account run here)
+        mine = None if owns(request) else store.submitted_by(request.state.user.id, [r["id"] for r in items])
+        items = [{**r, "can_delete": mine is None or r["id"] in mine} for r in items]
+        return {"items": with_queue(items), "total": store.count_runs(scope=scope), "page": page, "size": size}
 
     @app.delete("/api/runs/{run_id}", status_code=204)
     async def delete_run(run_id: str, request: Request):

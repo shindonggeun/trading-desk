@@ -10,7 +10,7 @@ from secrets import randbits
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, insert, select
+from sqlalchemy import delete, func, insert, select
 
 from desk import api as api_module
 from desk import live, market_bus, morning_brief, privacy_admin, reports, run_queue, sessions
@@ -22,7 +22,7 @@ from desk.broker import kis_stream
 from desk.broker.base import Bar, Fill, Holding
 from desk.broker.kis_stream import Tick
 from desk.broker.mock import MockBroker
-from desk.db import events, make_engine, market_alerts, migrate, now, runs, users
+from desk.db import events, make_engine, market_alerts, migrate, now, run_submissions, runs, users
 from desk.futures_flow import KST
 from desk.holding_watch import KIND as HOLDING_ALERT
 from desk.privacy import (
@@ -693,6 +693,8 @@ def test_a_second_account_cannot_change_the_owners_runs_nor_the_desks_settings(d
     _login(client, OTHER)
     theirs = _post_run(client, SHARED)
 
+    listed = {r["id"]: r.get("can_delete") for r in client.get("/api/runs").json()["items"]}
+    assert listed[owners] is False and listed[theirs] is True, (mode, listed)   # the delete button follows
     assert client.get(f"/api/runs/{owners}").status_code == 200, mode       # it reads the run ...
     assert client.delete(f"/api/runs/{owners}").status_code == 404, mode    # ... as one it cannot delete
     assert client.get(f"/api/runs/{owners}/explain?refresh=1").status_code == 403, mode
@@ -740,3 +742,19 @@ def test_a_second_accounts_plan_stats_leave_out_the_owners_account_runs(desk):
         assert owner["total"]["plans"] == other["total"]["plans"] + 1, (owner["total"], other["total"])
     else:
         assert owner["total"] == other["total"]
+
+
+def test_a_run_with_no_submission_recorded_is_changed_by_no_other_account(desk):
+    """#1304 an older run (no run_submissions row) is the owner's in legacy mode: another account - even the
+    one that asked for it - neither deletes nor rewrites it."""
+    mode, client, engine = desk
+    _login(client, OTHER)
+    older = _post_run(client, SHARED)
+    with engine.begin() as conn:
+        conn.execute(delete(run_submissions).where(run_submissions.c.run_id == older))
+    assert client.get(f"/api/runs/{older}").status_code == 200, mode
+    assert client.get(f"/api/runs/{older}/explain?refresh=1").status_code == 403, mode
+    assert client.delete(f"/api/runs/{older}").status_code == 404, mode
+    if mode == LEGACY:
+        _login(client, OWNER)
+        assert client.delete(f"/api/runs/{older}").status_code == 204, mode

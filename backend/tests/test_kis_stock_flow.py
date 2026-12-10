@@ -817,3 +817,18 @@ def test_a_cancelled_waiter_leaves_the_queue_and_never_keeps_a_slot():
         queue.release()
         assert queue._free == 1
     asyncio.run(run())
+
+
+def test_a_guests_screen_read_takes_the_back_turn_in_the_shared_gate():
+    """#1338 a guest's read goes ahead of its own board's fill (its guest slot) but never of the owner's."""
+    async def run():
+        kis = TimedKis(DELAY)
+        flow = ksf.KisStockFlow(kis, clock=Clock(), now=Wall(kst(TUE, 21)), min_gap_sec=GAP)
+        owner = asyncio.ensure_future(_as(False, lambda: flow.collect(RANKED[:4], "kospi", TUE, budget_sec=0.05)))
+        await asyncio.sleep(GAP)
+        await _as(True, lambda: flow.call(ksf.INVESTOR_PATH, ksf.INVESTOR_TR, {"FID_INPUT_ISCD": SEC}))
+        await owner
+        await asyncio.gather(*list(flow._flights.values()))
+        return [code for _, code in sorted(kis.starts)]
+    order = asyncio.run(run())
+    assert order.index(SEC) == len(order) - 1         # after the owner's 12 back calls queued before it

@@ -160,7 +160,7 @@ export default function RunsCard() {
                   <td role="cell" className="ticker stack-wide" data-label="종목">
                     <a className="run-open" href={`#/runs/${r.id}`}>
                       {r.options.name && r.options.name !== r.ticker ? <>{r.options.name} <span className="muted small">{r.ticker}</span></> : r.ticker}
-                      <span className="sr-only"> {r.trade_date} 분석 열기</span>
+                      <span className="sr-only"> {r.trade_date} {HORIZON[horizonOf(r)]?.ko ?? horizonOf(r)} 분석 열기</span>
                     </a>
                   </td>
                   <td role="cell" data-label="기준일">{r.trade_date}</td>

@@ -762,6 +762,8 @@ class RunManager:
         passes ``submitted_view``, the view stored with it: the run starts as a guest (desk.view - fail closed: no
         shared prices, KIS feed, demand or shared cache) and reads as the owner only when, once it holds its
         slot, the stored view is the owner's and its submitter is the market owner still (``_reads_as_owner``)."""
+        if not self.direct and submitted_view is _INHERIT:
+            submitted_view = None         # queued for an analyst: never the background's view (fail closed)
         token = desk_view.GUEST.set(True) if submitted_view is not _INHERIT else None
         try:
             with calibration.use_table(self.calibration_table):

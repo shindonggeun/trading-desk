@@ -682,3 +682,22 @@ def test_only_the_owners_view_reads_and_writes_the_shared_tier(redis_server):
         assert len(kis.calls) == 6 and not guest._background
         assert len(fakeredis.FakeRedis(server=redis_server).keys(f"td:{ksf.SHARED_NS}:*")) == 1     # the owner's
     asyncio.run(run())
+
+
+def test_a_guest_never_joins_the_owners_running_fetch():
+    """#1334 the owner's fetch of a stock still running is no flight a guest's board joins: each view fetches."""
+    async def run():
+        kis = FakeKis()
+        kis.gates[SEC] = asyncio.Event()
+        flow = service(kis, kst(TUE, 21))
+        owner = asyncio.ensure_future(_as(False, lambda: flow.collect([SEC], "kospi", TUE, budget_sec=5)))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        guest = asyncio.ensure_future(_as(True, lambda: flow.collect([SEC], "kospi", TUE, budget_sec=5)))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert len(flow._flights) == 2
+        kis.gates[SEC].set()
+        await asyncio.gather(owner, guest)
+        assert len(kis.calls) == 6
+    asyncio.run(run())

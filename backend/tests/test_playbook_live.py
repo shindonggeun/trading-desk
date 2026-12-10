@@ -44,6 +44,7 @@ def _source():
 
 def test_the_api_needs_a_session_validates_and_caches(db_url):
     playbook_live._CACHE.clear()
+    playbook_live._SINCE.clear()      # the process' state transitions: an earlier test's NVDA would be "since" here
     with _client(db_url, _source(), fake_runs=False) as client:
         assert client.get("/api/playbooks", params={"ticker": "NVDA"}).status_code == 401
         client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})

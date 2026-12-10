@@ -36,7 +36,8 @@ def test_korean_board_change_bases_never_ask_hyperliquid():
     report = asyncio.run(profile(samples=1, origin_ms=20, http=3, bundle="kr-board", cold_only=True))
     calls = report["states"]["cold"]["origin_calls_per_bundle"]
 
-    assert calls["yahoo_closes"] == 12 and calls["broker_quote"] == 12
+    # #1318 12 anchors (15 days) + the beta's own 6 months for the 7 stocks priced by it + the index's once
+    assert calls["yahoo_closes"] == 20 and calls["broker_quote"] == 12
     assert "hyperliquid_metaAndAssetCtxs" not in calls
 
 

@@ -264,23 +264,24 @@ def yahoo_beta_closes(ticker: str) -> list[tuple[date, float]]:
     A bar still trading when read is left out (an intraday price is not a close). An empty or failed read is
     not cached: YahooEmpty, and the caller has no beta this time; Yahoo is asked again after CLOSES_RETRY_SEC."""
     ticker = ticker.upper()
-    if (hit := _BETA_CLOSES.get(ticker)) is not None:
+    if (hit := _BETA_CLOSES.get(ticker, now=_clock())) is not None:
         return hit
     with _BETA_READS.hold(ticker):
-        if (hit := _BETA_CLOSES.get(ticker)) is not None:     # the read we waited for
+        if (hit := _BETA_CLOSES.get(ticker, now=_clock())) is not None:     # the read we waited for
             return hit
-        if _BETA_FAILED.get(ticker):
+        if _BETA_FAILED.get(ticker, now=_clock()):
             raise YahooEmpty(f"Yahoo gave no {BETA_PERIOD} daily bars for {ticker} (asking again soon)")
         session = session_of(ticker)
+        now = _wall()               # before the read: a bar that closes while Yahoo answers still held an intraday price
         with pools.yahoo_slot():                   # #874 counted with the process's other Yahoo reads
-            rows = _yahoo_rows(ticker, session, period=BETA_PERIOD)
-        now = _wall()
+            # no hourly repair: it reaches back 5 days only, so a gap in the long read is dropped, not one more call
+            rows = _yahoo_rows(ticker, session, period=BETA_PERIOD, repair=False)
         rows = [(d, c) for d, c in rows if session.close_moment(d) <= now]
         if not rows:
-            _BETA_FAILED.put(ticker, True)
+            _BETA_FAILED.put(ticker, True, now=_clock())
             raise YahooEmpty(f"Yahoo gave no {BETA_PERIOD} daily bars for {ticker}")
         _BETA_FAILED.pop(ticker)
-        _BETA_CLOSES.put(ticker, rows)
+        _BETA_CLOSES.put(ticker, rows, now=_clock())
         return rows
 
 
@@ -292,8 +293,8 @@ def _yahoo_close(value: object) -> float | None:
     return close if math.isfinite(close) and close > 0 else None
 
 
-def _yahoo_rows(ticker: str, session: Session, period: str = "15d") -> list[tuple[date, float]]:
-    """One read of Yahoo's daily bars over ``period``, returning usable closes after hourly repair."""
+def _yahoo_rows(ticker: str, session: Session, period: str = "15d", repair: bool = True) -> list[tuple[date, float]]:
+    """One read of Yahoo's daily bars over ``period``, returning usable closes after hourly repair (``repair``)."""
     import yfinance as yf
 
     now = _wall().astimezone(session.zone)
@@ -304,7 +305,7 @@ def _yahoo_rows(ticker: str, session: Session, period: str = "15d") -> list[tupl
         log.info("Yahoo daily bars for %s failed: %s", ticker, exc)
         return []
     rows = [(index.date(), _yahoo_close(row.get("Close"))) for index, row in frame.iterrows()]
-    if rows and (session.futures or any(close is None for _, close in rows)):
+    if repair and rows and (session.futures or any(close is None for _, close in rows)):
         try:
             hourly = t.history(period="5d", interval="60m", auto_adjust=False)
             bars = [(index.to_pydatetime(), close) for index, row in hourly.iterrows()
@@ -950,8 +951,15 @@ class BinanceEstimator:
             # #858 the stock's and the index's closes side by side: two cold reads cost one round trip, not two
             # #1318 the beta's own longer bars (yahoo_beta_closes, a day's cache), not the anchor's 15 days
             closes = self._beta_closes or self._daily_closes
-            stock, index = await asyncio.gather(asyncio.to_thread(closes, ticker),
-                                                asyncio.to_thread(closes, BETA_INDEX))
+            reads = [asyncio.to_thread(closes, ticker), asyncio.to_thread(closes, BETA_INDEX)]
+            if self._beta_closes is not None:
+                # the anchor's 15 days alongside (the estimate reads them next): a cold estimate still waits on
+                # Yahoo once, not the beta's reads and then the anchor's (#858). Its failure is the anchor's to meet.
+                reads.append(asyncio.to_thread(self._daily_closes, ticker))
+            stock, index, *_warm = await asyncio.gather(*reads, return_exceptions=True)
+            for got in (stock, index):
+                if isinstance(got, BaseException):
+                    raise got
             beta = index_beta(stock, index)
         except Exception:       # no closes for the stock or the index: no beta, the next source decides
             log.warning("beta of %s against %s unavailable", ticker, BETA_INDEX, exc_info=True)

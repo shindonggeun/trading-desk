@@ -125,11 +125,14 @@ try {
     const deadOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(deadOverflow <= 0, `${width}: 집계 불가 가로 넘침 ${deadOverflow}px`);
     if (process.env.LIQ_SHOT_DIR) await page.screenshot({ path: `${process.env.LIQ_SHOT_DIR}/liquidations-dead-${width}.png`, fullPage: true });
+    // 제목은 고른 칩을 따르므로, 4h 응답이 실제로 온 뒤에 집계 불가 칸을 본다
+    const got4h = page.waitForResponse((r) => r.url().includes("/api/crypto/liquidations") && r.url().includes("window=4h"));
     await page.getByRole("button", { name: "4h", exact: true }).click();
+    await got4h;
     await page.waitForFunction(() => /최근 4시간은/.test(document.querySelector('[data-liq="no-coverage"]')?.textContent ?? ""));
-    await page.waitForFunction(() => document.querySelector(".liq")?.getAttribute("data-window") === "4h");
     assert.equal(requests.at(-1), "BTC:4h", `${width}: 4h 응답을 받아 그린다`);
     assert.equal(await nocov.count(), 1);
+    assert.equal(await page.locator('[data-liq="total"]').count(), 0, `${width}: 4h 도 금액 카드 없음`);
 
     // API 가 아직 없음(503) → 준비 중, 다른 실패 → 사유
     mode = "pending";

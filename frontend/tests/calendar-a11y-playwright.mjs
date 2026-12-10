@@ -64,25 +64,36 @@ async function axeViolations(page) {
 /** Text colour composited over the backgrounds behind it, down to the first opaque one - for every node `selectors` match. */
 async function measuredContrast(page, selectors) {
   return page.evaluate((selectors) => {
-    const rgba = (s) => { const v = s.match(/[\d.]+/g).map(Number); return { r: v[0], g: v[1], b: v[2], a: v[3] ?? 1 }; };
+    // computed colours come as rgb()/rgba() (0-255) or, from color-mix(in srgb), color(srgb r g b / a) with 0-1 channels
+    const rgba = (s) => {
+      const v = (s.match(/[\d.]+(e-?\d+)?/g) ?? []).map(Number);
+      if (/^rgba?\(/.test(s)) return { r: v[0], g: v[1], b: v[2], a: v[3] ?? 1 };
+      if (s.startsWith("color(srgb ")) return { r: v[0] * 255, g: v[1] * 255, b: v[2] * 255, a: v[3] ?? 1 };
+      throw new Error(`unparsed colour ${s}`);
+    };
     const over = (top, under) => ({ r: top.r * top.a + under.r * (1 - top.a), g: top.g * top.a + under.g * (1 - top.a),
       b: top.b * top.a + under.b * (1 - top.a), a: 1 });
     const lum = ({ r, g, b }) => [r, g, b].map((c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; })
       .reduce((s, c, i) => s + c * [0.2126, 0.7152, 0.0722][i], 0);
+    // opacity of e and its ancestors below `base` (the element with the opaque background everything is composited on)
+    const opacity = (e, base) => { let o = 1; for (; e && e !== base; e = e.parentElement) o *= Number(getComputedStyle(e).opacity); return o; };
     const behind = (el) => {
       const layers = [];
+      let base = null;
       for (let e = el; e; e = e.parentElement) {
         const bg = rgba(getComputedStyle(e).backgroundColor);
-        if (bg.a > 0) layers.push(bg);
-        if (bg.a >= 1) break;
+        if (bg.a >= 1) { base = e; layers.push({ ...bg, a: 1 }); break; }
+        if (bg.a > 0) layers.push({ e, ...bg });
       }
-      return layers.reverse().reduce((acc, l) => over(l, acc), { r: 255, g: 255, b: 255, a: 1 });
+      const color = layers.reverse().reduce((acc, l) => over(l.e ? { ...l, a: l.a * opacity(l.e, base) } : l, acc),
+        { r: 255, g: 255, b: 255, a: 1 });
+      return { color, base };
     };
-    const opacity = (el) => { let o = 1; for (let e = el; e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity); return o; };
     const nodes = [...new Set(selectors.flatMap((sel) => [...document.querySelectorAll(sel)]))];
     return nodes.map((el) => {
-      const bg = behind(el);
-      const fg = over({ ...rgba(getComputedStyle(el).color), a: rgba(getComputedStyle(el).color).a * opacity(el) }, bg);
+      const { color: bg, base } = behind(el);
+      const text = rgba(getComputedStyle(el).color);
+      const fg = over({ ...text, a: text.a * opacity(el, base) }, bg);
       const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
       return { text: el.textContent, weekend: !!el.closest(".cal-weekend"), ratio: (hi + 0.05) / (lo + 0.05) };
     });
@@ -124,12 +135,15 @@ try {
         sixth: document.querySelector('[aria-label^="6일 "]').getBoundingClientRect().left,
       }));
       assert.ok(Math.abs(x.tue - x.first) < 1 && Math.abs(x.sun - x.sixth) < 1, `${tag}: columns ${JSON.stringify(x)}`);
+      // the hidden lead cells leave the accessibility tree: aria-colindex keeps the 1st under its 화 header
+      assert.equal(await page.locator('[aria-label^="1일 "]').getAttribute("aria-colindex"), "3", `${tag}: 1st colindex`);
+      assert.equal(await page.locator('[aria-label^="6일 "]').getAttribute("aria-colindex"), "1", `${tag}: 6th colindex`);
 
       const { violations, undecided } = await axeViolations(page);
       // weekend numbers · headers, every closure tag (translucent backgrounds), and whatever axe left undecided
       const measured = await measuredContrast(page, [".cal-cell.cal-weekend .cal-num", ".cal-wd.cal-weekend", ".cal-tag", ...undecided]);
       const low = measured.filter((m) => m.ratio < 4.5);
-      assert.ok(measured.filter((m) => m.weekend).length >= 10, `${tag}: weekend nodes measured ${measured.length}`);
+      assert.ok(measured.filter((m) => m.weekend).length >= 10, `${tag}: weekend nodes measured ${measured.filter((m) => m.weekend).length}`);
       console.log(`${violations.length || low.length ? "FAIL" : "ok  "} ${tag}: axe ${violations.length}, undecided contrast ${undecided.length}, ` +
         `measured min ${Math.min(...measured.map((m) => m.ratio)).toFixed(2)}:1 over ${measured.length}`);
       for (const v of violations) failures.push(`${tag}: ${v}`);

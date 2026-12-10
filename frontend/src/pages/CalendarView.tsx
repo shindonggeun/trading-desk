@@ -178,20 +178,21 @@ export default function CalendarView({ query }: { query: URLSearchParams }) {
       {data && view === "grid" && (
         <section className="card cal-grid-card">
           <div className="cal-grid" role="grid" aria-label={`${y}년 ${Number(m)}월 달력`}>
-            {/* #1376 grid > row > columnheader · gridcell — 주 줄은 display: contents 라 7칸 배치는 그대로 */}
+            {/* #1376 grid > row > columnheader · gridcell — 주 줄은 display: contents 라 7칸 배치는 그대로.
+                빈 앞칸은 숨겨져 접근성 트리에서 빠지므로 aria-colindex 로 날짜를 요일 머리에 잇는다 */}
             <div className="cal-row" role="row">
-              {WEEK.map((w) => <div key={w} className={`cal-wd${w === "토" || w === "일" ? " cal-weekend" : ""}${dayTone(w)}`} role="columnheader">{w}</div>)}
+              {WEEK.map((w, c) => <div key={w} aria-colindex={c + 1} className={`cal-wd${w === "토" || w === "일" ? " cal-weekend" : ""}${dayTone(w)}`} role="columnheader">{w}</div>)}
             </div>
             {weeks.map((week, wi) => (
               <div key={week.find(Boolean)?.date ?? wi} className="cal-row" role="row">
                 {week.map((d, i) => {
-                  if (!d) return <div key={`pad-${i}`} className="cal-cell cal-pad" role="gridcell" />;
+                  if (!d) return <div key={`pad-${i}`} className="cal-cell cal-pad" role="gridcell" aria-colindex={i + 1} />;
                   const s = shownDay(d, filters);
                   const top = s.events.filter((e) => e.importance >= 2).length;
                   const rest = s.events.length - top;
                   const watched = s.earnings.filter((r) => r.watched).length;
                   return (
-                    <button key={d.date} type="button" role="gridcell"
+                    <button key={d.date} type="button" role="gridcell" aria-colindex={i + 1}
                       className={`cal-cell${d.date === day ? " cal-on" : ""}${d.date === today ? " cal-today" : ""}${d.weekday === "토" || d.weekday === "일" ? " cal-weekend" : ""}${dayTone(d.weekday)}`}
                       aria-selected={d.date === day} onClick={() => setPicked(d.date)}
                       aria-label={`${Number(d.date.slice(8))}일 ${d.weekday}요일${s.closed.length ? ` · ${s.closed.map((c) => c.text).join(", ")}` : ""}${s.events.length ? ` · 발표 ${s.events.length}건` : ""}${s.earnings.length ? ` · 실적 ${s.earnings.length}건` : ""}`}>

@@ -108,6 +108,10 @@ BETA_INDEX = "069500.KS"
 BETA_WINDOW = 60          # daily returns used
 BETA_MIN_SAMPLES = 20
 BETA_RANGE = (0.1, 3.0)   # a slope outside this is noise, not a beta: no estimate rather than a wild one
+# #1318 the beta reads its own, longer daily bars: the anchor's 15 days hold ~10 returns, never BETA_MIN_SAMPLES.
+# 6 months is ~120 sessions, room for BETA_WINDOW + 1 closes; read once a day (the beta itself lives a day).
+BETA_PERIOD = "6mo"
+BETA_CLOSES_TTL_SEC = 24 * 3600.0
 CANDLE_INTERVALS = {"5m": "5m", "10m": "5m", "15m": "15m", "1h": "1h", "1d": "1d", "1w": "1w"}
 CANDLES_TTL_SEC = 60.0
 CANDLE_LIMIT = 1000
@@ -249,6 +253,37 @@ def _read_closes(ticker: str, session: Session, ahead: float) -> list[tuple[date
     return rows
 
 
+_BETA_CLOSES: TTLCache[str, list[tuple[date, float]]] = TTLCache(CLOSES_MAX, BETA_CLOSES_TTL_SEC)
+_BETA_FAILED: TTLCache[str, bool] = TTLCache(CLOSES_MAX, CLOSES_RETRY_SEC)   # an empty read: ask again after this
+_BETA_READS = KeyLocks()            # one long read per ticker at a time (the index is every stock's second read)
+
+
+def yahoo_beta_closes(ticker: str) -> list[tuple[date, float]]:
+    """#1318 finished daily closes over BETA_PERIOD, oldest first, cached BETA_CLOSES_TTL_SEC - for ``index_beta``
+    only. The anchor keeps ``yahoo_daily_closes`` (15 days, minutes-fresh: a cold board's read stays short, #858).
+    A bar still trading when read is left out (an intraday price is not a close). An empty or failed read is
+    not cached: YahooEmpty, and the caller has no beta this time; Yahoo is asked again after CLOSES_RETRY_SEC."""
+    ticker = ticker.upper()
+    if (hit := _BETA_CLOSES.get(ticker)) is not None:
+        return hit
+    with _BETA_READS.hold(ticker):
+        if (hit := _BETA_CLOSES.get(ticker)) is not None:     # the read we waited for
+            return hit
+        if _BETA_FAILED.get(ticker):
+            raise YahooEmpty(f"Yahoo gave no {BETA_PERIOD} daily bars for {ticker} (asking again soon)")
+        session = session_of(ticker)
+        with pools.yahoo_slot():                   # #874 counted with the process's other Yahoo reads
+            rows = _yahoo_rows(ticker, session, period=BETA_PERIOD)
+        now = _wall()
+        rows = [(d, c) for d, c in rows if session.close_moment(d) <= now]
+        if not rows:
+            _BETA_FAILED.put(ticker, True)
+            raise YahooEmpty(f"Yahoo gave no {BETA_PERIOD} daily bars for {ticker}")
+        _BETA_FAILED.pop(ticker)
+        _BETA_CLOSES.put(ticker, rows)
+        return rows
+
+
 def _yahoo_close(value: object) -> float | None:
     try:
         close = float(value)
@@ -257,14 +292,14 @@ def _yahoo_close(value: object) -> float | None:
     return close if math.isfinite(close) and close > 0 else None
 
 
-def _yahoo_rows(ticker: str, session: Session) -> list[tuple[date, float]]:
-    """One read of Yahoo's daily bars, returning usable closes after hourly repair."""
+def _yahoo_rows(ticker: str, session: Session, period: str = "15d") -> list[tuple[date, float]]:
+    """One read of Yahoo's daily bars over ``period``, returning usable closes after hourly repair."""
     import yfinance as yf
 
     now = _wall().astimezone(session.zone)
     t = yf.Ticker(ticker)
     try:
-        frame = t.history(period="15d", interval="1d", auto_adjust=False)
+        frame = t.history(period=period, interval="1d", auto_adjust=False)
     except Exception as exc:  # noqa: BLE001 - a failed read is an empty one (#391)
         log.info("Yahoo daily bars for %s failed: %s", ticker, exc)
         return []
@@ -572,11 +607,15 @@ class BinanceEstimator:
                  now: Callable[[], datetime] = lambda: datetime.now(UTC),
                  clock: Callable[[], float] = time.monotonic,
                  after_hours: AfterHours | None = naver_after_hours,
-                 overtime: OvertimeReader | None = None, hl: Hyperliquid | None = None) -> None:
+                 overtime: OvertimeReader | None = None, hl: Hyperliquid | None = None,
+                 beta_closes: DailyCloses | None = None) -> None:
         self._http = http or httpx.AsyncClient(base_url=BINANCE_URL, timeout=10)
         self._hl = hl or Hyperliquid(clock=clock)
         self._betas: dict[str, tuple[float, tuple[float, int, str] | None]] = {}
         self._daily_closes = daily_closes
+        # #1318 the beta's closes: Yahoo's longer daily bars by default; an injected ``daily_closes`` (tests, a
+        # fake runner) answers for the beta too unless ``beta_closes`` is given
+        self._beta_closes = beta_closes or (yahoo_beta_closes if daily_closes is yahoo_daily_closes else None)
         self._after_hours = after_hours
         self._nxt: dict[str, tuple[float, object]] = {}
         self._overtime = overtime
@@ -909,8 +948,10 @@ class BinanceEstimator:
 
         try:
             # #858 the stock's and the index's closes side by side: two cold reads cost one round trip, not two
-            stock, index = await asyncio.gather(asyncio.to_thread(self._daily_closes, ticker),
-                                                asyncio.to_thread(self._daily_closes, BETA_INDEX))
+            # #1318 the beta's own longer bars (yahoo_beta_closes, a day's cache), not the anchor's 15 days
+            closes = self._beta_closes or self._daily_closes
+            stock, index = await asyncio.gather(asyncio.to_thread(closes, ticker),
+                                                asyncio.to_thread(closes, BETA_INDEX))
             beta = index_beta(stock, index)
         except Exception:       # no closes for the stock or the index: no beta, the next source decides
             log.warning("beta of %s against %s unavailable", ticker, BETA_INDEX, exc_info=True)

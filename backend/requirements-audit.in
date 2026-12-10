@@ -1,0 +1,2 @@
+# #1301 CI pip-audit 잡이 쓰는 도구. 시험 · 이미지 venv 와 섞지 않고 따로, 해시로 설치한다. 바꾸면 bash scripts/lock-backend.sh
+pip-audit==2.10.1

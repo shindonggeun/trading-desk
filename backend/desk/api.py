@@ -174,6 +174,7 @@ from .prices import (
     FAILED_READS,
     GUEST_YAHOO_PARALLEL,
     INTERVALS,
+    PRIVATE_BROKER_PARALLEL,
     PriceSource,
     ViewPrices,
     family_key,
@@ -249,6 +250,9 @@ GUEST_SCREEN_PARALLEL = 4
 # calls inside them stay desk.prices.PRIVATE_BROKER_PARALLEL. At GUEST_BATCH_PARALLEL they used half the Yahoo bound:
 # a guest's cold sparks (24 tickers) took 2.1 s, 1.0 s now, 0.36 s before #1335 (tests/screen_view_profile.py)
 GUEST_YAHOO_BATCH = GUEST_YAHOO_PARALLEL
+# #1367 the guest lane's Toss daily gate (its read-ahead's and its items' daily reads) takes as many as a guest's
+# source calls the broker at once (desk.prices.PRIVATE_BROKER_PARALLEL): more would only queue in that source's gate
+GUEST_TOSS_DAILY = PRIVATE_BROKER_PARALLEL
 BATCH_MAX_COUNT = 500    # bars a ticker in one batch (the chart's own path allows more, one ticker at a time)
 # #858 /api/batch/candles takes bars up to this long past their TTL at once while a background read brings new ones
 # (desk.prices.STALE_OK): one minute's poll of the market tiles and a margin - a page back within that no longer
@@ -4049,7 +4053,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
     owner_lane = batch_lane(BATCH_PARALLEL, BATCH_PARALLEL_BARS, BATCH_PARALLEL_CANDLES, BATCH_PARALLEL_TOSS_DAILY,
                             SCREEN_PARALLEL, BATCH_READ_AHEAD)
-    guest_lane = batch_lane(GUEST_BATCH_PARALLEL, GUEST_BATCH_PARALLEL, GUEST_YAHOO_BATCH, GUEST_BATCH_PARALLEL,
+    guest_lane = batch_lane(GUEST_BATCH_PARALLEL, GUEST_BATCH_PARALLEL, GUEST_YAHOO_BATCH, GUEST_TOSS_DAILY,
                             GUEST_SCREEN_PARALLEL, GUEST_YAHOO_BATCH)
 
     def lane():
@@ -4135,6 +4139,27 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             ahead_reads.add(task)
             task.add_done_callback(settled)
 
+    def prime_quotes(kind: str, names: list[str], horizon: str | None) -> asyncio.Future | None:
+        """#1367 a guest's playbooks batch: the quotes of the tickers it will compute, read in one broker call
+        (desk.prices.PriceSource.prime) before its items ask them one at a time. A guest's source calls the broker
+        PRIVATE_BROKER_PARALLEL at a time, so 12 items' quotes queued 2 at a time beside their 12 daily reads (cold:
+        2.1 s). Only the tickers whose answer is not held (a held one reads nothing now, as read_ahead) - a warm
+        batch calls nothing. The owner's: none (its source's prime is a no-op; its reads share the collector's)."""
+        prime = getattr(prices, "prime", None)
+        if (kind != "playbooks" or prime is None or not request_view.guest()
+                or (horizon is not None and horizon not in horizons.HORIZONS)):
+            return None
+        h = horizons.get(horizon)
+        wanted = []
+        for name in names:
+            try:
+                ticker = clean_ticker(name)
+            except ValueError:
+                continue                       # its item answers 422
+            if not playbook_live.held(ticker, h.id):
+                wanted.append(ticker)
+        return asyncio.ensure_future(prime(wanted)) if wanted else None
+
     @app.get("/api/batch/{kind}")
     async def batch(kind: str, tickers: str, request: Request, response: Response,
                     horizon: str | None = None, interval: str | None = None, count: int = 120):
@@ -4173,7 +4198,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         stale = BATCH_STALE_SEC if kind == "candles" else 0.0
         # #858 a read that failed in this request answers its family's later asks here with the same error
         FAILED_READS.set({})
+        primed = prime_quotes(kind, names, horizon)   # #1367 first: its broker call ahead of the daily reads'
         read_ahead(kind, names, horizon)       # #858 the frame bars of every item at once, not a gate's round at a time
+        if primed is not None:
+            with suppress(Exception):          # each item's own quote read tries again (and logs its failure)
+                await primed
 
         def item_gate_of(ticker: str):
             if toss_daily and not off_broker(ticker):

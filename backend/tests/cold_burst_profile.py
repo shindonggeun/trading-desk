@@ -254,6 +254,19 @@ class _Broker(MockBroker):
             return 109.0, "USD"                   # unchanged regular close, no real off-hours quote
         return self.origin.bars(symbol, "1d", 1)[-1].close, "USD"
 
+    async def quotes(self, symbols: list[str]) -> dict[str, tuple[float, str | None]]:
+        """#1367 Toss' many-symbol prices read: one call, one delay, for every symbol (not the base's one by one)."""
+        self.origin.hit("broker_quotes")
+        self.origin.broker_now += 1
+        self.origin.broker_peak = max(self.origin.broker_peak, self.origin.broker_now)
+        try:
+            await asyncio.sleep(self.origin.delay)
+        finally:
+            self.origin.broker_now -= 1
+        if self.origin.off_hours:
+            return {s: (109.0, "USD") for s in symbols}
+        return {s: (self.origin.bars(s, "1d", 1)[-1].close, "USD") for s in symbols}
+
     async def candles(self, symbol: str, interval: str, count: int) -> list[Bar]:
         self.origin.hit("broker_candles")
         self.origin.broker_candles_now += 1

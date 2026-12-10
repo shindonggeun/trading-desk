@@ -25,7 +25,7 @@ function signedPct(v: number | null | undefined): string {
 
 /**
  * 내 체결 표(#334) — 이 종목 · 차트에 보이는 기간만, 최근 순. 행을 누르면 차트가 그 날짜로 가고 그 봉을 강조한다.
- * 넓은 화면은 차트 옆, 좁은 화면은 차트 아래(styles.css .chart-and-fills).
+ * 차트 카드가 넓으면 차트 옆, 좁으면 차트 아래(.chart-and-fills · #1321 카드 폭 기준 container query).
  */
 export default function FillsTable({ fills, picked, onPick }: {
   fills: ReviewRow[];

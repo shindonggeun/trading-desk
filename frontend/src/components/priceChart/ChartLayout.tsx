@@ -80,39 +80,42 @@ export default function ChartLayout({ c }: { c: Ctx }) {
             </button>
           ))}
         </div>
-        {readable && (
-          <button type="button" className={`chip chip-sub chart-read-toggle${readOn ? " chip-on" : ""}`} aria-pressed={readOn}
-            title="이 차트를 쉬운 말로 — 가까운 위 · 아래 선에 번호를 붙여 차트에도 같은 번호로" onClick={() => pickRead({ on: !readOn })}>
-            차트 읽기
-          </button>
-        )}
-        <details ref={menu} className="chart-menu" data-tour="chart-menu">
-          <summary>표시</summary>
-          <div className="chart-menu-body" role="group" aria-label="차트 표시">
-            {(Object.keys(SHOW_LABEL) as (keyof Show)[]).filter((k) => k !== "opt" || US_TICKER.test(ticker)).map((k) => (
-              <label key={k} className="chart-menu-item">
-                <input type="checkbox" checked={show[k]} onChange={() => toggle(k)} />
-                {SHOW_LABEL[k]}
-              </label>
-            ))}
-            {wantSr && (
-              <div className="chart-sr-source" role="group" aria-label="지지 · 저항 · 추세선 기준">
-                <span className="muted small">선 기준</span>
-                <div className="chips">
-                  {(["plan", "now"] as SrMode[]).filter((m) => m !== "plan" || saved).map((m) => (
-                    <button key={m} type="button" className={`chip chip-sub ${m === mode ? "chip-on" : ""}`} aria-pressed={m === mode} onClick={() => setSrMode(m)}>
-                      {SR_LABEL[m]}
-                    </button>
-                  ))}
+        {/* #1340 좁은 카드에서 둘째 줄 오른쪽에 함께 서는 도구 묶음 — 넓으면 display: contents 로 머리줄 항목 그대로 */}
+        <div className="chart-head-tools">
+          {readable && (
+            <button type="button" className={`chip chip-sub chart-read-toggle${readOn ? " chip-on" : ""}`} aria-pressed={readOn}
+              title="이 차트를 쉬운 말로 — 가까운 위 · 아래 선에 번호를 붙여 차트에도 같은 번호로" onClick={() => pickRead({ on: !readOn })}>
+              차트 읽기
+            </button>
+          )}
+          <details ref={menu} className="chart-menu" data-tour="chart-menu">
+            <summary>표시</summary>
+            <div className="chart-menu-body" role="group" aria-label="차트 표시">
+              {(Object.keys(SHOW_LABEL) as (keyof Show)[]).filter((k) => k !== "opt" || US_TICKER.test(ticker)).map((k) => (
+                <label key={k} className="chart-menu-item">
+                  <input type="checkbox" checked={show[k]} onChange={() => toggle(k)} />
+                  {SHOW_LABEL[k]}
+                </label>
+              ))}
+              {wantSr && (
+                <div className="chart-sr-source" role="group" aria-label="지지 · 저항 · 추세선 기준">
+                  <span className="muted small">선 기준</span>
+                  <div className="chips">
+                    {(["plan", "now"] as SrMode[]).filter((m) => m !== "plan" || saved).map((m) => (
+                      <button key={m} type="button" className={`chip chip-sub ${m === mode ? "chip-on" : ""}`} aria-pressed={m === mode} onClick={() => setSrMode(m)}>
+                        {SR_LABEL[m]}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-        </details>
-        <button type="button" className="secondary chart-expand" aria-label={expanded ? "크게 보기 닫기 (Esc)" : "차트 크게 보기"}
-          onClick={() => (expanded ? close() : open())}>
-          {expanded ? "닫기" : "크게"}
-        </button>
+              )}
+            </div>
+          </details>
+          <button type="button" className="secondary chart-expand" aria-label={expanded ? "크게 보기 닫기 (Esc)" : "차트 크게 보기"}
+            onClick={() => (expanded ? close() : open())}>
+            {expanded ? "닫기" : "크게"}
+          </button>
+        </div>
       </div>
       {notice && <p className="error small chart-limit">{notice}</p>}
       {banner}

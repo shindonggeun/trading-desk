@@ -319,6 +319,7 @@ class LiveBars:
         # One provider bar per active chart. Bucket matching, rather than the response TTL, limits its reuse.
         self._source_bars: TTLCache[tuple[str, str], tuple[tuple, dict, str | None]] = TTLCache(CACHE_MAX, math.inf)
         self._inflight: dict[tuple[str, str], asyncio.Future] = {}
+        self._ahead: set[asyncio.Future] = set()      # #1357 estimates read beside the bars, held until done
 
     async def get(self, ticker: str, interval: str) -> dict:
         # #1230 a guest's answer apart from the owner's (desk.view): an owner's carries the KIS trade and the
@@ -345,6 +346,12 @@ class LiveBars:
         return out
 
     async def _build(self, ticker: str, interval: str) -> dict:
+        if ticker.upper() not in CME_CHARTS and self.estimator is not None:
+            # #1357 the estimate live_price reads first (an off-hours cold one waits on several sources) beside the
+            # bars: it joins this read (the estimator's flight or its cache) instead of starting after the bars
+            ahead = asyncio.ensure_future(_estimate(ticker, self.estimator))
+            self._ahead.add(ahead)
+            ahead.add_done_callback(self._ahead.discard)
         base = await self.prices.candles(ticker, interval, BASE_COUNT)
         now = self._now()
         live = await live_price(ticker, self.prices, self.estimator, self.session_of, self.watch, self.off_hours,

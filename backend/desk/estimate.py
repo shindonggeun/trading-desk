@@ -599,6 +599,11 @@ def _retrieved(task: asyncio.Future) -> None:
         task.exception()
 
 
+def _korean(ticker: str) -> bool:
+    """#1271 a Korean stock with sources beyond its first (Hyperliquid, the index beta) - not the beta's index."""
+    return ticker.upper().endswith((".KS", ".KQ")) and ticker.upper() != BETA_INDEX
+
+
 def _first_failure(got: list) -> list:
     """#1357 ``asyncio.gather(..., return_exceptions=True)``'s results, or its first failure (in the order asked)
     raised: reads made together fail as the first of them would have, read one after another."""
@@ -1103,7 +1108,7 @@ class BinanceEstimator:
                 read = contract, method, basis, multiple
             except Exception as exc:
                 first = first or exc
-                if i == 0:
+                if i == 0 and _korean(ticker):
                     async with stages.binance if stages else nullcontext():
                         found = await self._sources(ticker, found[0])
                 if i == len(found) - 1:
@@ -1139,7 +1144,8 @@ class BinanceEstimator:
 
     async def _sources(self, ticker: str, best: tuple[str, str, str | None, float]
                        ) -> list[tuple[str, str, str | None, float]]:
-        """#1357 after the best source failed at read time: it, then every later one (``candidates``)."""
+        """#1357 after the best source failed at read time: it, then every later one (``candidates``). A Korean stock's
+        only (``_korean``): anything else has one source (``resolve``), and its failure is the caller's at once."""
         return [best, *(found for found in await self.candidates(ticker) if found != best)]
 
     @staticmethod
@@ -1311,7 +1317,7 @@ class BinanceEstimator:
                 break
             except Exception as exc:
                 first = first or exc
-                if i == 0:
+                if i == 0 and _korean(ticker):
                     found = await self._sources(ticker, found[0])
                 if i == len(found) - 1:
                     raise first

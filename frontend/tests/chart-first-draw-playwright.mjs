@@ -1,6 +1,6 @@
 // #1342 차트 첫 그리기 순서 — 제품 빌드: node tests/chart-first-draw-playwright.mjs <origin> <playwright/index.mjs>
 // 휴대폰(390)에서 읽기 답이 봉보다 조금 늦게 와도 차트 읽기 한 줄(.chart-read-trend, LCP 요소)이 차트 캔버스보다 먼저(늦어도 같은 때) 생긴다 —
-// 첫 차트 생성은 읽기 답이 화면에 나간 다음 프레임으로 미룬다. 읽기 답이 늦으면(2초) 차트는 기다리지 않고(300ms 상한) 먼저 그리고,
+// 페이지 첫 차트 생성은 읽기 답이 화면에 나간 다음 프레임으로 미룬다. 읽기 답이 오지 않으면 차트는 기다리지 않고(300ms 상한) 먼저 그리고,
 // 읽기가 실패해도 차트는 그린다. 차트 생성 · 첫 캔버스 그리기가 읽기 글의 그리기를 막던 것(재방문 LCP).
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
@@ -26,7 +26,7 @@ const read = (ticker) => ({ ticker, generated_at: at, conflicts: [], summary: "�
   timeframes: [{ timeframe: "1d", price: 159.5, as_of: "2026-12-01", trend: { state: "up", text: "상승 추세" },
     levels: { above: [{ price: 165, name: "저항", distance_pct: 3.4 }], below: [{ price: 150, name: "지지", distance_pct: -6 }] } }] });
 
-/** readMode: "soon"(봉보다 150ms 늦게 — 기다림 상한 300ms 안) | "late"(2초 늦게) | "fail"(503) */
+/** readMode: "held"(시험이 풀 때까지 잡아 둔다) | "fail"(503). 돌려준 release() 가 잡아 둔 읽기 답을 보낸다 */
 async function visit(readMode) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" });
   const errors = [];
@@ -40,6 +40,8 @@ async function visit(readMode) {
       }
     }).observe(document, { childList: true, subtree: true });
   });
+  let release;
+  const gate = new Promise((done) => { release = done; });
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort("blockedbyclient");
@@ -51,37 +53,54 @@ async function visit(readMode) {
     if (p === "/api/candles") return route.fulfill({ json: { ticker, interval: url.searchParams.get("interval"), source: "fixture", fetched_at: at, bars } });
     if (p === "/api/chart-read") {
       if (readMode === "fail") return route.fulfill({ status: 503, json: { detail: "fixture down" } });
-      await new Promise((done) => setTimeout(done, readMode === "late" ? 2_000 : 150));
+      await gate;
       return route.fulfill({ json: read(ticker) });
     }
     return route.fulfill({ status: 503, json: { detail: "fixture unavailable" } });
   });
   await page.goto(`${base}/#/chart/NVDA`);
-  await page.locator(".price-chart canvas").first().waitFor({ timeout: 20_000 });
-  return { page, errors };
+  return { page, errors, release };
+}
+
+/** 봉이 화면에 커밋됐다(차트 상자의 "불러오는 중…" 이 사라짐) */
+async function barsCommitted(page) {
+  await page.locator(".price-chart-box").first().waitFor({ timeout: 20_000 });
+  await page.waitForFunction(() => {
+    const box = document.querySelector(".price-chart-box");
+    return box && !box.textContent.includes("불러오는 중");
+  }, null, { timeout: 20_000 });
 }
 
 try {
-  // 읽기 답이 봉보다 조금(150ms) 늦어도 읽기 한 줄이 캔버스보다 먼저(같은 때 포함) 생긴다 — 예전에는 봉이 오자마자 차트를 만들었다
+  // 봉이 먼저 커밋되고 읽기 답이 바로 뒤에 와도(기다림 상한 300ms 안) 읽기 한 줄이 캔버스보다 먼저(같은 때 포함) 생긴다 —
+  // 예전에는 봉이 커밋되자마자 차트를 만들었다
   {
-    const { page, errors } = await visit("soon");
-    await page.locator(".chart-read-trend").waitFor();
+    const { page, errors, release } = await visit("held");
+    await barsCommitted(page);
+    release();
+    await page.locator(".chart-read-trend").waitFor({ timeout: 10_000 });
+    await page.locator(".price-chart canvas").first().waitFor({ timeout: 10_000 });
     const first = await page.evaluate(() => window.__first);
     assert.ok(first.trend <= first.canvas, `읽기 한 줄(${first.trend}) 이 캔버스(${first.canvas}) 보다 먼저`);
+    assert.equal(await page.locator(".tv-lightweight-charts").count(), 1, "차트는 하나만 만든다");
     assert.deepEqual(errors, []);
     await page.close();
   }
-  // 읽기 답이 2초 늦으면 차트는 기다리지 않는다(상한 300ms) — 캔버스가 먼저, 읽기 한 줄은 나중에
+  // 읽기 답이 오지 않으면 차트는 기다리지 않는다(상한 300ms) — 캔버스가 먼저, 읽기 한 줄은 답이 온 뒤
   {
-    const { page, errors } = await visit("late");
+    const { page, errors, release } = await visit("held");
+    await page.locator(".price-chart canvas").first().waitFor({ timeout: 20_000 });
     assert.equal(await page.locator(".chart-read-trend").count(), 0, "읽기 답 전에 차트가 먼저 그려진다");
+    release();
     await page.locator(".chart-read-trend").waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator(".tv-lightweight-charts").count(), 1, "차트는 하나만 만든다");
     assert.deepEqual(errors, []);
     await page.close();
   }
   // 읽기가 실패해도 차트는 그린다
   {
     const { page, errors } = await visit("fail");
+    await page.locator(".price-chart canvas").first().waitFor({ timeout: 20_000 });
     assert.equal(await page.locator(".chart-read-trend").count(), 0);
     assert.deepEqual(errors, []);
     await page.close();

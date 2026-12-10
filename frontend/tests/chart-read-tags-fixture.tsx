@@ -12,8 +12,9 @@ import data from "./chart-read-tags-fixture.json";
 const frame = data.frame as unknown as ChartReadFrame;
 const trend = data.trend as unknown as TrendFollowObservation;
 const read: ChartRead = { ticker: "005930.KS", generated_at: frame.as_of ?? "", timeframes: [frame], conflicts: [], summary: "" };
-// 근거 하나를 고른 상태 — 그 줄(.trend-ev.on)은 --accent 10% 바탕이라 태그 대비가 가장 낮아지던 곳
-const picked = trend.evidence[0]?.id ?? null;
+// 고른 상태 둘: 근거 하나(.trend-ev.on) · 지켜야 할 가격 카드(button.trend-key.on). 둘 다 --accent 10% transparent
+// 바탕이라 안의 태그 · 글자 대비가 가장 낮아지던 곳
+const PICKS = [trend.evidence[0]?.id ?? null, "hold"] as const;
 const noop = () => {};
 // 태그가 놓이는 바탕: 카드(--surface) · 입력 · 눌린 면(--surface-2) · 화면 바탕(--bg)
 const BACKS = ["--surface", "--surface-2", "--bg"];
@@ -22,18 +23,18 @@ function Fixture() {
   return (
     <main style={{ maxWidth: 920, margin: "0 auto", padding: 12 }}>
       <h1 className="sr-only">차트 읽기 태그 대비</h1>
-      {BACKS.map((back) => (
-        <section key={back} data-back={back} aria-label={`바탕 ${back}`}
+      {BACKS.flatMap((back) => PICKS.map((pick) => (
+        <section key={`${back}${pick}`} data-back={back} data-pick={pick ?? ""} aria-label={`바탕 ${back} · 고름 ${pick}`}
           style={{ background: `var(${back})`, padding: 12, marginBottom: 12, borderRadius: 8 }}>
           <ChartReadPanel read={read} failed={false} frame={frame} interval="1d" onInterval={noop} marks={[]}
-            picked={null} onPick={noop} beginner={false} applied={false} onBeginner={noop} idPrefix={`read${back}`}
+            picked={null} onPick={noop} beginner={false} applied={false} onBeginner={noop} idPrefix={`read${back}${pick}`}
             open onToggle={noop} selectedAccumulation="mid"
             trendFollow={<TrendFollowPanel observation={trend} interval="1d" intervalKo="일봉" focus={{
-              available: () => true, coverage: () => null, active: picked, onPick: noop,
+              available: () => true, coverage: () => null, active: pick, onPick: noop,
               canPractice: () => false, onPractice: noop,
             }} />} />
         </section>
-      ))}
+      )))}
     </main>
   );
 }

@@ -290,13 +290,13 @@ def test_protected_run_derivatives_and_mutations_use_full_scope(fixture_desk, mo
             denied = client.get(path)
             assert denied.status_code == 404 and denied.headers["cache-control"] == "private, no-store"
         assert client.delete(f"/api/runs/{run_id}").status_code == 404
-    assert client.get("/api/runs/b-shared/explain").json() == {"summary": "b-shared"}
+    assert client.get("/api/runs/b-shared/explain").json() == {"summary": "b-shared", "can_refresh": False}
     assert client.get("/api/runs/b-shared/explain?refresh=true").status_code == 403
     assert store.last_event_data("b-shared", "explain") is None
     assert client.delete("/api/runs/b-shared").status_code == 404
     assert client.post("/api/auth/logout").status_code == 204
     _login(client, "bound-owner")
-    assert client.get("/api/runs/a-private/explain?refresh=true").json() == {"summary": "a-private"}
+    assert client.get("/api/runs/a-private/explain?refresh=true").json() == {"summary": "a-private", "can_refresh": True}
     assert store.last_event_data("a-private", "explain") == {"summary": "a-private"}
     assert client.get("/api/runs/c-legacy/explain").status_code == 404
     assert client.delete("/api/runs/a-private").status_code == 204

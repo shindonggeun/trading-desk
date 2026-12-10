@@ -44,7 +44,7 @@ SSE(`EventSource`)도 쿠키로 인증된다. URL 에 토큰을 싣지 않는다
   판정은 누가 요청했는지가 아니라 저장된 옵션이다(`run_access.account_run` SQL 과 `reads_account` 적재 행이 같은 판정) — 이 규칙 전에 다른 계정이 만든 계좌 분석도 소유자 것이다.
 - 모든 계정이 같이 읽는 것을 **바꾸거나 데스크 공용 수동 한도(플랜 · 이미지 쿼터)를 쓰는 쓰기**는 소유자 것이다(#1304, legacy · 보호 모드 둘 다). 계정마다 제 것을 만드는 분석 제출(`POST /api/runs`)과 채팅은 예외로 모든 계정에 열려 있다(같은 플랜을 쓴다).
   - `DELETE /api/runs/{id}`: legacy 는 소유자, 또는 그 run 을 제출한 계정(`run_submissions`, 계좌 분석 제외)만 지운다. 제출 기록이 없는 옛 run 은 소유자만. 아니면 없는 run 과 같은 404. 보호 모드는 `run_read.change_scope` — 자기가 제출한 run 만 지운다(계좌 분석은 현재 바인딩 세대의 소유자만. 소유자도 다른 계정의 run · 제출 기록 없는 run 은 못 지운다). 목록(`GET /api/runs`) 항목의 `can_delete` 가 두 모드 모두 같은 판정이라 화면은 지울 수 없는 run 에 삭제 버튼을 그리지 않는다.
-  - `GET /api/runs/{id}/explain?refresh=1`: 재생성은 legacy 는 소유자 · 제출자만, 보호 모드는 `run_read.may_change` 가 허락한 계정만, 다른 계정은 403. 다른 계정이 저장된 해설이 없을 때 부르면 모델 없이 데스크 문구로 만들고 저장하지 않는다.
+  - `GET /api/runs/{id}/explain?refresh=1`: 재생성은 legacy 는 소유자 · 제출자만, 보호 모드는 `run_read.may_change` 가 허락한 계정만, 다른 계정은 403. 다른 계정이 저장된 해설이 없을 때 부르면 모델 없이 데스크 문구로 만들고 저장하지 않는다. 해설 응답의 `can_refresh` 는 같은 판정을 화면에 알리는 값일 뿐이다(#1341) — 응답에만 붙이고 저장한 해설에는 넣지 않으며, 서버가 다시 쓰기마다 다시 판정한다.
   - `PUT /api/paper/settings`(데스크 공용 모의 계좌 설정): 다른 계정 403(`must_own_account`). 읽기(`GET`)는 모든 계정.
   - `POST /api/briefs/morning/run`(하루 수동 한도 `MANUAL_PER_DAY` 를 쓴다): 소유자 전용, 다른 계정 403. 계정별 한도 대신 소유자 전용을 고른 것은 아침 시황이 계정 공용 산출물이고 쿼터가 소유자의 ChatGPT 플랜이라서다.
   - `POST /api/reports`(수동 리포트 — 깊은 모델 호출 · 유료 그림 한도를 쓴다): 소유자 전용, 다른 계정 403.

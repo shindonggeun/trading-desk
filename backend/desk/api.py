@@ -2326,7 +2326,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 raise HTTPException(403, "cannot change this analysis", headers=cache)
             kept = None if refresh else store.last_event_data(run_id, "explain")
             if kept:
-                return kept
+                return {**kept, "can_refresh": can_cache}
             fear_items = None
             if fear_gauges is not None:
                 try:
@@ -2346,11 +2346,12 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 free, out = await asyncio.shield(asyncio.create_task(work()))
                 await verify_full_run(request, run_id)
                 if not free:
-                    return {**out, "pending": True}
+                    return {**out, "pending": True, "can_refresh": can_cache}
             await verify_full_run(request, run_id)
             if out.get("fallback") or not can_cache:
-                return out
+                return {**out, "can_refresh": can_cache}
             event = {"type": "explain", "agent": "explain", "content": None, "data": out}
+            stored = True
             if run_reader is None:
                 await asyncio.to_thread(store.append_event, run_id, event)
             else:
@@ -2359,7 +2360,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 await verify_full_run(request, run_id)
                 if refresh and not stored:
                     raise HTTPException(403, "cannot change this analysis", headers=_RUN_READ_CACHE)
-            return out
+            # #1341 per viewer, so it rides on the answer only: the kept event is the same for every account
+            return {**out, "can_refresh": can_cache and bool(stored)}
 
     @app.get("/api/reports")
     def list_reports(limit: int = 20, before: str | None = None):

@@ -119,22 +119,24 @@ button.trend-key.on { background: color-mix(in srgb, var(--accent) 10%, transpar
   white-space: nowrap;
 }
 
+/* #1363 태그 바탕은 --surface 와 섞은 불투명 색 — transparent 면 부모(--surface-2 · 선택된 근거 줄 .trend-ev.on)와 겹쳐
+   어두워져 4.5:1 아래로 내려간다. 글자는 자기 색 85% + --text 로 밝게 5.2:1 · 어둡게 5.2:1 이상 */
 .trend-cond-tag-met,
 .trend-status-confirmed {
-  background: color-mix(in srgb, var(--ok) 16%, transparent);
-  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 16%, var(--surface));
+  color: color-mix(in srgb, var(--ok) 85%, var(--text));
 }
 
 .trend-cond-tag-open,
 .trend-status-pending {
-  background: color-mix(in srgb, var(--warn) 16%, transparent);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 16%, var(--surface));
+  color: color-mix(in srgb, var(--warn) 85%, var(--text));
 }
 
 .trend-cond-tag-unknown,
 .trend-status-insufficient {
-  background: color-mix(in srgb, var(--muted) 16%, transparent);
-  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 16%, var(--surface));
+  color: color-mix(in srgb, var(--muted) 85%, var(--text));
 }
 
 .trend-evidence > summary,
@@ -160,9 +162,11 @@ button.trend-key.on { background: color-mix(in srgb, var(--accent) 10%, transpar
   border-radius: var(--radius-s);
 }
 
+/* #1363 고른 근거 줄 — 바탕은 --surface 와 섞은 불투명 8%: transparent 10% 면 어두운 테마에서 줄 안 회색 글자(--muted)가
+   4.25:1 로 내려갔다. 이제 밝게 4.7:1 · 어둡게 5.0:1. 고른 표시는 테두리(--accent)가 맡는다 */
 .trend-ev.on {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
 }
 
 .trend-ev > span {

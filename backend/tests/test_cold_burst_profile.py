@@ -1,10 +1,11 @@
 import asyncio
-from datetime import timedelta
+from contextlib import asynccontextmanager
+from datetime import date, timedelta
 
 import httpx
 from fastapi import routing
 
-from desk import api
+from desk import api, pools
 from desk.auth import Auth
 from desk.db import make_engine
 from desk.prices import PriceSource
@@ -121,3 +122,157 @@ def test_candles_batch_keeps_plain_json_items_and_partial_errors(db_url, monkeyp
             assert not encoded_batches
 
     asyncio.run(check())
+
+
+def test_the_dashboard_reads_no_more_from_the_sources_in_any_state():
+    """#858 the batch read-ahead only moves reads earlier: the whole first look asks each source as often as before
+    when cold, after the TTLs (cached levels, playbooks and projections read nothing ahead) and warm."""
+    report = asyncio.run(profile(samples=1, origin_ms=20, bundle="dashboard"))
+    calls = {state: got["origin_calls_per_bundle"] for state, got in report["states"].items()}
+    assert calls == {
+        "cold": {"binance": 1, "broker_candles": 12, "broker_quote": 24, "yahoo_candles": 69, "yahoo_closes": 24},
+        "expired": {"broker_quote": 24, "yahoo_candles": 46},
+        "warm": {},
+    }
+
+
+@asynccontextmanager
+async def _logged_in(app):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://testserver") as client:
+        login = await client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})
+        assert login.status_code == 204
+        yield client
+
+
+def _app(db_url, origin: _Origin):
+    prices = PriceSource(_Broker(origin), yahoo_quote=origin.yahoo_quote, yahoo_candles=origin.yahoo_candles)
+    app = api.create_app(Settings(database_url=db_url, fake_runs=True), prices=prices)
+    engine = make_engine(db_url)
+    try:
+        Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+    finally:
+        engine.dispose()
+    return app
+
+
+BOARD8 = ("NQ=F", "ES=F", "^KS11", "^KQ11", "^SOX", "GC=F", "KRW=X", "BTC-USD")
+
+
+def test_a_levels_batch_asks_every_tickers_bars_at_once_whatever_its_gate(db_url, monkeypatch):
+    """#858 the levels' items work one at a time here (BATCH_PARALLEL 1), but their daily and weekly bars are all
+    asked as the request arrives: as many Yahoo reads under way together as SOURCE has threads, not two."""
+    monkeypatch.setattr(api, "BATCH_PARALLEL", 1)
+    origin = _Origin(150)
+
+    async def check():
+        async with _logged_in(_app(db_url, origin)) as client:
+            got = await client.get("/api/batch/levels", params={"tickers": ",".join(BOARD8)})
+            assert got.status_code == 200
+            assert all("error" not in item for item in got.json()["items"].values())
+            peak, reads = origin.yahoo_peak, origin.calls["yahoo_candles"]
+            origin.yahoo_peak = 0
+            again = await client.get("/api/batch/levels", params={"tickers": ",".join(BOARD8)})
+            assert again.json() == got.json() and origin.calls["yahoo_candles"] == reads   # held: nothing read
+            return peak, reads
+
+    peak, reads = asyncio.run(check())
+    assert reads == 16 and peak == min(16, pools.SOURCE_WORKERS)
+
+
+def test_a_candles_batch_of_yahoo_bars_waits_for_the_sources_not_its_gate(db_url, monkeypatch):
+    """#858 bars read from Yahoo alone (US 5-minute sparks) are not held 12 at a time by the candles kind's gate -
+    SOURCE's threads and the Yahoo permits bound them; a broker-lane read still takes the gate."""
+    monkeypatch.setattr(api, "BATCH_PARALLEL_CANDLES", 1)
+    origin = _Origin(150)
+    favorites = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO")
+
+    async def check():
+        async with _logged_in(_app(db_url, origin)) as client:
+            got = await client.get("/api/batch/candles", params={"tickers": ",".join(favorites), "interval": "5m",
+                                                                 "count": 78})
+            assert all(len(item["bars"]) == 78 for item in got.json()["items"].values())
+            yahoo = origin.yahoo_peak
+            origin.broker_candles_peak = 0
+            minutes = await client.get("/api/batch/candles", params={"tickers": "AAPL,MSFT,NVDA", "interval": "1m",
+                                                                     "count": 60})
+            assert all(len(item["bars"]) == 60 for item in minutes.json()["items"].values())
+            return yahoo, origin.broker_candles_peak
+
+    yahoo, broker = asyncio.run(check())
+    assert yahoo == len(favorites) and broker == 1
+
+
+def test_a_batch_answer_is_plain_json_and_one_that_is_not_takes_fastapis_encoding(db_url, monkeypatch):
+    """#858 the levels' batch body is rendered as it is (not walked by jsonable_encoder), each item as its own path
+    answers; an answer FastAPI would have to convert (a date) still goes through its encoding."""
+    encoded = []
+    encode = routing.jsonable_encoder
+
+    def record(value, *args, **kwargs):
+        if isinstance(value, dict) and value.get("kind") in ("levels", "playbooks"):
+            encoded.append(value["kind"])
+        return encode(value, *args, **kwargs)
+
+    monkeypatch.setattr(routing, "jsonable_encoder", record)
+    origin = _Origin(0)
+
+    async def check():
+        async with _logged_in(_app(db_url, origin)) as client:
+            one = await client.get("/api/levels", params={"ticker": "^KS11"})
+            bad = await client.get("/api/levels", params={"ticker": "!"})
+            got = await client.get("/api/batch/levels", params={"tickers": "^KS11,!"})
+            assert got.status_code == 200 and got.headers["content-type"] == "application/json"
+            assert bad.status_code == 422
+            assert got.json() == {"kind": "levels", "items": {
+                "^KS11": one.json(), "!": {"error": 422, "detail": bad.json()["detail"]}}}
+            assert encoded == []
+
+            async def dated(*_args, **_kwargs):
+                return {"as_of": date(2026, 12, 10)}
+
+            monkeypatch.setattr(api.playbook_live, "current", dated)
+            pb = await client.get("/api/batch/playbooks", params={"tickers": "AAPL"})
+            assert pb.status_code == 200 and pb.json()["items"]["AAPL"] == {"as_of": "2026-12-10"}
+            assert encoded == ["playbooks"]
+
+    asyncio.run(check())
+
+
+def test_the_caches_say_whether_they_would_answer_without_reading():
+    """#858 the read-ahead's checks: a value within its stale window or a remembered failure is held; an old or
+    absent one is not. None of them reads anything."""
+    from desk import horizons, playbook_live, projection, sr
+
+    now = [1000.0]
+    h = horizons.get(None)
+    old_clock = playbook_live._clock
+    playbook_live._clock = lambda: now[0]
+    try:
+        playbook_live._CACHE.clear()
+        assert not playbook_live.held("AAPL")
+        playbook_live._CACHE[playbook_live._key("AAPL", h, None)] = (now[0], {"long": {}})
+        now[0] += h.sr_ttl_sec * (1 + playbook_live.STALE_TTLS) - 1
+        assert playbook_live.held("AAPL")
+        now[0] += 2
+        assert not playbook_live.held("AAPL")
+        playbook_live._CACHE[playbook_live._key("MSFT", h, None)] = (now[0], ValueError("no bars"))
+        assert playbook_live.held("MSFT")
+        now[0] += playbook_live.FAIL_TTL_SEC
+        assert not playbook_live.held("MSFT")
+    finally:
+        playbook_live._clock = old_clock
+        playbook_live._CACHE.clear()
+
+    clock = [0.0]
+    built = projection.Projections(clock=lambda: clock[0])
+    assert not built.held("AAPL", h.id, 300.0)
+    built._cache.put(("AAPL", h.id), {"paths": []}, 300.0 * (1 + projection.STALE_TTLS))
+    clock[0] = 300.0 * (1 + projection.STALE_TTLS) - 1
+    assert built.held("AAPL", h.id, 300.0)
+    assert not built.held("AAPL", h.id, 100.0)          # past this ask's own stale window
+
+    sr._CACHE.clear()
+    assert not sr.held("^KS11")
+    sr._CACHE.local.put(("^KS11", None, h.id), {"levels": []}, 60.0)
+    assert sr.held("^KS11") and not sr.held("^KS11", horizon="intraday")
+    sr._CACHE.clear()

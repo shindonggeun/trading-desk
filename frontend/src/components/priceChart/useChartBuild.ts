@@ -52,14 +52,19 @@ type Ctx = Pick<ChartCtxProps, "includeHighlightInScale" | "highlight" | "plan" 
 
 /** 첫 차트를 차트 읽기 답을 기다리며 미루는 최대 시간(ms, 봉이 온 때부터) */
 const FIRST_DRAW_WAIT = 300;
+/** 페이지를 연 뒤 첫 차트인가 — 기다림은 페이지 첫 그리기(LCP)에만. 앱 안 종목 전환(재마운트)은 지금처럼 바로 그린다 */
+let pageFirstChart = true;
 
 export function useChartBuild(c: Ctx) {
   const { readOn, chartRead, readFailed, box, candles, keepView, loadingOlder, setOlder, olderKeyRef, setDrawn, setFailed, includeHighlightInScale, highlight, drawn, show, optionData, plan, planLabels, extraLines, bottom, tradeDate, fills, ticker, pickedFill, osc } = c;
   // 차트 · 봉 · 거래량 · RSI — 봉이 바뀔 때만 새로 만든다(계획 · 체결이 늦게 와도 확대 · 이동 상태가 유지된다).
-  // #1342 처음 한 번은 차트 읽기 글(휴대폰 LCP 요소)이 먼저 화면에 나간 다음 프레임에 만든다 — 차트 생성 · 첫 캔버스
+  // #1342 페이지의 첫 차트는 차트 읽기 글(휴대폰 LCP 요소)이 먼저 화면에 나간 다음 프레임에 만든다 — 차트 생성 · 첫 캔버스
   // 그리기(CPU 4배에서 200ms 남짓)가 그 글의 그리기를 막았다. 읽기 칸이 없거나 답 · 실패가 왔으면 바로, 늦어도 봉이 온 뒤
-  // FIRST_DRAW_WAIT 뒤에는 만든다. 다시 만들기(주기 · 과거 봉 · 종목)는 지금처럼 같은 커밋에서 — 빈 칸이 깜빡이지 않게
-  const builtOnce = useRef(false);
+  // FIRST_DRAW_WAIT 뒤에는 만든다. 그 밖의 생성(주기 · 과거 봉 · 종목 전환 · 다른 화면)은 지금처럼 같은 커밋에서
+  // 렌더 중에는 읽기만 — 커밋되지 않고 버려지는 렌더(동시 렌더 · 재시도)가 표시를 먼저 써 버리지 않게, 지우기는 마운트 effect 에서
+  const [waitsForRead] = useState(() => pageFirstChart);
+  useEffect(() => { pageFirstChart = false; }, []);
+  const builtOnce = useRef(!waitsForRead);
   const readSettled = !readOn || chartRead != null || readFailed;
   const [waitOver, setWaitOver] = useState(false);
   const hasBars = !!candles && candles.bars.length > 0;
@@ -79,7 +84,7 @@ export function useChartBuild(c: Ctx) {
       return () => { cancel(); undo?.(); };
     }
     return build(el, candles);
-    // firstGo 는 처음 한 번 false → true 로만 바뀐다(그 뒤로는 builtOnce 가 잡아 둔다)
+    // 첫 생성 뒤에는 builtOnce 가 firstGo 를 늘 true 로 잡아 둔다(그 전의 true → false 는 아무것도 하지 않고 돌아간다)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [candles, firstGo]);
 

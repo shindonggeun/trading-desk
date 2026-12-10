@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "../api";
+import { api, batchGet, type Candles } from "../api";
 import { price } from "../format";
 import type { FearItem } from "../types";
 import { useTrend } from "../marketTrend";
@@ -20,6 +20,15 @@ const REFRESH_MS = 60_000;
 
 type Quote = { ticker: string; name: string; last: number; change: number | null };
 
+/** 일봉 5개에서 마지막 종가와 전일 대비 — 봉이 없거나 그 종목만 실패(null)면 null */
+function quoteOf(m: (typeof INDICES)[number], c: Candles | null | undefined): Quote | null {
+  const bars = c?.bars ?? [];
+  if (!bars.length) return null;
+  const last = bars[bars.length - 1].close;
+  const prev = bars.length > 1 ? bars[bars.length - 2].close : null;
+  return { ...m, last, change: prev ? ((last - prev) / prev) * 100 : null };
+}
+
 export default function DashSummary() {
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [fear, setFear] = useState<FearItem[]>([]);
@@ -30,15 +39,10 @@ export default function DashSummary() {
   const hvWhere = hv?.ranges.now.days_since_halving ?? null;
 
   // #626 1분마다(가려진 탭은 쉰다). 한 번 실패해도 앞서 받은 값을 둔다(종목별로 새 값만 덮어쓴다)
-  const indexPoll = usePoll("dash-summary:indices", () => Promise.all(INDICES.map((m) => api.candles(m.ticker, "1d", 5)
-    .then((c): Quote | null => {
-      const bars = c.bars;
-      if (!bars.length) return null;
-      const last = bars[bars.length - 1].close;
-      const prev = bars.length > 1 ? bars[bars.length - 2].close : null;
-      return { ...m, last, change: prev ? ((last - prev) / prev) * 100 : null };
-    })
-    .catch(() => null)))
+  // #1309 세 지수를 /api/batch/candles 한 번으로(종목마다 부르던 3번 대신). 일괄 경로가 없는 서버(배포 사이 404)면 하나씩
+  const indexPoll = usePoll("dash-summary:indices", () => batchGet<Candles>("candles", INDICES.map((m) => m.ticker),
+    { interval: "1d", count: 5 }, (t) => api.candles(t, "1d", 5))
+    .then((got) => INDICES.map((m) => quoteOf(m, got[m.ticker])))
     // 하나도 못 받았으면 실패로 — 다음 차례를 늦추고 카드에 "마지막 갱신 · 다시 시도 중" 을 적는다
     .then((qs) => { if (qs.every((q) => q == null)) throw new Error("지수를 받지 못함"); return qs; }), REFRESH_MS, {
     onData: (qs) => setQuotes((prev) => INDICES.flatMap((m) => {

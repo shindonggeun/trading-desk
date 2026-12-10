@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>차트 읽기 태그 대비 검증</title>
+    <!-- 차트 읽기 칸의 스크롤 높이를 풀어 모든 태그가 보이는 자리에서 대비를 잰다(상자 밖이면 axe 가 바탕을 못 정해 incomplete) -->
+    <style>.chart-read { max-height: none !important; overflow: visible !important; }</style>
   </head>
   <body>
     <div id="root"></div>

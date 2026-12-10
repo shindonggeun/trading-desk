@@ -215,8 +215,8 @@ def bundle(ticker: str) -> list[tuple[str, str, dict]]:
     ]
 
 
-EXTRA = [("investors/intraday", "/api/stock/investors/intraday"), ("estimate/candles", "/api/estimate/candles"),
-         ("stock/profile", "/api/stock/profile")]
+# the time tab (a click) and the estimated bars (the quote board chart); not the stock card (#295: not on this screen)
+EXTRA = [("investors/intraday", "/api/stock/investors/intraday"), ("estimate/candles", "/api/estimate/candles")]
 
 
 def reset(app, prices: PriceSource, estimator: estimate.BinanceEstimator, flow, investors_cache) -> None:

@@ -36,6 +36,17 @@ log = logging.getLogger(__name__)
 # #1230 a source that does not share (the guests' requests) calls the broker this many at a time: its reads share
 # no cache with the owner's, and the broker's rate limit (Toss' 429 cooldown) is the whole process's
 PRIVATE_BROKER_PARALLEL = 2
+# #1335 a guest request's (desk.view) blocking Yahoo reads under way at once in the process, whichever route asks:
+# they run on desk.pools.SOURCE's threads beside the owner's, and unbounded a guest's single chart reads took all 14
+# (security review). The owner's view and the desk's own work pass straight through
+GUEST_YAHOO_PARALLEL = 4
+GUEST_YAHOO = shared_cache.GuestSlots(GUEST_YAHOO_PARALLEL)
+
+
+async def _source_read(fn: Callable, /, *args):
+    """A blocking Yahoo read on desk.pools.SOURCE under its permit (#874); a guest's GUEST_YAHOO_PARALLEL at a time."""
+    async with GUEST_YAHOO.hold():
+        return await pools.run(pools.SOURCE, pools.yahoo, fn, *args)
 QUOTE_TTL_SEC = 10.0
 DEMAND_TTL_SEC = 30.0  # #689 desk.demand: the collector shares a quote this long, the api takes one this old
 # #994 a refresh_quotes call waits this share of desk.demand.HANDLER_SEC (from its start) for the reads under way
@@ -516,7 +527,7 @@ class PriceSource:
         return quote
 
     async def _yahoo_read(self, ticker: str) -> Quote:
-        price, currency = await pools.run(pools.SOURCE, pools.yahoo, self._yahoo_quote, ticker)
+        price, currency = await _source_read(self._yahoo_quote, ticker)
         return Quote(ticker, _tidy(price), currency, "yahoo", _now())
 
     @asynccontextmanager
@@ -832,7 +843,7 @@ class PriceSource:
         except Exception as exc:  # noqa: BLE001
             if not isinstance(exc, NotImplementedError):   # the type only: a provider's message can carry its reply
                 log.info("broker candles for %s failed, using Yahoo: %s", ticker, type(exc).__name__)
-            bars = await pools.run(pools.SOURCE, pools.yahoo, self._yahoo_candles, ticker, interval, fetch)
+            bars = await _source_read(self._yahoo_candles, ticker, interval, fetch)
             source = "yahoo"
             if interval in _MINUTES and is_krx(ticker):
                 if interval != "1m":
@@ -890,7 +901,7 @@ class PriceSource:
             return bars
         span = len({_at(b.at).astimezone(KST).date() for b in bars})
         try:
-            daily = await pools.run(pools.SOURCE, pools.yahoo, self._yahoo_candles, ticker, "1d", span + 5)
+            daily = await _source_read(self._yahoo_candles, ticker, "1d", span + 5)
         except Exception as exc:  # noqa: BLE001 - the minutes still stand
             log.info("daily bars for %s failed, no closing bucket: %s", ticker, exc)
             return bars

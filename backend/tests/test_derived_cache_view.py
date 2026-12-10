@@ -456,3 +456,34 @@ def test_the_owners_batches_never_wait_behind_a_guests():
     finally:
         release.set()
     assert time.perf_counter() - start < 60
+
+
+def test_a_guests_yahoo_reads_take_a_few_source_threads_and_the_owners_all_it_had():
+    """#1335 security review: a guest's blocking Yahoo reads (any route: a single chart too) run on desk.pools.SOURCE
+    beside the owner's - GUEST_YAHOO_PARALLEL at a time, so they never take its 14 threads; the owner's as before."""
+    from desk import prices
+
+    lock, now, peak = threading.Lock(), [0], [0]
+    release = threading.Event()
+
+    def read(_ticker):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        release.wait(10)
+        with lock:
+            now[0] -= 1
+        return 1.0, "USD"
+
+    async def run(guest: bool, n: int) -> int:
+        peak[0] = 0
+        release.clear()
+        with _guest(guest):
+            reads = [asyncio.ensure_future(prices._source_read(read, f"T{i}")) for i in range(n)]
+        await asyncio.sleep(0.3)
+        release.set()
+        await asyncio.gather(*reads)
+        return peak[0]
+
+    assert asyncio.run(run(True, 12)) == prices.GUEST_YAHOO_PARALLEL
+    assert asyncio.run(run(False, 8)) == 8

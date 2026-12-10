@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import importlib
 import json
 import logging
 import os
@@ -533,13 +534,28 @@ def _account_source(prices):
                        shared=False)
 
 
+# #1337 the heavy libraries the desk imports on first use (Yahoo reads, the LLM clients; the analysis graph where
+# runs are made), imported before the freeze so they leave the GC with the rest: imported after, they alone put
+# 50-120k objects back under every full collection
+FREEZE_PRELOAD = ("yfinance", "tradingagents.llm_clients.openai_client")
+FREEZE_PRELOAD_RUNS = ("tradingagents.graph.trading_graph",)
+
+
+def _preload(names: tuple[str, ...]) -> None:
+    for name in names:
+        try:
+            importlib.import_module(name)
+        except Exception as exc:  # noqa: BLE001 - then imported on first use, as before: never a failed start
+            log.warning("%s not imported ahead of the GC freeze: %s", name, type(exc).__name__)
+
+
 @contextmanager
 def _frozen_startup_heap():
-    """#1337 what startup left alive (~220k objects: the imports' functions, tuples and dicts, then the app's own)
-    leaves the GC: a full collection walked all of it each time, 80-120 ms with the GIL held - the event loop
-    and every thread stopped. Collected once first, so no garbage is frozen with it; what is made after is
-    collected as before. Unfrozen on the way out: a process that builds apps again (the tests) frees the last
-    one's objects."""
+    """#1337 what startup left alive (the imports' functions, tuples and dicts - pandas, yfinance, langchain -
+    then the app's own: 150-270k objects) leaves the GC: a full collection walked all of it each time, 80-120 ms
+    with the GIL held - the event loop and every thread stopped. Collected once first, so no garbage is frozen
+    with it; what is made after is collected as before. Unfrozen on the way out: a process that builds apps
+    again (the tests) frees the last one's objects."""
     gc.collect()
     gc.freeze()
     try:
@@ -1756,7 +1772,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             # judged like a loop (starting -> fresh | error), not "running" whatever the connection does
             jobs.get("run_events").looped = True
             started.append(jobs.spawn("run_events", run_events.follow(hub, engine, listening)))
-        with _frozen_startup_heap():     # #1337 startup is done here, whatever the role
+        # #1337 startup is done here, whatever the role: the lazy imports first (off the loop), then the freeze
+        runs_here = settings.role in ("all", "analyst") and not settings.fake_runs
+        await asyncio.to_thread(_preload, FREEZE_PRELOAD + (FREEZE_PRELOAD_RUNS if runs_here else ()))
+        with _frozen_startup_heap():
             yield
         if queue is not None:
             await queue.close()             # #688 first: claim nothing more, put back a claim under way, unlock

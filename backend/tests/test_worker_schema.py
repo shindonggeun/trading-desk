@@ -1,6 +1,7 @@
 """Role-specific startup uses the same schema head in SQLite and PostgreSQL."""
 
 import gc
+import sys
 import traceback
 import weakref
 
@@ -49,7 +50,6 @@ def test_api_and_all_still_upgrade_on_startup(db_url, role):
         engine.dispose()
 
 
-
 class _Cycle:
     pass
 
@@ -65,6 +65,10 @@ def test_startup_heap_is_frozen_once_every_role_has_started(db_url, role):
     with TestClient(_app(db_url, role)) as client:
         frozen = gc.get_freeze_count()
         assert frozen > before
+        young = {id(o) for o in gc.get_objects()}         # what the GC still walks
+        manager = client.app.state.manager                   # built at startup
+        preloaded = vars(sys.modules["yfinance"])            # imported by the lifespan ahead of the freeze
+        assert id(manager) not in young and id(preloaded) not in young
         assert client.get("/api/health").status_code == 200
         cycle = _Cycle()
         cycle.me = cycle
@@ -73,6 +77,14 @@ def test_startup_heap_is_frozen_once_every_role_has_started(db_url, role):
         gc.collect()
         assert dead() is None
     assert gc.get_freeze_count() < frozen
+    assert any(o is manager for o in gc.get_objects())
+
+
+def test_a_lazy_import_that_fails_never_stops_startup(db_url, monkeypatch, caplog):
+    monkeypatch.setattr(api, "FREEZE_PRELOAD", ("desk.no_such_module_1337",))
+    with TestClient(_app(db_url, "api")) as client:
+        assert client.get("/api/health").status_code == 200
+    assert "desk.no_such_module_1337 not imported ahead of the GC freeze" in caplog.text
 
 
 def test_worker_start_does_not_create_a_missing_sqlite_file(tmp_path):

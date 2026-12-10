@@ -207,6 +207,35 @@ def test_a_finra_outage_day_is_remembered_briefly_for_every_ticker():
     assert amd[-1]["ratio"] == 0.3 and nvda[-1]["ratio"] == 0.4 and after == 0   # retried after it, then kept
 
 
+def test_a_history_short_of_a_failed_day_is_kept_only_briefly():
+    # #1339 review: one 503 on the newest file left every ticker's history a day short for HISTORY_TTL
+    def handler(request):
+        name = request.url.path.rsplit("CNMSshvol", 1)[1][:8]
+        if name == "20261106":
+            return httpx.Response(503)
+        return httpx.Response(200, content=_finra([("NVDA", 400, 1000)]))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await pz.ShortVolume(client).history("NVDA", TODAY)
+    short = asyncio.run(go())
+    assert isinstance(short, pz.Partial) and short[-1]["date"] == "2026-11-05"
+
+    asked, clock = [], Clock()
+
+    class Short:
+        async def history(self, ticker, today):
+            asked.append(ticker)
+            return pz.Partial([{"date": "2026-11-05", "ratio": 0.3, "short": 3, "total": 10}])
+    p = pz.Positioning(Short(), chains=lambda t, d: asyncio.sleep(0), interest=lambda t: None, clock=clock)
+    got = asyncio.run(p.get("NVDA", 100.0, TODAY))
+    assert got["short"]["volume_ratio"] == 30.0 and got["sources"] == ["finra"]
+    asyncio.run(p.get("NVDA", 100.0, TODAY))
+    clock.t += pz.FINRA_FAIL_TTL_SEC + 1
+    asyncio.run(p.get("NVDA", 100.0, TODAY))
+    assert asked == ["NVDA", "NVDA"]          # cached a minute, not HISTORY_TTL
+
+
 def test_summarise_short_trend_and_crowding():
     hist = [{"date": f"d{i}", "ratio": 0.40, "short": 1, "total": 1} for i in range(19)]
     rising = pz.summarise_short(hist + [{"date": "d19", "ratio": 0.52, "short": 1, "total": 1}], {"pct_float": 12.0})

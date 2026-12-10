@@ -333,7 +333,7 @@ class ShortVolume:
         self._clock = clock
         self._days: dict[date, bytes | None] = {}       # None = settled holiday
         self._misses: dict[date, float] = {}            # recent miss -> retry after (clock)
-        self._failures: dict[date, tuple[float, Exception]] = {}   # failed read -> (retry after, its error)
+        self._failures: dict[date, tuple[float, type, str]] = {}   # failed read -> (retry after, its error)
         self._locks: dict[date, asyncio.Lock] = {}
         self._gate: asyncio.Semaphore | None = None
 
@@ -346,7 +346,11 @@ class ShortVolume:
             return True, None
         failed = self._failures.get(day)
         if failed and failed[0] > now:
-            raise failed[1].with_traceback(None)
+            try:   # a fresh one: the read's traceback (and its partial body) is not kept
+                fresh = failed[1](failed[2])
+            except TypeError:
+                fresh = httpx.HTTPError(failed[2])
+            raise fresh
         return False, None
 
     async def _day(self, day: date, today: date) -> bytes | None:
@@ -360,7 +364,7 @@ class ShortVolume:
             try:
                 return await self._read(day, today)
             except httpx.HTTPError as exc:          # 5xx, timeouts, transport: not news for a minute
-                self._failures[day] = (self._clock() + FINRA_FAIL_TTL_SEC, exc)
+                self._failures[day] = (self._clock() + FINRA_FAIL_TTL_SEC, type(exc), str(exc))
                 raise
 
     async def _read(self, day: date, today: date) -> bytes | None:
@@ -409,7 +413,12 @@ class ShortVolume:
                 break
         if failed and not rows:
             raise failed[0]
-        return list(reversed(rows))
+        # #1339 a day that failed (remembered for FINRA_FAIL_TTL_SEC) leaves the history short: kept as briefly
+        return (Partial if failed else list)(reversed(rows))
+
+
+class Partial(list):
+    """A short-volume history missing a day that failed to read: cached only FINRA_FAIL_TTL_SEC."""
 
 
 def summarise_short(history: list[dict], interest: dict | None) -> dict | None:
@@ -467,6 +476,7 @@ class Positioning:
         self._locks: dict[str, asyncio.Lock] = {}
 
     async def _cached(self, cache: _Cache, key: str, ttl: float, load: Callable[[], Awaitable]):
+        """A Partial value is kept only FINRA_FAIL_TTL_SEC."""
         hit = cache.get(key)
         if hit is not _MISS:
             if isinstance(hit, BaseException):
@@ -477,7 +487,7 @@ class Positioning:
         except Exception as exc:
             cache.put(key, exc, FAIL_TTL_SEC)
             raise
-        cache.put(key, value, ttl)
+        cache.put(key, value, min(ttl, FINRA_FAIL_TTL_SEC) if isinstance(value, Partial) else ttl)
         return value
 
     def needs_spot(self, ticker: str) -> bool:

@@ -78,6 +78,8 @@ def test_the_analyst_runs_each_queued_run_with_its_submitters_view(db_url):
         engine = make_engine(db_url)
         Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OTHER, PASSWORD)
         owned = api.post("/api/runs", json={"ticker": "NVDA", "trade_date": _DATE}).json()
+        # the app hands its RunManager the market owner check (the analyst's is the same create_app)
+        assert api.app.state.manager.market_owner() == _user_id(engine, OWNER)
         api.post("/api/auth/logout")
         assert api.post("/api/auth/login", json={"username": OTHER, "password": PASSWORD}).status_code == 204
         other = api.post("/api/runs", json={"ticker": "AAPL", "trade_date": _DATE}).json()
@@ -145,6 +147,23 @@ def test_a_caller_cannot_write_the_stored_view_into_the_options(db_url):
     try:
         run_id = store.create_run("NVDA", _DATE, {"ticker": "NVDA", "trade_date": _DATE, SUBMITTED_VIEW: OWNER_VIEW})
         assert SUBMITTED_VIEW not in _stored(engine, run_id)
+    finally:
+        engine.dispose()
+
+
+def test_a_non_direct_start_without_a_stored_view_is_a_guests(db_url):
+    engine, store, owner_id, run_id = _owner_run(db_url)
+    seen: dict[str, bool] = {}
+    manager = _manager(store, seen, market_owner=lambda: owner_id)
+
+    async def go():
+        manager.start(run_id, RunRequest("NVDA", _DATE))      # no submitted_view: never the background's view
+        await _drain(store, [run_id])
+
+    try:
+        store.claim_queued()
+        asyncio.run(go())
+        assert seen == {"NVDA": True}
     finally:
         engine.dispose()
 

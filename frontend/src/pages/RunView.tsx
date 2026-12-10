@@ -121,6 +121,12 @@ function FullRunView({ run, read, canReadBody }: {
   const [chosen, setChosen] = useState<Tab | null>(() => tabInHash(runId));
   const tabs = useRef<HTMLDivElement>(null);
   const runBar = useRef<HTMLDivElement>(null);
+  // #1343 끝난(done · failed) run 의 본문은 더 바뀌지 않는다. 스트림이 지난 이벤트를 처음부터 재생할 때
+  // status · done 마다 본문을 다시 받지 않게, 마지막으로 받은 본문이 끝난 상태면 다시 읽지 않는다 — 다만 done 의
+  // 결과("done" · "failed")가 본문과 다르면(끝난 직후 실패로 바뀜 등) 한 번 다시 읽는다.
+  // 진행 중 run 은 지금처럼 상태 전환 · done 때 한 번 다시 읽어 요약 · 계획을 바로 바꾼다.
+  const bodyStatus = useRef(run.status);
+  useEffect(() => { bodyStatus.current = run.status; }, [run.status]);
   useEffect(() => {
     let active = true;
     const seen = new Set<number>();
@@ -129,7 +135,9 @@ function FullRunView({ run, read, canReadBody }: {
       if (!active || !canReadBody() || seen.has(event.seq)) return;
       seen.add(event.seq);
       setEvents((cur) => [...cur, event]);
-      if (event.type === "done" || event.type === "status") recheck();
+      const settled = bodyStatus.current === "done" || bodyStatus.current === "failed";
+      if (event.type === "status" && !settled) recheck();
+      else if (event.type === "done" && (!settled || event.content !== bodyStatus.current)) recheck();
     }, recheck);
     return () => { active = false; stop(); };
   }, [runId, read, canReadBody]);

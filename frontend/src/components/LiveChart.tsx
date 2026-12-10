@@ -25,6 +25,8 @@ const KST_SEC = 9 * 3600;
 // Toss serves at most 200 bars; asking for more sends the history to Yahoo (KRX 1-minute data lags
 // 15+ minutes there) while the stream's bars come from Toss — two sources and a gap.
 const HISTORY = 200;
+/** #1308 이보다 오래 숨어 있다 돌아오면 빈 구간을 다시 읽는다 — 흐름 한 프레임이 최근 1분봉 3개(backend desk/live.py)를 준다 */
+const PAUSE_REFILL_MS = 120_000;
 type Bar = Candles["bars"][number];
 
 
@@ -118,6 +120,7 @@ function LiveChartInner({ ticker, plan, onPrice }: {
     };
     let stop: (() => void) | undefined;
     let wasLost = false;
+    let pausedAt: number | null = null;   // #1308 숨은 탭에서 쉰 때
     const history = () => api.candles(ticker, iv, HISTORY);
     // After the stream was lost (sleep, network), the minutes in between come only from a fresh history.
     const refill = () =>
@@ -166,10 +169,15 @@ function LiveChartInner({ ticker, plan, onPrice }: {
           },
           (s: StreamState) => {
             if (!alive) return;
-            // #1308 숨은 탭에서 쉰 것(paused)도 그 사이 봉이 빠진다 — 표시는 그대로 두고 다시 이어지면 채운다
+            // #1308 숨은 탭에서 쉰 것(paused)도 그 사이 봉이 빠진다 — 표시는 그대로 두고, 오래 쉬었으면 다시 이어질 때 채운다.
+            // 흐름 한 프레임이 최근 1분봉 3개를 주므로 2분 안에 돌아오면 채울 것이 없다
             if (s === "paused") {
-              wasLost = true;
+              pausedAt = Date.now();
               return;
+            }
+            if (pausedAt != null) {
+              if (Date.now() - pausedAt >= PAUSE_REFILL_MS) wasLost = true;
+              pausedAt = null;
             }
             if (s === "lost") wasLost = true;
             else if (wasLost) {

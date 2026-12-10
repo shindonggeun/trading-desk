@@ -34,7 +34,7 @@ from datetime import UTC, date, datetime
 from datetime import time as clock_time
 from typing import Any
 
-from . import market_calendar
+from . import market_calendar, view
 from . import underlying as under
 from .shared_cache import TieredCache
 from .single_flight import KeyLocks
@@ -305,13 +305,15 @@ def report(fetch: Fetch, ticker: str, events: Events | None = None, now: datetim
 
 
 CACHE_MAX = 128
-# #628 bounded: the oldest go first. #689 then the shared tier (api pages and the analyst's notes read the same report)
+# #628 bounded: the oldest go first. #689 then the shared tier (api pages and the analyst's notes read the same report).
+# #1335 a guest request's reports in a memory of their own, never the shared tier (desk.shared_cache.TieredCache)
 _CACHE = TieredCache("gap_fill", TTLCache(CACHE_MAX, CACHE_TTL_SEC))
 
 
-_READS = KeyLocks()   # #993 one report per ticker at a time
+_READS = KeyLocks()   # #993 one report per ticker at a time (#1335 a view: a guest never waits on the owner's read)
 FAIL_HOLD_SEC = 5.0   # a ticker whose report just failed is not read again this soon
-_failed: dict[str, tuple[float, str]] = {}   # key -> (failed at on the clock, the failure's class name)
+# key (#1335 the view's: a guest never sees that the owner's read failed) -> (failed at on the clock, its class name)
+_failed: dict[tuple, tuple[float, str]] = {}
 _failed_lock = threading.Lock()
 
 
@@ -319,13 +321,13 @@ class RecentFailure(RuntimeError):
     """The ticker's report failed a moment ago (FAIL_HOLD_SEC) - not read again yet."""
 
 
-def _recent_failure(key: str, now: float) -> str | None:
+def _recent_failure(key: tuple, now: float) -> str | None:
     with _failed_lock:
         got = _failed.get(key)
         return got[1] if got is not None and now - got[0] < FAIL_HOLD_SEC else None
 
 
-def _note_failure(key: str, now: float, exc: BaseException | None) -> None:
+def _note_failure(key: tuple, now: float, exc: BaseException | None) -> None:
     """Keep a failure for FAIL_HOLD_SEC (None: forget it). Bounded: only the last few seconds' failures stay."""
     with _failed_lock:
         for k in [k for k, (at, _) in _failed.items() if now - at >= FAIL_HOLD_SEC]:
@@ -348,18 +350,19 @@ def read(fetch: Fetch, ticker: str, events: Events | None = None, clock: Callabl
     hit = _CACHE.get(key, ahead=ahead, now=clock())
     if hit is not None:
         return hit
-    with _READS.hold(key):
+    mine = view.scoped((key,))     # #1335 the lock and the failure in the view in hand, as the cache
+    with _READS.hold(mine):
         hit = _CACHE.get(key, ahead=ahead, now=clock())
         if hit is not None:
             return hit
-        if (name := _recent_failure(key, clock())) is not None:
+        if (name := _recent_failure(mine, clock())) is not None:
             raise RecentFailure(f"{key}: the last read failed ({name}) a moment ago")
         try:
             result = report(fetch, key, events)   # a failure raises: nothing is kept
         except Exception as exc:
-            _note_failure(key, clock(), exc)
+            _note_failure(mine, clock(), exc)
             raise
-        _note_failure(key, clock(), None)
+        _note_failure(mine, clock(), None)
         _CACHE.put(key, result, now=clock())
         return result
 

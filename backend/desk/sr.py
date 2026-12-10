@@ -20,7 +20,7 @@ from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 from . import horizons, market_calendar, patterns, recent, sr_major, sr_zones, trend, volume_profile
-from .shared_cache import TieredCache
+from .shared_cache import DERIVED, TieredCache
 from .ttl_cache import TTLCache
 
 DAILY_BARS = 200
@@ -49,7 +49,8 @@ LONG_WEEKS = 520            # ten years of weekly bars for them (one extra reque
 FLIP_FACTOR = 1.5
 CACHE_MAX = 256
 # (ticker, trade date, horizon) → the close-based result, each kept its horizon's sr_ttl_sec
-# #689 memory first, then the shared tier: the api, the analyst's runs and the line jobs frame the same levels
+# #689 memory first, then the shared tier: the api, the analyst's runs and the line jobs frame the same levels.
+# #1335 a guest request's levels in a memory of their own, never the shared tier (desk.shared_cache.TieredCache)
 _CACHE = TieredCache("sr", TTLCache(CACHE_MAX, CACHE_TTL_SEC))
 
 
@@ -477,13 +478,14 @@ async def support_resistance(prices, ticker: str, trade_date: str | None = None,
     cached = await _CACHE.aget(key, now=clock()) if price is None else None
     if cached is not None:
         return cached
-    try:
-        result = await _frame(prices, ticker, trade_date, price, h)
-    except Exception as exc:
-        if h.id == horizons.DEFAULT_HORIZON:
-            raise
-        result = await _frame(prices, ticker, trade_date, price, horizons.get(None))
-        result["fallback"] = {"from": h.primary, "reason": f"{type(exc).__name__}: {exc}"}
+    async with DERIVED.hold():      # #1335 a guest's: GUEST_PARALLEL at a time (the owner's: straight through)
+        try:
+            result = await _frame(prices, ticker, trade_date, price, h)
+        except Exception as exc:
+            if h.id == horizons.DEFAULT_HORIZON:
+                raise
+            result = await _frame(prices, ticker, trade_date, price, horizons.get(None))
+            result["fallback"] = {"from": h.primary, "reason": f"{type(exc).__name__}: {exc}"}
     result["horizon"] = h.id
     if price is None:   # a result framed around a live price is not the cached, close-based one
         await _CACHE.aput(key, result, h.sr_ttl_sec, now=clock())

@@ -461,7 +461,8 @@ def test_the_owners_batches_never_wait_behind_a_guests():
 def test_a_guests_yahoo_only_batch_reads_as_many_at_once_as_its_yahoo_bound():
     """#1366 a guest's Yahoo-only candles items (the favourites' sparks) wait under its lane's Yahoo gate - as many
     as a guest's Yahoo reads may be under way (desk.prices.GUEST_YAHOO_PARALLEL), not half of them (a cold 24-ticker
-    spark batch took 2.1 s, 1.0 s now) - and never more: the bound that keeps a guest off the owner's threads."""
+    spark batch took 2.1 s, 1.0 s now) - and never more: the bound that keeps a guest off the owner's threads. The
+    watch group's reads (the lane's candles gate) the same."""
     from desk import api, prices
     from tests.cold_burst_profile import FAVORITES, _Origin
     from tests.owner_guest_batch_profile import desk
@@ -482,31 +483,39 @@ def test_a_guests_yahoo_only_batch_reads_as_many_at_once_as_its_yahoo_bound():
                 now[0] -= 1
         return origin.yahoo_candles(ticker, interval, count)
 
+    async def peak_of(guest, path: str, params: dict):
+        peak[0] = 0
+        release.clear()
+        asked = asyncio.ensure_future(guest.get(path, params=params))
+        try:
+            for _ in range(200):
+                if peak[0] >= prices.GUEST_YAHOO_PARALLEL:
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.2)                                 # a fifth would have started by now
+            seen = peak[0]
+        finally:
+            release.set()
+        return seen, await asyncio.wait_for(asked, 30)
+
     async def run():
         async with desk(origin, guests=1, guest_yahoo=held) as (_owner, (guest,), reset):
             reset()
-            sparks = asyncio.ensure_future(guest.get("/api/batch/candles", params={
-                "tickers": ",".join(FAVORITES[:12]), "interval": "5m", "count": 78}))
-            try:
-                for _ in range(200):
-                    if peak[0] >= prices.GUEST_YAHOO_PARALLEL:
-                        break
-                    await asyncio.sleep(0.01)
-                await asyncio.sleep(0.2)                             # a fifth would have started by now
-                seen = peak[0]
-            finally:
-                release.set()
-            response = await asyncio.wait_for(sparks, 30)
-            return seen, response
+            sparks = await peak_of(guest, "/api/batch/candles", {
+                "tickers": ",".join(FAVORITES[:12]), "interval": "5m", "count": 78})
+            reset()
+            group = await peak_of(guest, "/api/market/watchboard", {"group": "semiconductors", "days": 30})
+            return sparks, group
 
     try:
-        seen, response = asyncio.run(run())
+        (seen, response), (group_seen, group) = asyncio.run(run())
     finally:
         release.set()
     assert seen == prices.GUEST_YAHOO_PARALLEL
     items = response.json()["items"]
     assert response.status_code == 200 and len(items) == 12
     assert all(len(item["bars"]) == 78 for item in items.values())
+    assert group_seen == prices.GUEST_YAHOO_PARALLEL and group.status_code == 200   # the candles gate: the watch group
 
 
 def test_a_guests_yahoo_reads_take_a_few_source_threads_and_the_owners_all_it_had():

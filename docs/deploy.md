@@ -42,15 +42,16 @@ compose 프로젝트 이름은 `trading-desk-backend-prod` · `trading-desk-web-
 |------|---------|------|
 | `backend/requirements.lock` | `backend.Dockerfile` | 운영 의존성 전체(TradingAgents 의 하위 의존성 포함), 버전 고정 + sha256 |
 | `backend/requirements-dev.lock` | CI `backend` · `market-redis` | 운영 + `[dev]`. `requirements.lock` 을 제약으로 걸어 만들어 겹치는 패키지는 같은 버전이다 |
-| `backend/requirements-build.lock` (← `requirements-build.in`) | 둘 다 | sdist 빌드 도구(setuptools). 먼저 설치하고 나머지는 `--no-build-isolation` 으로 빌드해 빌드 도구도 해시로 확인한 것만 쓴다 |
-| `backend/install-locked.sh` | 둘 다 | 설치 순서와 확인. 설치된 배포판이 잠금과 하나라도 다르면 실패 |
+| `backend/requirements-build.lock` (← `requirements-build.in`) | 둘 다 | sdist 빌드 도구(setuptools). 먼저 설치하고 나머지는 `--no-build-isolation` 으로 빌드해 빌드 도구도 해시로 확인한 것만 쓴다. 이미지는 빌드 뒤 지운다 |
+| `backend/requirements-audit.lock` (← `requirements-audit.in`) | CI `pip-audit` | 취약점 검사 도구. 시험 venv 와 따로, 해시로 설치한다 |
+| `backend/install-locked.sh` | 둘 다 | 설치 순서와 확인. 잠금에 핀 · 해시 · 주석 밖의 줄(`--extra-index-url` 등)이 있거나, 설치된 배포판이 잠금과 하나라도 다르면 실패 |
 
 설치 순서(`install-locked.sh`): 빌드 도구 → 잠금 전체(`--require-hashes --no-deps`) → TradingAgents(`--no-deps`, pyproject 의 git 커밋 SHA)
-→ 설치 결과 = 잠금인지 확인. 이미지는 그 뒤 `pip install --no-deps .` 와 `pip check` 를 한다 — pyproject 에 의존성을 더하고 잠금을
+→ 설치 결과 = 잠금, TradingAgents = 그 커밋(`direct_url.json`)인지 확인. 이미지는 그 뒤 `pip install --no-deps .` 와 `pip check` 를 한다 — pyproject 에 의존성을 더하고 잠금을
 다시 만들지 않았으면 이미지 빌드와 CI 가 여기서 멈춘다.
 
 **TradingAgents(git 의존성)**: pip 는 git 저장소에 해시를 걸 수 없어(`--require-hashes` 가 거부) 잠금에 넣지 않는다(`--no-emit-package`).
-pyproject 의 40자 커밋 SHA 가 내용을 고정하고, 그 하위 의존성(langchain · pandas …)은 잠금에 들어간다. GitHub 보관 tarball + 해시는
+pyproject 의 40자 커밋 SHA 가 내용을 고정하고(`install-locked.sh` 가 포크 URL + 40자 16진수가 아니면 거부), 그 하위 의존성(langchain · pandas …)은 잠금에 들어간다. GitHub 보관 tarball + 해시는
 GitHub 가 압축 결과를 바이트 단위로 보장하지 않아 쓰지 않는다.
 
 **만들기 · 갱신** — uv 로 만든다(버전 고정, 스크립트가 확인한다). 대상은 이미지 · CI 와 같은 CPython 3.12 / Linux x86_64 다.
@@ -64,10 +65,14 @@ bash scripts/lock-backend.sh --upgrade                  # 전부 최신으로 �
 
 - 세 파일을 같은 커밋에 넣는다. 손으로 고치지 않는다(파일 머리에 만든 명령이 있다).
 - **TradingAgents SHA 를 올리면 반드시 다시 만든다.** 새 SHA 의 요구가 잠금과 어긋나면 이미지 빌드의 `pip check` 가 멈춘다.
+- **올릴 SHA 가 포크 브랜치에 있는지 먼저 확인한다.** GitHub 는 같은 포크 네트워크(업스트림의 다른 포크 포함)의 커밋을
+  우리 저장소 URL 로도 SHA 로 내준다 — 이슈 · 댓글이 건넨 SHA 를 그대로 쓰면 남의 포크 커밋이 이미지에 들어갈 수 있다.
+  `gh api repos/shindonggeun/TradingAgents/compare/feat/parallel-openings...<sha> --jq .status` 가 `identical` 또는 `behind` 여야 한다
+  (git 으로는 포크 클론에서 `git fetch origin feat/parallel-openings && git merge-base --is-ancestor <sha> FETCH_HEAD`).
 - 베이스 이미지의 Python 마이너를 올리면 `scripts/lock-backend.sh` 의 `--python-version` 도 같이 올린다.
 - PC 개발 설치는 그대로 `pip install -e ".[dev]"` 다(잠금을 쓰지 않는다). 잠금과 같은 버전으로 맞추려면 Linux 에서
   `sh backend/install-locked.sh requirements-dev.lock` 뒤 `pip install --no-deps --no-build-isolation -e backend` (venv 의 pip 가 PATH 앞에).
-- CI `backend` 1번 샤드가 잠금 기준 `pip-audit --strict` 를 돌려 **알려진 취약점이 있으면 실패**한다. 고칠 버전이 있으면 잠금을 올리고,
+- CI `pip-audit` 잡(백엔드가 바뀐 PR · push)이 잠금 기준 `pip-audit --strict` 를 돌려 **알려진 취약점이 있으면 실패**한다. 고칠 버전이 있으면 잠금을 올리고,
   없으면 `ci.yml` 의 그 단계에 이유와 함께 `--ignore-vuln <ID>` 를 더한다. TradingAgents 자신은 잠금 밖이라 보지 않는다.
 
 ## 2. 배포

@@ -164,18 +164,35 @@ jobs:
           docker logs pg; exit 1
       # 워커마다 DB 를 따로 쓴다(tests/conftest.py pg_url). 느린 테스트 10개를 로그 끝에 남긴다
       - run: pytest -q -n auto --dist load --durations=10
-      # #1301 잠금 파일 기준 알려진 취약점(PyPI 권고 DB). 있으면 실패한다 — 잠금을 올려(bash scripts/lock-backend.sh
-      # --upgrade-package <이름>) 고치고, 고칠 버전이 없으면 이유를 적고 --ignore-vuln <ID> 를 여기에 더한다.
-      # TradingAgents(git)는 잠금 밖이라 보지 않는다. 도구는 시험 venv 와 섞지 않고 따로 설치한다(버전 고정)
-      - if: matrix.shard == 1
-        name: pip-audit (lock files)
-        env:
+
+  # #1301 잠금 파일 기준 알려진 취약점(PyPI 권고 DB). 있으면 실패한다 — 잠금을 올려(bash scripts/lock-backend.sh
+  # --upgrade-package <이름>) 고치고, 고칠 버전이 없으면 이유를 적고 --ignore-vuln <ID> 를 여기에 더한다.
+  # 시험 잡과 나눈다: 캐시를 쓰지도 남기지도 않고, 도구도 해시 잠금(requirements-audit.lock)으로만 설치한다.
+  # TradingAgents(git)는 잠금 밖이라 보지 않는다
+  pip-audit:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - env:
           PIP_QUIET: "1"
         run: |
           python -m venv "$RUNNER_TEMP/pip-audit"
-          "$RUNNER_TEMP/pip-audit/bin/pip" install pip-audit==2.10.1
+          "$RUNNER_TEMP/pip-audit/bin/pip" install --require-hashes --no-deps -r requirements-audit.lock
           "$RUNNER_TEMP/pip-audit/bin/pip-audit" --strict --require-hashes --disable-pip \
-            -r requirements-build.lock -r requirements-dev.lock
+            -r requirements-build.lock -r requirements-dev.lock -r requirements-audit.lock
 
   frontend:
     needs: changes
@@ -327,7 +344,7 @@ jobs:
 
   # 필수 체크로 걸 하나(#748): 돈 잡이 모두 성공이고, 건너뛴 잡은 "변경 없음"으로 통과한다
   ci-ok:
-    needs: [changes, backend, frontend, market-redis, images, deploy-scripts, backend-role-labels]
+    needs: [changes, backend, pip-audit, frontend, market-redis, images, deploy-scripts, backend-role-labels]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

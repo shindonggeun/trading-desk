@@ -9,6 +9,7 @@
 #   requirements-build.lock  sdist 빌드 도구(setuptools). 이미지 · CI 가 먼저 설치하고 --no-build-isolation 으로 빌드한다
 #   requirements.lock        운영 의존성 — backend.Dockerfile
 #   requirements-dev.lock    운영 + [dev] — CI. requirements.lock 을 제약으로 걸어 겹치는 패키지는 같은 버전이다
+#   requirements-audit.lock  CI pip-audit 잡의 도구(pip-audit). 시험 venv 와 따로 설치한다
 #
 # TradingAgents 는 잠금에 넣지 않는다(--no-emit-package): pip 는 git 의존성에 해시를 걸 수 없다(--require-hashes 가 거부).
 # pyproject 의 커밋 SHA 가 내용을 고정하고 backend/install-locked.sh 가 --no-deps 로 따로 설치한다. 그 하위 의존성은 잠금에 들어간다.
@@ -32,4 +33,5 @@ uv pip compile requirements-build.in -o requirements-build.lock "${common[@]}" "
 uv pip compile pyproject.toml --no-emit-package tradingagents -o requirements.lock "${common[@]}" "$@"
 uv pip compile pyproject.toml --extra dev --constraint requirements.lock --no-emit-package tradingagents \
   -o requirements-dev.lock "${common[@]}" "$@"
-echo "갱신: backend/requirements-build.lock requirements.lock requirements-dev.lock"
+uv pip compile requirements-audit.in -o requirements-audit.lock "${common[@]}" "$@"
+echo "갱신: backend/requirements-build.lock requirements.lock requirements-dev.lock requirements-audit.lock"

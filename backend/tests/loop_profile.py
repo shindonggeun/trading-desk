@@ -37,6 +37,7 @@ import gc
 import json
 import os
 import platform
+import re
 import secrets
 import statistics
 import sys
@@ -188,6 +189,9 @@ class _Sampler:
         self._thread.join()
 
 
+_THREAD_NUMBER = re.compile(r"(-\d+)?(_\d+)?$")    # a pool thread's numbers: desk-compute_0, ThreadPoolExecutor-2_1
+
+
 class _Starts:
     """Every ``Thread.start`` while a burst runs: which thread started it (the loop's or another), how long the
     call held its caller, and the new thread's class and name prefix."""
@@ -208,7 +212,7 @@ class _Starts:
             try:
                 return original(thread)
             finally:
-                kind = f"{type(thread).__name__} {thread.name.rsplit('-', 1)[0].rstrip('_0123456789')}"
+                kind = f"{type(thread).__name__} {_THREAD_NUMBER.sub('', thread.name.split(' (')[0])}"
                 me.rows.append((threading.get_ident() == me.loop_tid, (time.perf_counter() - at) * 1000, kind))
 
         stack.enter_context(patch.object(threading.Thread, "start", start))
@@ -385,6 +389,7 @@ async def _run_scenario(client, scenario: str, samples: int, burst: int, slow_ms
         "loop_max_gap_ms": {"p50": round(statistics.median(loop_max), 1), "max": round(max(loop_max), 1),
                             "per_sample": [round(v) for v in loop_max]},
         "threads_after_sample": threads,
+        "switch_ms_in_burst": round(sys.getswitchinterval() * 1000, 3),   # as the lifespan left it
         "thread_starts": starts.report(),
         "loop_runqueue_ms": {"p50": round(statistics.median(runq), 1), "max": round(max(runq), 1)},
         "process_cpu_ms": {"p50": round(statistics.median(proc_cpu)), "max": round(max(proc_cpu))},
@@ -415,7 +420,7 @@ async def _run_scenario(client, scenario: str, samples: int, burst: int, slow_ms
 
 async def profile(scenarios: list[str], samples: int = 20, burst: int = 8, origin_ms: float = 170.0,
                   slow_ms: float = 20.0, sample_ms: float = 1.0, default_workers: int = 20,
-                  anyio_idle: float | None = None) -> dict:
+                  anyio_idle: float | None = None, screen_switch_ms: float | None = None) -> dict:
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=default_workers, thread_name_prefix="asyncio"))
     origin = _LeanOrigin(origin_ms)
@@ -441,6 +446,10 @@ async def profile(scenarios: list[str], samples: int = 20, burst: int = 8, origi
             patches.enter_context(patch.object(api, "FREEZE_PRELOAD", api.FREEZE_PRELOAD + api.FREEZE_PRELOAD_RUNS))
         callbacks.install(patches)
         starts.install(patches)
+        if screen_switch_ms is not None:
+            # the interval the lifespan sets for a screen role (this app's api) instead of desk.api's: 5 reproduces
+            # CPython's default, the state before #1380
+            patches.enter_context(patch.object(api, "SCREEN_SWITCH_SEC", screen_switch_ms / 1000))
         if anyio_idle is not None:
             # anyio prunes a worker idle this long when the next one is handed out (anyio's own 10 s otherwise):
             # each sample's burst then meets the cold anyio pool a screen opened after a pause meets
@@ -535,13 +544,16 @@ def main() -> None:
     parser.add_argument("--default-workers", type=int, default=20)
     parser.add_argument("--anyio-idle", type=float, default=None,
                         help="sleep this many seconds before each burst, with anyio's idle-worker expiry at half of it")
+    parser.add_argument("--screen-switch-ms", type=float, default=None,
+                        help="the GIL switch interval the lifespan sets while serving (default desk.api.SCREEN_SWITCH_SEC)")
     parser.add_argument("--switch-ms", type=float, default=None,
                         help="sys.setswitchinterval for this run (role api: the lifespan sets desk.api.SCREEN_SWITCH_SEC while serving)")
     args = parser.parse_args()
     if args.switch_ms is not None:
         sys.setswitchinterval(args.switch_ms / 1000)
     print(json.dumps(asyncio.run(profile(args.scenario, args.samples, args.burst, args.origin_ms, args.slow_ms,
-                                         args.sample_ms, args.default_workers, args.anyio_idle)), indent=2))
+                                         args.sample_ms, args.default_workers, args.anyio_idle,
+                                         args.screen_switch_ms)), indent=2))
 
 
 if __name__ == "__main__":

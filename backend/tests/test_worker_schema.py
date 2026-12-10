@@ -199,8 +199,18 @@ def test_only_the_screen_roles_shorten_the_gil_switch_interval_while_they_serve(
         with TestClient(_app(db_url, "api")):
             pass                                    # the api prepares the schema a worker only checks
     before = sys.getswitchinterval()
+    assert before != api.SCREEN_SWITCH_SEC                  # else the screen roles' case would show nothing
     with TestClient(_app(db_url, role)) as client:
         assert client.get("/api/health").status_code == 200
-        serving = client.portal.call(sys.getswitchinterval)
+        serving = sys.getswitchinterval()                   # the interpreter's, whichever thread reads it
     assert serving == (api.SCREEN_SWITCH_SEC if role in ("all", "api") else before)
+    assert sys.getswitchinterval() == before
+
+
+def test_the_switch_interval_comes_back_when_the_app_fails_while_serving():
+    # #1380 an exception through the lifespan's yield still restores the process's interval
+    before = sys.getswitchinterval()
+    with pytest.raises(RuntimeError), api._switch_interval(api.SCREEN_SWITCH_SEC):
+        assert sys.getswitchinterval() == api.SCREEN_SWITCH_SEC
+        raise RuntimeError("serving failed")
     assert sys.getswitchinterval() == before

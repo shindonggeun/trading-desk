@@ -22,6 +22,7 @@ const TESTS = [
   ["chart-older-bars", "build"],
   // the build: StrictMode's double effects on the dev server would double the request counts (#1342)
   ["chart-prefetch", "build"],
+  ["chart-read-tags", "dev"],
   ["chart-tail", "build"],
   ["chat-model-fallback", "loopback"],
   ["color-contrast", "loopback"],

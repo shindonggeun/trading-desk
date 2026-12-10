@@ -163,7 +163,17 @@ from .market_flow import MarketFlow
 from .open_fill import OpenFill
 from .owner_attestation import TossAttestationStore, TossSource
 from .portfolio import Portfolio
-from .prices import BROKER_MAX_COUNT, INTERVALS, PriceSource, ViewPrices, kis_quote, off_broker, stale_ok
+from .prices import (
+    BROKER_MAX_COUNT,
+    INTERVALS,
+    PriceSource,
+    ViewPrices,
+    family_key,
+    is_krx,
+    kis_quote,
+    off_broker,
+    stale_ok,
+)
 from .privacy import OwnerResources, PolicyChanged, ProcessPolicy
 from .program_latest import ProgramLatest
 from .related import collect as collect_related
@@ -173,6 +183,7 @@ from .runner import ANALYSTS, Hub, RunManager, RunRequest, make_fake_runner, run
 from .runner import rate_limited as run_rate_limited
 from .sectors import Duplicate, NotFound, Sectors, clean_name, clean_tickers
 from .settings import Settings, load
+from .sr import cached as sr_cached
 from .sr import frame_bars, support_resistance
 from .stock_profile import MAX_TICKERS as PROFILE_MAX
 from .stock_profile import Profiles
@@ -3854,6 +3865,67 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                    for k in ("bottom-zone", "candles", "levels", "playbooks", "projection", "gaps", "estimate-candles")}
     toss_daily_gate = asyncio.Semaphore(BATCH_PARALLEL_TOSS_DAILY)
     screen_gate = asyncio.Semaphore(SCREEN_PARALLEL)     # #858 over the kinds' gates (taken last)
+    ahead_reads: set[asyncio.Future] = set()
+
+    def yahoo_only(ticker: str, interval: str, count: int) -> bool:
+        """#858 ``count`` bars of ``ticker`` read from Yahoo alone: no broker (Toss) read in them - neither the broker
+        lane nor a KRX minute chart's tail (desk.prices._fill_krx reads Toss' 1-minute bars)."""
+        return (interval in INTERVALS and family_key(ticker, interval, count)[2] == "yahoo"
+                and not (is_krx(ticker) and interval not in ("1d", "1w", "1M", "1y")))
+
+    def read_ahead(kind: str, names: list[str], horizon: str | None) -> None:
+        """#858 a levels / playbooks / projection batch's bars asked of the sources at once, in the background,
+        before its items take their gates.
+
+        The gates (BATCH_PARALLEL) bound the items' work - threads and the levels' maths - not the reads, but each
+        item read its bars inside its gate: 11-12 tickers 4 at a time read a round at a time, and on a cold first
+        look every round queued again behind the Yahoo reads the other batches had asked meanwhile (the levels' last
+        round, the playbooks' Toss daily bars: ~1 s). Asked here, the reads join the sources' queues as the request
+        arrives (Yahoo: desk.pools.SOURCE's threads under its permits; the broker's daily bars: the batch's Toss
+        daily gate) and an item finds its bars under way or read (desk.prices joins a read of the same bars). Only
+        the frame bars the item's own computation reads first (desk.sr.frame_bars), and only for a ticker whose
+        answer is not cached - a cached or stale-served one reads nothing now, as before. A KRX minute frame (its
+        Toss tail) is left to its item. A read that fails here is asked once more by its item."""
+        if kind not in ("levels", "playbooks", "projection") or (horizon is not None
+                                                                 and horizon not in horizons.HORIZONS):
+            return
+        h = horizons.get(horizon)
+
+        async def answered(ticker: str) -> bool:
+            if kind == "levels":
+                return await sr_cached(ticker, horizon=h.id)
+            if kind == "playbooks":
+                return playbook_live.held(ticker, h.id)
+            return projections.held(ticker, h.id, h.sr_ttl_sec)
+
+        async def toss_daily(ticker: str, count: int) -> None:
+            async with toss_daily_gate:
+                await prices.candles(ticker, "1d", count)
+
+        async def frame(ticker: str) -> None:
+            if await answered(ticker):
+                return
+            reads = []
+            for interval, count in ((h.primary, h.primary_bars), (h.secondary, h.secondary_bars)):
+                if yahoo_only(ticker, interval, count):
+                    reads.append(prices.candles(ticker, interval, count))
+                elif interval == "1d" and family_key(ticker, interval, count)[2] == "broker":
+                    reads.append(toss_daily(ticker, count))
+            await asyncio.gather(*reads, return_exceptions=True)
+
+        def settled(task: asyncio.Future) -> None:
+            ahead_reads.discard(task)
+            if not task.cancelled():
+                task.exception()               # retrieved (the reads' own failures are gathered above)
+
+        for name in names:
+            try:
+                ticker = clean_ticker(name)
+            except ValueError:
+                continue                       # its item answers 422
+            task = asyncio.ensure_future(frame(ticker))
+            ahead_reads.add(task)
+            task.add_done_callback(settled)
 
     @app.get("/api/batch/{kind}")
     async def batch(kind: str, tickers: str, request: Request, response: Response,
@@ -3889,9 +3961,22 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                       and getattr(getattr(prices, "broker", None), "name", None) == "toss")
 
         stale = BATCH_STALE_SEC if kind == "candles" else 0.0
+        read_ahead(kind, names, horizon)       # #858 the frame bars of every item at once, not a gate's round at a time
+
+        def item_gate_of(ticker: str):
+            if toss_daily and not off_broker(ticker):
+                return toss_daily_gate
+            if kind == "candles":
+                # #858 bars read from Yahoo alone wait for SOURCE's threads and the Yahoo permits, not for this
+                # gate's rounds: gated 12 at a time, a cold first look's later rounds queued again behind every
+                # read the other batches had asked meanwhile (the 24 favourites' sparks ~1 s)
+                with suppress(ValueError):
+                    if yahoo_only(resolve_ticker(ticker)[0], interval or "1d", count):
+                        return nullcontext()
+            return gate
 
         async def one(ticker: str) -> tuple[str, dict]:
-            item_gate = toss_daily_gate if toss_daily and not off_broker(ticker) else gate
+            item_gate = item_gate_of(ticker)
             async with item_gate, screen:
                 try:
                     with stale_ok(stale):
@@ -3906,7 +3991,13 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if kind == "candles":
             # PriceSource already builds plain JSON rows. Skip FastAPI's recursive conversion of every bar.
             return JSONResponse(payload)
-        return payload
+        try:
+            # #858 the other kinds' answers are plain JSON too (dicts, lists, str, numbers): rendered as they are,
+            # the same bytes FastAPI's walk over every value (jsonable_encoder, ~30k calls on a cold first look, on
+            # the event loop) would give. Anything it would have to convert (a date, a set) falls back to it
+            return JSONResponse(payload)
+        except (TypeError, ValueError):
+            return payload
 
     @app.get("/api/market/watchboard")
     async def watchboard(group: str = "semiconductors", days: int = 30):

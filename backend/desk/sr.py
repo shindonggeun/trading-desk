@@ -487,6 +487,12 @@ async def support_resistance(prices, ticker: str, trade_date: str | None = None,
     return result
 
 
+async def cached(ticker: str, trade_date: str | None = None, clock=time.monotonic, *,
+                 horizon: str | None = None) -> bool:
+    """#858 whether support_resistance (no live price) would answer ``ticker`` from its cache now - no bars read."""
+    return await _CACHE.aget((ticker, trade_date, horizons.get(horizon).id), now=clock()) is not None
+
+
 async def frame_bars(prices, ticker: str, trade_date: str | None, h: horizons.Horizon
                      ) -> tuple[list[dict], list[dict], bool, dict, dict]:
     """The horizon's primary and secondary bars up to ``trade_date`` - the same requests (and so
@@ -526,12 +532,19 @@ async def _frame(prices, ticker: str, trade_date: str | None, price: float | Non
     live_day = trade_date is None or trade_date == date.today().isoformat()
     long_weekly = await _long_weeks(prices, ticker, trade_date, days, complete) \
         if MAJOR_TIER and h.primary == "1d" else None
-    result = compute(days, weeks, price, weekly_complete=complete, horizon=h.id,
-                     partial=live_day and forming(days, ticker), long_weekly=long_weekly)
-    # pairs of swings × bars: off the event loop so it never stalls the streams
-    await asyncio.to_thread(add_trend, result, days, weeks, h, price)
-    await asyncio.to_thread(add_patterns, result, days, weeks, h, price)
-    await asyncio.to_thread(add_volume_profile, result, days, h)
+
+    def build() -> dict:
+        result = compute(days, weeks, price, weekly_complete=complete, horizon=h.id,
+                         partial=live_day and forming(days, ticker), long_weekly=long_weekly)
+        add_trend(result, days, weeks, h, price)
+        add_patterns(result, days, weeks, h, price)
+        add_volume_profile(result, days, h)
+        return result
+
+    # pairs of swings × bars: off the event loop so it never stalls the streams. #858 the zones too, and in one
+    # thread hop - the same calls in the same order; on a cold first look each of three hops waited its turn on a
+    # busy loop and executor (~35 frames a burst), and the zones' maths held the loop itself
+    result = await asyncio.to_thread(build)
     result.update(ticker=ticker, sources={h.primary: primary["source"], h.secondary: secondary["source"]},
                   intervals={"primary": h.primary, "secondary": h.secondary},
                   computed_at=datetime.now(UTC).isoformat(timespec="seconds"))

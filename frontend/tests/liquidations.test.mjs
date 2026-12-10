@@ -1,20 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  coverageGaps, failureText, gapWarning, isLiqWindow, pctText, ratioSentence, readLiquidations, sourceLine, usdShort,
+  coverageGaps, failureText, gapWarning, isLiqWindow, noCoverageText, pctText, ratioSentence, readLiquidations, sourceLine, usdShort,
 } from "../src/liquidations.ts";
 
-// #1269 계약 초안(#1268) 모양
-const contract = {
-  symbol: "BTC", window: "4h", total_usd: 92_383_000, long_usd: 91_500_000, short_usd: 883_000,
-  long_pct: 99.04, short_pct: 0.96,
-  exchanges: [
-    { exchange: "binance", long_usd: 60_000_000, short_usd: 500_000 },
-    { exchange: "bybit", long_usd: 25_000_000, short_usd: 300_000 },
-    { exchange: "okx", long_usd: 6_500_000, short_usd: 83_000 },
-  ],
-  sources: ["binance", "bybit", "okx"], coverage: { gap_minutes: 0 }, as_of: "2026-12-06T05:32:00Z",
-};
+// #1322 백엔드 `crypto_liquidations.summarize()` 의 실제 응답 모양(docs/crypto-liquidations.md 응답 계약).
+// per: 거래소별 [롱 USD, 숏 USD, 끊긴 분]. 합계 · 비중 · coverage 는 summarize() 와 같은 규칙으로 만든다.
+const SOURCES = { binance: "바이낸스", bybit: "바이비트", okx: "OKX" };
+const MINUTES = { "1h": 60, "4h": 240, "12h": 720, "24h": 1440 };
+function summarizeLike(window, per) {
+  const rows = Object.entries(SOURCES).map(([exchange, name]) => {
+    const [long_usd, short_usd, gap_minutes] = per[exchange] ?? [0, 0, 0];
+    return { exchange, name, total_usd: long_usd + short_usd, long_usd, short_usd, count: long_usd + short_usd > 0 ? 3 : 0, gap_minutes };
+  });
+  const long = rows.reduce((a, r) => a + r.long_usd, 0);
+  const short = rows.reduce((a, r) => a + r.short_usd, 0);
+  const total = long + short;
+  const pct = (v) => (total > 0 ? Math.round((v / total) * 1000) / 10 : null);
+  const gaps = Object.fromEntries(rows.map((r) => [r.exchange, r.gap_minutes]));
+  return {
+    symbol: "BTC", window, as_of: "2026-12-06T05:32:00Z",
+    total_usd: total, long_usd: long, short_usd: short, long_pct: pct(long), short_pct: pct(short),
+    count: rows.reduce((a, r) => a + r.count, 0),
+    by_exchange: rows,
+    sources: rows.map((r) => ({ exchange: r.exchange, name: r.name, note: "…" })),
+    coverage: { window_minutes: MINUTES[window], gap_minutes: Math.max(...Object.values(gaps)), gap_minutes_by_exchange: gaps },
+  };
+}
+
+// 정상: 세 거래소 모두 끊김 없음
+const contract = summarizeLike("4h", {
+  binance: [60_000_000, 500_000, 0], bybit: [25_000_000, 300_000, 0], okx: [6_500_000, 83_000, 0],
+});
 
 test("금액은 한국식 단위로 적는다", () => {
   assert.equal(usdShort(91_500_000), "$9,150만");
@@ -32,6 +49,9 @@ test("금액은 한국식 단위로 적는다", () => {
 test("계약 모양을 그대로 읽고 비중 문구를 만든다", () => {
   const v = readLiquidations(contract, "4h");
   assert.equal(v.total, 92_383_000);
+  assert.equal(v.windowMinutes, 240);
+  assert.equal(v.noCoverage, false);
+  assert.deepEqual(v.missing, []);
   assert.equal(pctText(v.longPct), "99.0%");
   assert.equal(ratioSentence(v), "롱 청산이 99.0%로 더 많습니다.");
   assert.deepEqual(v.sources, ["바이낸스", "바이비트", "OKX"]);
@@ -80,6 +100,60 @@ test("수집 끊김 경고: 숫자 · 객체 · 거래소별 모양", () => {
     "수집 끊김: 바이낸스 2분 — 실제보다 적게 잡혔을 수 있습니다.");
   assert.equal(gapWarning(coverageGaps(null)), null);
   assert.equal(gapWarning(coverageGaps({ gap_minutes: 0 })), null);
+});
+
+test("#1322 전부 끊김: 수집 없음은 청산 0 이 아니라 집계 불가다", () => {
+  for (const win of ["4h", "24h"]) {
+    const m = MINUTES[win];
+    const raw = summarizeLike(win, { binance: [0, 0, m], bybit: [0, 0, m], okx: [0, 0, m] });
+    const v = readLiquidations(raw, win);
+    assert.equal(v.noCoverage, true, win);
+    assert.equal(v.windowMinutes, m);
+    assert.deepEqual(v.missing, ["바이낸스", "바이비트", "OKX"]);
+    assert.equal(sourceLine(v.sources, v.missing), "바이낸스 · 바이비트 · OKX 수집 없음");
+    assert.match(noCoverageText("4시간").title, /집계할 수 없습니다/);
+  }
+  // 응답 창과 계약의 window_minutes 가 없어도 창 이름으로 안다
+  const bare = summarizeLike("1h", { binance: [0, 0, 60], bybit: [0, 0, 60], okx: [0, 0, 60] });
+  delete bare.coverage.window_minutes;
+  assert.equal(readLiquidations(bare, "1h").noCoverage, true);
+});
+
+test("#1322 한 거래소만 창 전체 끊김: 값은 보이고 그 거래소를 밝힌다", () => {
+  const raw = summarizeLike("4h", { binance: [0, 0, 240], bybit: [2_000_000, 500_000, 0], okx: [400_000, 100_000, 0] });
+  const v = readLiquidations(raw, "4h");
+  assert.equal(v.noCoverage, false);
+  assert.equal(v.total, 3_000_000);
+  assert.deepEqual(v.gaps, [{ exchange: "binance", minutes: 240 }]);
+  assert.deepEqual(v.missing, ["바이낸스"]);
+  assert.equal(gapWarning(v.gaps, v.windowMinutes), "수집 끊김: 바이낸스 240분(구간 전체) — 실제보다 적게 잡혔을 수 있습니다.");
+  assert.equal(sourceLine(v.sources, v.missing), "바이비트 · OKX 합계(전 거래소 아님 · 바이낸스 수집 없음)");
+  assert.equal(ratioSentence(v), "롱 청산이 80.0%로 더 많습니다.");
+});
+
+test("#1322 일부 시간만 끊김 · 값 0: 거래소별 분을 적고 '없다'는 수집된 곳으로 한정한다", () => {
+  const partial = readLiquidations(summarizeLike("1h", { binance: [0, 0, 0], bybit: [0, 0, 12], okx: [0, 0, 3] }), "1h");
+  assert.equal(partial.noCoverage, false);
+  assert.deepEqual(partial.missing, []);
+  assert.equal(gapWarning(partial.gaps, partial.windowMinutes), "수집 끊김: 바이비트 12분 · OKX 3분 — 실제보다 적게 잡혔을 수 있습니다.");
+  assert.equal(ratioSentence(partial), "이 구간에 잡힌 청산이 없습니다.");
+  const twoDead = readLiquidations(summarizeLike("1h", { binance: [0, 0, 60], bybit: [0, 0, 60], okx: [0, 0, 0] }), "1h");
+  assert.equal(twoDead.noCoverage, false, "한 곳이라도 수집됐으면 0 은 실제 값");
+  assert.equal(ratioSentence(twoDead), "수집된 거래소에서는 이 구간에 잡힌 청산이 없습니다.");
+  assert.equal(sourceLine(twoDead.sources, twoDead.missing), "OKX 합계(전 거래소 아님 · 바이낸스 · 바이비트 수집 없음)");
+});
+
+test("#1322 거래소별 끊김: gap_minutes_by_exchange 가 없으면 by_exchange[].gap_minutes, 그것도 없으면 최댓값", () => {
+  const raw = summarizeLike("4h", { binance: [0, 0, 240], bybit: [1_000, 0, 0], okx: [0, 0, 30] });
+  const noMap = { ...raw, coverage: { window_minutes: 240, gap_minutes: 240 } };
+  assert.deepEqual(coverageGaps(noMap.coverage, noMap.by_exchange),
+    [{ exchange: "binance", minutes: 240 }, { exchange: "okx", minutes: 30 }]);
+  assert.deepEqual(readLiquidations(noMap, "4h").missing, ["바이낸스"]);
+  const onlyMax = { ...noMap, by_exchange: raw.by_exchange.map(({ gap_minutes: _g, ...r }) => r) };
+  assert.deepEqual(coverageGaps(onlyMax.coverage, onlyMax.by_exchange), [{ exchange: null, minutes: 240 }]);
+  // 어느 거래소인지 모르면 값이 있는 한 집계 불가라고 하지 않는다
+  assert.equal(readLiquidations(onlyMax, "4h").noCoverage, false);
+  assert.equal(readLiquidations({ ...onlyMax, total_usd: 0, long_usd: 0, short_usd: 0 }, "4h").noCoverage, true);
 });
 
 test("404 · 503 은 준비 중, 나머지는 사유를 보인다", () => {

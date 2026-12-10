@@ -7,6 +7,9 @@ export type LiqWindow = (typeof LIQ_WINDOWS)[number];
 export const DEFAULT_WINDOW: LiqWindow = "4h";
 export const WINDOW_KO: Record<LiqWindow, string> = { "1h": "1시간", "4h": "4시간", "12h": "12시간", "24h": "24시간" };
 
+/** 창 길이(분) — 응답에 coverage.window_minutes 가 없을 때만 쓴다 */
+const WINDOW_MINUTES: Record<string, number> = { "1h": 60, "4h": 240, "12h": 720, "24h": 1440 };
+
 export function isLiqWindow(v: unknown): v is LiqWindow {
   return typeof v === "string" && (LIQ_WINDOWS as readonly string[]).includes(v);
 }
@@ -32,8 +35,14 @@ export interface LiqView {
   exchanges: LiqExchange[];
   /** 화면에 쓰는 거래소 이름(한국어), 응답 순서 */
   sources: string[];
-  /** 수집이 끊긴 분 수 — 0 보다 큰 것만 */
+  /** 수집이 끊긴 분 수 — 0 보다 큰 것만. 거래소별로 알면 거래소마다 하나 */
   gaps: LiqGap[];
+  /** 창 길이(분). coverage.window_minutes, 없으면 창 이름에서 */
+  windowMinutes: number | null;
+  /** 창 전체가 끊긴 거래소(한국어 이름) — 합계에 들어가지 못한 곳 */
+  missing: string[];
+  /** 모든 거래소가 창 전체 끊김이고 잡힌 값도 없음 — "청산 0" 이 아니라 "집계할 수 없음" */
+  noCoverage: boolean;
   asOf: string | null;
 }
 
@@ -94,20 +103,36 @@ function gapOf(exchange: string | null, v: unknown): LiqGap | null {
   return { exchange: ex, minutes: Math.round(m) };
 }
 
-/** coverage: 숫자(끊긴 분) · {gap_minutes} · {binance: 3, …} · {exchanges: {...}} · [{exchange, gap_minutes}] */
-export function coverageGaps(v: unknown): LiqGap[] {
-  if (v == null) return [];
+/** 행 배열(by_exchange)에서 거래소별 끊김 — gap_minutes 류 필드를 가진 행이 하나도 없으면 null(모름) */
+function rowGaps(v: unknown): LiqGap[] | null {
+  const rows = Array.isArray(v) ? v.filter(isObj) : isObj(v) ? Object.entries(v).filter(([, o]) => isObj(o)).map(([k, o]) => ({ exchange: k, ...(o as Raw) })) : [];
+  const known = rows.filter((o) => pick(o, ...GAP_KEYS) !== null);
+  if (!known.length) return null;
+  return known.map((o) => gapOf(null, o)).filter((g): g is LiqGap => g !== null);
+}
+
+/**
+ * 수집 끊김(분). #1268 계약: coverage = {window_minutes, gap_minutes(최댓값), gap_minutes_by_exchange: {binance, …}}.
+ * 거래소별 값을 먼저 읽고(gap_minutes_by_exchange → exchanges · by_exchange 객체), 없으면 응답의 by_exchange[].gap_minutes,
+ * 그것도 없으면 최댓값 하나(거래소 모름). 그 밖에 숫자 · {binance: 3, …} · [{exchange, gap_minutes}] 모양도 받는다.
+ */
+export function coverageGaps(v: unknown, byExchange?: unknown): LiqGap[] {
+  const rows = () => rowGaps(byExchange);
+  if (v == null) return rows() ?? [];
   if (Array.isArray(v)) return v.map((o) => gapOf(null, o)).filter((g): g is LiqGap => g !== null);
   if (!isObj(v)) {
     const g = gapOf(null, v);
     return g ? [g] : [];
   }
-  const whole = pick(v, ...GAP_KEYS);
-  const per = isObj(v.exchanges) ? v.exchanges : isObj(v.by_exchange) ? v.by_exchange : null;
+  const per = [v.gap_minutes_by_exchange, v.exchanges, v.by_exchange].find(isObj);
   if (per) return coverageGaps(Object.entries(per).map(([k, o]) => (isObj(o) ? { exchange: k, ...o } : { exchange: k, gap_minutes: o })));
+  const fromRows = rows();
+  if (fromRows) return fromRows;
+  const whole = pick(v, ...GAP_KEYS);
   if (whole !== null) return whole > 0 ? [{ exchange: null, minutes: Math.round(whole) }] : [];
-  // 거래소 이름을 키로 둔 객체({binance: 3, okx: {gap_minutes: 0}})
-  return Object.entries(v).map(([k, o]) => gapOf(k, o)).filter((g): g is LiqGap => g !== null);
+  // 거래소 이름을 키로 둔 객체({binance: 3, okx: {gap_minutes: 0}}) — window_minutes 같은 계약 필드는 거래소가 아니다
+  return Object.entries(v).filter(([k]) => k !== "window_minutes")
+    .map(([k, o]) => gapOf(k, o)).filter((g): g is LiqGap => g !== null);
 }
 
 /** 응답 하나를 화면 값으로. 모양이 맞지 않으면(합계를 하나도 못 읽으면) null */
@@ -133,12 +158,27 @@ export function readLiquidations(raw: unknown, window: string): LiqView | null {
   }
   if (base <= 0 && total <= 0) { longPct = null; shortPct = null; }
   const names = sourceNames(raw.sources);
-  const sources = (names.length ? names : ex.map((e) => e.name)).map(exchangeKo);
+  const sourceIds = names.length ? names : ex.map((e) => e.name);
+  const win = typeof raw.window === "string" ? raw.window : window;
+  const gaps = coverageGaps(raw.coverage, raw.by_exchange ?? raw.exchanges);
+  const cov = isObj(raw.coverage) ? raw.coverage : null;
+  const wm = (cov ? pick(cov, "window_minutes") : null) ?? WINDOW_MINUTES[win] ?? null;
+  const windowMinutes = wm !== null && wm > 0 ? wm : null;
+  // 창 전체가 끊긴 거래소. 거래소를 모르는 최댓값 하나뿐이면 어느 곳인지 말할 수 없다
+  const full = (g: LiqGap) => windowMinutes !== null && g.minutes >= windowMinutes;
+  const named = gaps.filter((g) => g.exchange);
+  // 거래소는 한국어 이름으로 맞춘다(출처가 "binance" 든 "바이낸스" 든 같은 곳)
+  const missing = [...new Set(named.filter(full).map((g) => exchangeKo(g.exchange as string)))];
+  const sources = [...new Set(sourceIds.map(exchangeKo))];
+  const universe = new Set([...sources, ...named.map((g) => exchangeKo(g.exchange as string))]);
+  // 거래소별로 알면 출처 전부가 창 전체 끊김일 때, 최댓값 하나뿐이면 그 값이 창 전체일 때
+  const allDead = named.length ? [...universe].every((n) => missing.includes(n)) : gaps.length > 0 && gaps.every(full);
   return {
-    window: typeof raw.window === "string" ? raw.window : window,
+    window: win,
     total, long: l, short: s, longPct, shortPct,
-    exchanges: ex, sources: [...new Set(sources)],
-    gaps: coverageGaps(raw.coverage),
+    exchanges: ex, sources, gaps, windowMinutes, missing,
+    // 잡힌 값이 있으면(끊김 기록과 어긋나도) 값을 숨기지 않는다
+    noCoverage: allDead && total <= 0,
     asOf: typeof raw.as_of === "string" ? raw.as_of : null,
   };
 }
@@ -173,28 +213,51 @@ export function pctText(v: number | null): string {
   return v == null ? "—" : `${v.toFixed(1)}%`;
 }
 
-/** 비중 한 줄 해석 */
-export function ratioSentence(v: Pick<LiqView, "total" | "long" | "short" | "longPct" | "shortPct">): string {
-  if (v.longPct == null || v.shortPct == null || v.total <= 0) return "이 구간에 잡힌 청산이 없습니다.";
+/** 비중 한 줄 해석. 창 전체가 끊긴 거래소가 있으면(missing) "없다"를 수집된 곳으로 한정한다 */
+export function ratioSentence(
+  v: Pick<LiqView, "total" | "long" | "short" | "longPct" | "shortPct"> & { missing?: string[] },
+): string {
+  if (v.longPct == null || v.shortPct == null || v.total <= 0) {
+    return v.missing?.length ? "수집된 거래소에서는 이 구간에 잡힌 청산이 없습니다." : "이 구간에 잡힌 청산이 없습니다.";
+  }
   const l = v.longPct.toFixed(1);
   const s = v.shortPct.toFixed(1);
   if (l === s) return `롱 · 숏 청산이 ${l}%로 비슷합니다.`;
   return v.longPct > v.shortPct ? `롱 청산이 ${l}%로 더 많습니다.` : `숏 청산이 ${s}%로 더 많습니다.`;
 }
 
-/** 출처 줄: "바이낸스 · 바이비트 · OKX 합계(전 거래소 아님)" */
-export function sourceLine(sources: string[]): string {
-  if (!sources.length) return "공개 거래소 피드 합계(전 거래소 아님)";
-  return `${sources.join(" · ")} 합계(전 거래소 아님)`;
+/**
+ * 출처 줄: "바이낸스 · 바이비트 · OKX 합계(전 거래소 아님)".
+ * 창 전체가 끊긴 거래소(missing)는 합계에서 빼고 따로 적는다: "바이비트 · OKX 합계(전 거래소 아님 · 바이낸스 수집 없음)"
+ */
+export function sourceLine(sources: string[], missing: string[] = []): string {
+  const counted = sources.filter((s) => !missing.includes(s));
+  const note = missing.length ? ` · ${missing.join(" · ")} 수집 없음` : "";
+  if (!counted.length) return missing.length ? `${missing.join(" · ")} 수집 없음` : "공개 거래소 피드 합계(전 거래소 아님)";
+  return `${counted.join(" · ")} 합계(전 거래소 아님${note})`;
 }
 
-/** 수집 끊김 경고 — 없으면 null. 거래소가 여럿이면 가장 긴 공백과 거래소 이름을 함께 */
-export function gapWarning(gaps: LiqGap[]): string | null {
+/**
+ * 수집 끊김 경고 — 없으면 null. 거래소별로 알면 "수집 끊김: 바이낸스 240분(구간 전체) · OKX 14분 — …",
+ * 최댓값 하나뿐이면 "구간 중 240분 수집 끊김 — …"
+ */
+export function gapWarning(gaps: LiqGap[], windowMinutes: number | null = null): string | null {
   if (!gaps.length) return null;
   const named = gaps.filter((g) => g.exchange);
   if (!named.length) return `구간 중 ${Math.max(...gaps.map((g) => g.minutes))}분 수집 끊김 — 실제보다 적게 잡혔을 수 있습니다.`;
-  const parts = named.map((g) => `${exchangeKo(g.exchange as string)} ${g.minutes}분`);
+  const parts = named.map((g) => {
+    const whole = windowMinutes !== null && g.minutes >= windowMinutes;
+    return `${exchangeKo(g.exchange as string)} ${g.minutes}분${whole ? "(구간 전체)" : ""}`;
+  });
   return `수집 끊김: ${parts.join(" · ")} — 실제보다 적게 잡혔을 수 있습니다.`;
+}
+
+/** 모든 거래소가 창 전체 끊김일 때 카드 대신 보이는 사유(제목 · 본문) */
+export function noCoverageText(windowKo: string): { title: string; detail: string } {
+  return {
+    title: `최근 ${windowKo}은 청산 수집 기록이 없어 집계할 수 없습니다.`,
+    detail: "수집기가 꺼져 있었거나 막 시작했습니다 — 청산이 0 이라는 뜻이 아닙니다.",
+  };
 }
 
 /** 실패 사유 — 404 · 503 은 준비 중(#1268 이 아직 배포 전이거나 수집기가 아직 첫 값을 못 냄) */

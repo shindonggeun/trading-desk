@@ -20,7 +20,8 @@ stock the owner opened and when, and a shared failure that the owner's read fail
 capped as the guest price pool's broker calls are (``prices.PRIVATE_BROKER_PARALLEL``), but below the shared KIS
 gate (``kis_stock_flow.KIS_PARALLEL``, 2): ``GUEST_PARALLEL`` 1, so guests' investor reads hold one slot of it at
 most (the flow board's calls do not look at the view), and at most ``GUEST_FLIGHTS`` guest reads wait for it. Non-owner
-accounts share the one guest key, so a guest entry lives ``PENDING_TTL`` at most (not the confirmed 6 h). The LRU
+accounts share the one guest key, so a guest entry lives ``PENDING_TTL`` at most (not the confirmed 6 h) and is
+never served past its TTL, not even as the fallback of a failed or busy read. The LRU
 bound is per view, so guests' reads cannot evict the owner's.
 """
 
@@ -168,6 +169,9 @@ class KisStockInvestors:
         if hit is not None and hit[0] > now:
             self._cache.move_to_end(key)
             return hit[1]
+        if hit is not None and _guest_key(key):
+            del self._cache[key]    # #1320 a guest entry is never served past its TTL (busy, failure)
+            hit = None
         failed = self._failed.get(key)
         if failed is not None and failed[0] > now:
             if hit is not None:
@@ -177,8 +181,6 @@ class KisStockInvestors:
         if task is None:
             if view.guest():
                 if sum(_guest_key(k) for k in self._flights) >= GUEST_FLIGHTS:
-                    if hit is not None:
-                        return hit[1]
                     raise SourceError(GUEST_BUSY)   # not remembered as a failure: the next read may go
                 fetch = self._gated(fetch)
             task = self._flights[key] = asyncio.ensure_future(self._store(key, fetch))

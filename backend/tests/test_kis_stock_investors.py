@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -149,19 +150,25 @@ def test_the_owners_reads_are_not_a_guests_hits():
     async def run():
         owner = [await _as(False, lambda: svc.daily(SEC, 5)), await _as(False, lambda: svc.intraday(SEC))]
         assert {o["as_of"] for o in owner} == {kst(TUE, 10).isoformat()} and len(rest.calls) == 2
+        # within INTRADAY_TTL the owner's intraday entry is live, and still no guest hit
+        wall.at, clock.t = kst(TUE, 10, 0) + timedelta(seconds=30), clock.t + 30
+        slots = await _as(True, lambda: svc.intraday(SEC))
+        assert slots["as_of"] == wall.at.isoformat() and len(rest.calls) == 3
+        assert (await _as(False, lambda: svc.intraday(SEC)))["as_of"] == kst(TUE, 10).isoformat()
+        assert len(rest.calls) == 3
         wall.at, clock.t = kst(TUE, 10, 4), clock.t + 240
         guest = [await _as(True, lambda: svc.daily(SEC, 5)), await _as(True, lambda: svc.intraday(SEC))]
-        assert {g["as_of"] for g in guest} == {kst(TUE, 10, 4).isoformat()} and len(rest.calls) == 4
+        assert {g["as_of"] for g in guest} == {kst(TUE, 10, 4).isoformat()} and len(rest.calls) == 5
         again = await _as(True, lambda: svc.daily(SEC, 5))       # the guest's own entry hits
         mine = await _as(False, lambda: svc.daily(SEC, 5))       # and the owner's own entry is untouched
         assert again["as_of"] == kst(TUE, 10, 4).isoformat() and mine["as_of"] == kst(TUE, 10).isoformat()
-        assert len(rest.calls) == 4
+        assert len(rest.calls) == 5
         # a confirmed (6 h) owner entry from the evening is no guest hit the next night either
         wall.at = kst(TUE, 20, 30)
         await _as(False, lambda: svc.daily(HYNIX, 5))
         wall.at, clock.t = kst(WED, 2), clock.t + 5.5 * 3600
         late = await _as(True, lambda: svc.daily(HYNIX, 5))
-        assert late["as_of"] == kst(WED, 2).isoformat() and len(rest.calls) == 6
+        assert late["as_of"] == kst(WED, 2).isoformat() and len(rest.calls) == 7
     asyncio.run(run())
     from desk import view
     assert all(key[0] in ("daily", "intraday", view.GUEST_KEY) for key in svc._cache)
@@ -291,12 +298,51 @@ def test_guest_entries_are_short_lived_and_guest_flights_are_bounded(monkeypatch
 
     async def bounded():
         held = [asyncio.ensure_future(_as(True, lambda code=code: svc.daily(code, 5))) for code in (SEC, HYNIX)]
-        await asyncio.sleep(0)
+        for _ in range(20):
+            if len(svc._flights) == 2:
+                break
+            await asyncio.sleep(0)
+        assert len(svc._flights) == 2
         with pytest.raises(ksi.SourceError, match="밀려"):
-            await _as(True, lambda: svc.daily("005380", 5))
+            await asyncio.wait_for(_as(True, lambda: svc.daily("005380", 5)), 1)
         assert not svc._failed
         rest.release.set()
         await asyncio.gather(*held)
         assert (await _as(True, lambda: svc.daily("005380", 5)))["days"]
         assert len(rest.calls) == 3
     asyncio.run(bounded())
+
+
+def test_an_expired_guest_entry_is_no_fallback(monkeypatch):
+    """#1320 past its TTL a guest entry is not served when the new read fails or guest reads are full: the shared
+    guest key never shows another account's ``as_of`` older than PENDING_TTL."""
+    rest = Rest()
+    svc, _, clock = _views(rest, kst(TUE, 10))
+
+    async def run():
+        await _as(True, lambda: svc.daily(SEC, 5))
+        clock.t += ksi.PENDING_TTL + 1
+        rest.answers[ksi.DAILY_TR] = KisError("FHPTJ04160001 HTTP 500")
+        with pytest.raises(ksi.SourceError, match="500"):
+            await _as(True, lambda: svc.daily(SEC, 5))
+        await _as(True, lambda: svc.intraday(SEC))
+        clock.t += ksi.INTRADAY_TTL + 1
+        monkeypatch.setattr(ksi, "GUEST_FLIGHTS", 0)
+        with pytest.raises(ksi.SourceError, match="밀려"):
+            await _as(True, lambda: svc.intraday(SEC))
+        assert not any(key[0] == "guest" for key in svc._cache)
+    asyncio.run(run())
+
+
+def test_expired_failures_are_pruned():
+    rest = Rest(daily=KisError("FHPTJ04160001 HTTP 500"))
+    svc, _, clock = _views(rest, kst(TUE, 10))
+
+    async def run():
+        with pytest.raises(ksi.SourceError):
+            await _as(False, lambda: svc.daily(SEC, 5))
+        clock.t += ksi.FAILURE_TTL + 1
+        with pytest.raises(ksi.SourceError):
+            await _as(False, lambda: svc.daily(HYNIX, 5))
+        assert [key[1] for key in svc._failed] == [HYNIX]
+    asyncio.run(run())

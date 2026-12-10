@@ -26,8 +26,10 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from statistics import fmean
 
+from . import view
 from .indicators import bollinger as indicators_bollinger
 from .indicators import rsi as indicators_rsi
+from .shared_cache import GUEST_MAX, GUEST_TTL_SEC, GuestBusy, GuestSlots
 from .sr import _local_day, support_resistance
 from .ttl_cache import TTLCache
 
@@ -48,9 +50,18 @@ INFO_RETRY_SEC = 10 * 60.0      # a failed or empty Yahoo answer is asked again 
 PARALLEL = 4                    # cards built at once for ?tickers= (Yahoo and the shared thread pool)
 INFO_CACHE_MAX = 512
 MAX_TICKERS = 30
+# #1356 a guest request's (desk.view) Yahoo ``info`` reads under way at once, and under way or waiting at most
+# (beyond: GuestBusy, the card stands without its facts)
+GUEST_INFO_PARALLEL = 2
+GUEST_INFO_WAITING = 16
 KR_SHORT_NOTE = "한국 공매도 잔고는 KRX 정보데이터시스템이 로그인을 요구해 무료로 받을 수 없습니다"
 
 _INFO: TTLCache[str, object] = TTLCache(INFO_CACHE_MAX, INFO_TTL_SEC)   # the info, or a recent failure
+# #1356 a guest request's own: every non-owner account shares it, so it keeps what it read a minute at most, this many
+# (never the owner's day, never evicting the owner's entries) - the owner's hit would tell another account, by how fast
+# the card answers, which tickers the owner opened within a day (and a held failure, that the owner's read failed)
+_GUEST_INFO: TTLCache[str, object] = TTLCache(GUEST_MAX, GUEST_TTL_SEC)
+_GUEST_READS = GuestSlots(GUEST_INFO_PARALLEL, GUEST_INFO_WAITING)
 
 
 def _pct(price: float | None, base: float | None) -> float | None:
@@ -212,22 +223,30 @@ class Profiles:
         self.prices, self.listing, self.info, self.levels, self.clock = prices, listing, info, levels, clock
 
     async def _info(self, ticker: str) -> dict:
-        cached = _INFO.get(ticker, now=self.clock())
+        """Yahoo ``info``, kept per request view (#1356): the owner's view (and the desk's own work) in ``_INFO`` as
+        before, a guest's in ``_GUEST_INFO`` - its reads GUEST_INFO_PARALLEL at a time."""
+        guest = view.guest()
+        cache = _GUEST_INFO if guest else _INFO
+        cached = cache.get(ticker, now=self.clock())
         if cached is not None:
             if isinstance(cached, Exception):
                 raise cached
             return cached
         try:
-            found = await asyncio.to_thread(self.info, ticker)
+            async with _GUEST_READS.hold():       # the owner's view passes straight through
+                found = await asyncio.to_thread(self.info, ticker)
+        except GuestBusy:
+            raise                                 # not read, so nothing to hold
         except Exception as exc:
-            self._keep(ticker, exc, INFO_RETRY_SEC)   # a refusing Yahoo is not asked on every refresh
+            self._keep(cache, ticker, exc, INFO_RETRY_SEC)   # a refusing Yahoo is not asked on every refresh
             raise
         whole = bool(found.get("marketCap") or found.get("longName") or found.get("shortName"))
-        self._keep(ticker, found, INFO_TTL_SEC if whole else INFO_RETRY_SEC)
+        self._keep(cache, ticker, found, INFO_TTL_SEC if whole else INFO_RETRY_SEC)
         return found
 
-    def _keep(self, ticker: str, value, ttl: float) -> None:
-        _INFO.put(ticker, value, ttl, now=self.clock())
+    def _keep(self, cache: TTLCache[str, object], ticker: str, value, ttl: float) -> None:
+        # a guest's entry lives its cache's minute at most; the owner's as given (never past its day)
+        cache.put(ticker, value, min(ttl, cache.ttl), now=self.clock())
 
     async def one(self, ticker: str) -> dict:
         errors: dict[str, str] = {}

@@ -30,6 +30,13 @@ SNAPSHOT_BYTES = 16 * 1024 * 1024
 LOOKBACK = 252
 BREADTH_METHOD = "시점별 구성종목의 분할 조정 252거래일 신고가% - 신저가%의 거래일별 주간 산술평균"
 PBR_METHOD = "공식 지수 일별 PBR의 주간 산술평균, 전체 기준 기간 완료 주의 모표준편차"
+# #1034 docs/market-diagnosis.md "원천 확인" 표의 결론. 승인 스냅숏이 없을 때만 쓰인다.
+UNSUPPORTED_REASONS: dict[str, str] = {
+    "nasdaq100": "Nasdaq 지수 데이터(GIDS)의 장 마감 · 과거 데이터는 Nasdaq 과 직접 라이선스가 필요하고 공개 원천에 "
+                 "공식 NDX 일별 PBR 이 없어 앱 표시 승인 전입니다.",
+    "sp500": "S&P DJI 의 장 마감 · 과거 지수 데이터와 구성 · 지수 밸류에이션은 별도 라이선스 대상이고 공개 원천에 "
+             "공식 S&P 500 일별 PBR 이력이 없어 앱 표시 승인 전입니다.",
+}
 log = logging.getLogger(__name__)
 
 
@@ -467,7 +474,7 @@ class Diagnosis:
         recovery = recovery.for_time(today, expected, market)
         snapshot = primary.snapshot or recovery.snapshot
         if not supported and primary.issue == recovery.issue == _FILE_MISSING:
-            primary = _Loaded()  # an unconfigured US index keeps the standard unsupported explanation
+            primary = _Loaded(issue=UNSUPPORTED_REASONS.get(index))  # why the index has no approved source yet
         elif snapshot is None and primary.issue == _FILE_MISSING:
             primary = recovery if recovery.issue != _FILE_MISSING else primary
         start = _range_start(today, span)

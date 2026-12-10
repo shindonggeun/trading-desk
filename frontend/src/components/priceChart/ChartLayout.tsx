@@ -163,10 +163,11 @@ export default function ChartLayout({ c }: { c: Ctx }) {
           ref={box}
           tabIndex={-1}
           className={`price-chart-box ${drawingActive ? "chart-drawing-capture " : ""}${rsiOn || stochOn ? "with-rsi" : ""}${rsiOn && stochOn ? " with-osc2" : ""}`}
-          role="img"
-          aria-label={`${ticker} ${LABEL[interval]}봉 가격 차트${rsiOn ? "와 RSI" : ""}${stochOn ? " · 스토캐스틱" : ""}${drawn ? `, 마지막 종가 ${price(drawn.lastClose)}` : ""}`}
-          aria-describedby={hasLevels && show.levels ? legendId : undefined}
         >
+          {/* #1364 그림 설명은 캔버스 몫만 — 상자째 role=img 이면 안의 ①~⑥ · 칸 설명 버튼이 낭독기에서 이름 없이 가려진다 */}
+          <span className="sr-only" role="img"
+            aria-label={`${ticker} ${LABEL[interval]}봉 가격 차트${rsiOn ? "와 RSI" : ""}${stochOn ? " · 스토캐스틱" : ""}${drawn ? `, 마지막 종가 ${price(drawn.lastClose)}` : ""}`}
+            aria-describedby={hasLevels && show.levels ? legendId : undefined} />
           {!candles && <p className="muted small">불러오는 중…</p>}
           <div ref={ohlc} className="chart-ohlc small" aria-hidden />
           {weeklyRead && <NqWeeklyOversoldMarkers drawn={drawn} markers={nqMarkerPoints}

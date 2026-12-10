@@ -278,6 +278,11 @@ class Projections:
         self._tasks: set = set()
         self._refreshing: dict[tuple[str, str], object] = {}   # #858 one background build a key
 
+    def held(self, ticker: str, horizon_id: str, ttl: float) -> bool:
+        """#858 whether ``get`` with ``stale_ok`` would answer from the cache now (no levels, no bars read)."""
+        hit = self._cache.entry((ticker, horizon_id))
+        return hit is not None and hit[0] < ttl * (1 + STALE_TTLS)
+
     async def get(self, ticker: str, horizon_id: str, ttl: float, levels, bars_for, slot=None,
                   stale_ok: bool = False) -> dict:
         """``levels()`` is awaited on a miss (desk.sr's result for the horizon); ``bars_for(levels)``

@@ -81,6 +81,19 @@ def usable(ticker: str, horizon: str | None = None, ahead: float = 0.0) -> bool:
             and _clock() - cached[0] < h.sr_ttl_sec * (1 + STALE_TTLS) - ahead)
 
 
+def held(ticker: str, horizon: str | None = None) -> bool:
+    """#858 whether a page's ask (``current`` with ``stale_ok``, no run) would answer ``ticker`` from the cache now
+    - a value within its stale window or a failure within FAIL_TTL_SEC - without computing (no bars read)."""
+    h = horizons.get(horizon)
+    cached = _CACHE.get(_key(ticker, h, None))
+    if cached is None:
+        return False
+    age = _clock() - cached[0]
+    if isinstance(cached[1], Exception):
+        return age < FAIL_TTL_SEC
+    return age < h.sr_ttl_sec * (1 + STALE_TTLS)
+
+
 def _refresh_later(key: tuple, compute) -> None:
     """#858 one background ``compute()`` a key at a time (in the caller's context: its calibration table). Its
     failure is cached as any other and only logged here - the next page asking sees it."""

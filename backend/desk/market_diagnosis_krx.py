@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from collections.abc import Iterable, Iterator
 from datetime import date, datetime, timedelta
@@ -94,6 +95,14 @@ def _expect(request: dict, bld: str, params: dict[str, str]) -> None:
             raise InvalidExport(f"unexpected_{key}")
 
 
+def _number(value: object) -> float | None:
+    """KRX 는 숫자를 문자열로 준다("1,234.56", "-"). 다른 타입(불리언 등)과 무한대는 결측이다."""
+    if not isinstance(value, str):
+        return None
+    number = krx.num(value)
+    return number if number is not None and math.isfinite(number) else None
+
+
 def _put(target: dict, day: date, key: str | None, value: object) -> None:
     """One observation per date (and security); an identical repeat from overlapping requests is fine."""
     slot = target.setdefault(day, {}) if key is not None else target
@@ -113,7 +122,7 @@ def read_pbr(path: Path) -> dict[date, float | None]:
                 day = _day(row.get("TRD_DD"), "TRD_DD")
                 if not first <= day <= last:
                     raise InvalidExport("row_outside_requested_period")
-                value = krx.num(row.get("WT_STKPRC_NETASST_RTO"))
+                value = _number(row.get("WT_STKPRC_NETASST_RTO"))
                 _put(values, day, None, value if value is not None and value > 0 else None)
         except InvalidExport as exc:
             raise InvalidExport(f"pbr:{number}: {exc}") from None
@@ -140,21 +149,30 @@ def read_members(path: Path) -> dict[date, list[str] | None]:
 
 def read_bars(path: Path) -> dict[date, dict[str, list[float] | None]]:
     bars: dict[date, dict[str, list[float] | None]] = {}
+    seen: set[str] = set()
     for number, request, output in _captures(path):
         try:
             _expect(request, BARS_BLD, {"adjStkPrc": ADJUSTED})
             isin = str(request.get("isuCd", ""))
             if not isin_valid(isin):
                 raise InvalidExport("invalid_isin")
-            code = isin[3:9]  # 지수구성종목의 ISU_SRT_CD 와 같은 단축코드
+            code = isin[3:9]  # 보통주의 ISU_SRT_CD(우선주 등은 단축코드가 달라 가격 없는 구성으로 드러난다)
             first, last = _day(request.get("strtDd"), "strtDd"), _day(request.get("endDd"), "endDd")
+            # 수정주가는 받은 시점의 기준으로 다시 계산된다. 나눠 받은 조각이 같은 기준인지 확인하려고
+            # 같은 종목의 다음 조각은 이미 받은 유효 일봉과 하루 이상 겹쳐야 한다(값이 다르면 아래에서 거절).
+            overlap = code not in seen or not output
             for row in output:
                 day = _day(row.get("TRD_DD"), "TRD_DD")
                 if not first <= day <= last:
                     raise InvalidExport("row_outside_requested_period")
-                high, low = krx.num(row.get("TDD_HGPRC")), krx.num(row.get("TDD_LWPRC"))
+                high, low = _number(row.get("TDD_HGPRC")), _number(row.get("TDD_LWPRC"))
                 valid = high is not None and low is not None and 0 < low <= high
+                if valid and code in seen and bars.get(day, {}).get(code) is not None:
+                    overlap = True
                 _put(bars, day, code, [high, low] if valid else None)
+            if not overlap:
+                raise InvalidExport("adjusted_pieces_do_not_overlap")
+            seen.add(code)
         except InvalidExport as exc:
             raise InvalidExport(f"bars:{number}: {exc}") from None
     return bars
@@ -183,9 +201,10 @@ READERS = {"pbr": read_pbr, "members": read_members, "bars": read_bars}
 
 
 def convert(name: str, capture: Path, start: date, as_of: date, baseline_start: date | None = None) -> list[str]:
-    if start > as_of:
+    baseline_start = baseline_start or start
+    if not start <= baseline_start <= as_of:
         raise InvalidExport("invalid_window")
-    return feed_lines(name, READERS[name](capture), start, as_of, baseline_start or start)
+    return feed_lines(name, READERS[name](capture), start, as_of, baseline_start)
 
 
 def _write(lines: Iterable[str], out: Path) -> None:
@@ -211,6 +230,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except OSError:
         print(json.dumps({"status": "invalid", "reason": "output_write_failed"}))
+        return 2
+    except (OverflowError, ValueError):
+        print(json.dumps({"status": "invalid", "reason": "invalid_capture_or_window"}))
         return 2
     print(json.dumps({"status": "written", "feed": args.feed, "rows": len(lines) - 1, "source": SOURCES[args.feed]},
                      ensure_ascii=False))

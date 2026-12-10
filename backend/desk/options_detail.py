@@ -15,6 +15,8 @@ from heapq import nsmallest
 from typing import Literal, Protocol, TypeVar
 from zoneinfo import ZoneInfo
 
+from . import view
+from .shared_cache import GUEST_MAX, GUEST_TTL_SEC
 from .single_flight import Flights
 from .ttl_cache import TTLCache
 
@@ -24,6 +26,8 @@ CACHE_SECONDS = 180
 FAILURE_SECONDS = 30
 SOURCE_TIMEOUT_SECONDS = 8
 MAX_PARALLEL = 3
+# #1355 a guest request's (desk.view) source reads under way at once: one of MAX_PARALLEL, the rest stay the owner's
+GUEST_PARALLEL = 1
 MAX_EXPIRATIONS = 128
 MAX_CONTRACTS = 4096
 MAX_STRIKES = 500
@@ -218,24 +222,43 @@ def _distribution(rows: list[dict], strike_min: float | None, strike_max: float 
 
 
 class OptionsDetail:
+    """#1355 its caches and flights are kept per request view (desk.view): a chain the owner's view read is never
+    another account's hit - its ``fetched_at`` would tell when the owner opened the ticker's option screen, and the
+    skipped source read how fast. The owner's view (and work outside a request) keeps the keys, lives and limits it
+    had; a guest's has its own, GUEST_MAX entries for at most GUEST_TTL_SEC, so it never evicts the owner's, and its
+    source reads go GUEST_PARALLEL at a time inside the shared MAX_PARALLEL."""
+
     def __init__(self, provider: OptionSource | None = None, *, clock: Callable[[], float] = time.monotonic,
                  now: Callable[[], datetime] = _now) -> None:
         self._provider = provider
         self._now = now
-        self._catalogs: TTLCache[str, OptionCatalog | None] = TTLCache(128, CACHE_SECONDS, clock)
-        self._chains: TTLCache[tuple[str, date], _ChainSnapshot | None] = TTLCache(32, CACHE_SECONDS, clock)
+        self._catalogs: TTLCache[tuple, OptionCatalog | None] = TTLCache(128, CACHE_SECONDS, clock)
+        self._chains: TTLCache[tuple, _ChainSnapshot | None] = TTLCache(32, CACHE_SECONDS, clock)
+        guest_ttl = min(CACHE_SECONDS, GUEST_TTL_SEC)
+        self._guest_catalogs: TTLCache[tuple, OptionCatalog | None] = TTLCache(GUEST_MAX, guest_ttl, clock)
+        self._guest_chains: TTLCache[tuple, _ChainSnapshot | None] = TTLCache(GUEST_MAX, guest_ttl, clock)
         self._gate = asyncio.Semaphore(MAX_PARALLEL)
+        self._guest_gate = asyncio.Semaphore(GUEST_PARALLEL)
         self._flights = Flights()
 
-    async def _load(self, key: K, cache: TTLCache[K, T | None], read: Callable[[], Awaitable[T]]) -> T | None:
+    async def _load(self, key: K, caches: tuple[TTLCache[K, T | None], TTLCache[K, T | None]],
+                    read: Callable[[], Awaitable[T]]) -> T | None:
+        """``key`` from the view's cache of ``caches`` (the owner's, a guest's), else read once per view and key."""
+        guest = view.guest()
+        cache = caches[1] if guest else caches[0]
         cached = cache.get(key, _MISS)
         if cached is not _MISS:
             return cached
 
         async def fetch() -> T | None:
             try:
-                async with asyncio.timeout(SOURCE_TIMEOUT_SECONDS), self._gate:
-                    value = await read()
+                async with asyncio.timeout(SOURCE_TIMEOUT_SECONDS):
+                    if guest:
+                        async with self._guest_gate, self._gate:
+                            value = await read()
+                    else:
+                        async with self._gate:
+                            value = await read()
             except Exception as exc:  # noqa: BLE001 - a source failure must not masquerade as no listing
                 log.info("option detail source failed (%s)", type(exc).__name__)
                 # #887 a timeout is not held: the source's own shielded download may still land in its cache
@@ -244,7 +267,7 @@ class OptionsDetail:
             cache.put(key, value)
             return value
 
-        return await self._flights.run(key, fetch)
+        return await self._flights.run(view.scoped(key), fetch)
 
     async def get(self, ticker: str, expiration: date | None = None, *, strike_min: float | None = None,
                   strike_max: float | None = None) -> dict:
@@ -271,7 +294,7 @@ class OptionsDetail:
                 raise ValueError("invalid option catalog")
             return catalog
 
-        catalog = await self._load(ticker, self._catalogs, get_catalog)
+        catalog = await self._load((ticker,), (self._catalogs, self._guest_catalogs), get_catalog)
         if catalog is None:
             return {**response, "reason": "catalog_unavailable"}
         today = self._now().astimezone(ET).date()
@@ -297,7 +320,7 @@ class OptionsDetail:
                     "delay_sec": _delay(chain.spot.delay_sec)}
             return _ChainSnapshot(volume, oi, rows, excluded, spot, fetched_at)
 
-        snapshot = await self._load((ticker, selected), self._chains, get_chain)
+        snapshot = await self._load((ticker, selected), (self._chains, self._guest_chains), get_chain)
         if snapshot is None:
             return {**response, "reason": "chain_unavailable"}
         distribution = _distribution(snapshot.rows, strike_min, strike_max, snapshot.spot["price"])

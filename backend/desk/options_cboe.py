@@ -40,8 +40,9 @@ from datetime import date, datetime
 
 import httpx
 
-from . import positioning
+from . import positioning, view
 from .options_detail import ET, MetricTime, OptionCatalog, OptionChain, OptionContract, Underlying
+from .shared_cache import GUEST_MAX, GUEST_TTL_SEC
 from .single_flight import Flights
 from .ttl_cache import TTLCache
 
@@ -134,7 +135,12 @@ async def _download(url: str) -> tuple[int, bytes]:
 
 
 class CboeOptions:
-    """``OptionSource`` over Cboe's delayed quotes, with its own cache and request spacing."""
+    """``OptionSource`` over Cboe's delayed quotes, with its own cache and request spacing.
+
+    #1355 the cache and flights are kept per request view (desk.view): a snapshot the owner's view downloaded is
+    never another account's hit, which would tell by its speed that the owner read the ticker within CACHE_SEC. A
+    guest's snapshots (and failures) live GUEST_TTL_SEC at most in a cache of their own. The spacing is shared: it
+    keeps the CDN's request rate, whoever asks."""
 
     def __init__(self, fetch: Fetch = _download, *, clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep) -> None:
@@ -142,6 +148,8 @@ class CboeOptions:
         self._clock = clock
         self._sleep = sleep
         self._cache: TTLCache[str, Snapshot | str] = TTLCache(MAX_TICKERS, CACHE_SEC, clock)
+        self._guest_cache: TTLCache[str, Snapshot | str] = TTLCache(
+            min(MAX_TICKERS, GUEST_MAX), min(CACHE_SEC, GUEST_TTL_SEC), clock)
         self._flights = Flights()
         self._spacing = asyncio.Lock()
         self._last_start: float | None = None
@@ -154,12 +162,15 @@ class CboeOptions:
                     await self._sleep(wait)
             self._last_start = self._clock()
 
-    async def _load(self, ticker: str) -> Snapshot | str:
+    def _view_cache(self) -> TTLCache[str, Snapshot | str]:
+        return self._guest_cache if view.guest() else self._cache
+
+    async def _load(self, ticker: str, cache: TTLCache[str, Snapshot | str]) -> Snapshot | str:
         await self._wait_turn()
         try:
             status, body = await self._fetch(positioning.CBOE_URL.format(ticker=ticker))
             if status == 404:
-                self._cache.put(ticker, _NOT_LISTED)
+                cache.put(ticker, _NOT_LISTED)
                 return _NOT_LISTED
             if status != 200:
                 raise httpx.HTTPError(f"Cboe answered {status}")
@@ -167,18 +178,19 @@ class CboeOptions:
         except Exception as exc:  # noqa: BLE001 - kept briefly, then asked again
             log.info("cboe option detail for %s failed (%s)", ticker, type(exc).__name__)
             # a marker, not the exception: its traceback would hold the partial body for FAIL_SEC
-            self._cache.put(ticker, _FAILED, ttl=FAIL_SEC)
+            cache.put(ticker, _FAILED, ttl=min(FAIL_SEC, cache.ttl))
             return _FAILED
-        self._cache.put(ticker, snapshot)
+        cache.put(ticker, snapshot)
         return snapshot
 
     async def snapshot(self, ticker: str) -> Snapshot | None:
         """The parsed file, None when the underlying has no listed options; raises on a failure."""
         if not positioning.is_us_ticker(ticker):
             raise ValueError("Cboe options need a US ticker")
-        got = self._cache.get(ticker)
+        cache = self._view_cache()
+        got = cache.get(ticker)
         if got is None:
-            got = await self._flights.run(ticker, lambda: self._load(ticker))
+            got = await self._flights.run(view.scoped((ticker,)), lambda: self._load(ticker, cache))
         if got == _NOT_LISTED:
             return None
         if got == _FAILED:

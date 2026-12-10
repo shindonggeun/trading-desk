@@ -174,9 +174,17 @@ def steps(levels: dict, price: float) -> dict:
 # --- facts and short interest (Yahoo info) -----------------------------------------------------
 
 def yahoo_info(ticker: str) -> dict:
+    """Yahoo ``info``, without yfinance's complementary key-statistics call (#1356): the card never reads its
+    ``trailingPegRatio``, and that call goes through yfinance's process-wide response cache (an LRU keyed by the
+    ticker and the UTC day), so a guest's ``info`` would answer one round trip faster for a ticker the owner's view
+    read today - every view skips it."""
     import yfinance as yf
 
-    return yf.Ticker(ticker).info or {}
+    found = yf.Ticker(ticker)
+    quote = getattr(found, "_quote", None)
+    if hasattr(quote, "_already_fetched_complementary"):
+        quote._already_fetched_complementary = True
+    return found.info or {}
 
 
 def _date(value) -> str | None:

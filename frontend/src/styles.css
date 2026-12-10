@@ -2178,6 +2178,7 @@ a.sp-step:hover, a.sp-step:focus-visible { background: var(--surface-2, rgba(127
 .ev-check ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .ev-check li span { color: var(--ok); font-weight: 700; }
 .ev-closing { font-weight: 600; margin: 0; }
+.ev-refresh-note:not(:empty) { margin-left: 6px; }
 @media (max-width: 640px) {
   .ev-hook { font-size: 1.1rem; }
   .ev-section { padding: 12px; }

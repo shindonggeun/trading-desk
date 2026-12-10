@@ -30,17 +30,25 @@ the base a partly failed fetch is merged into. Every KIS call a guest view makes
 desk.kis_stock_investors') takes a guest slot first: ``GUEST_PARALLEL`` (1) of the shared ``KIS_PARALLEL`` (2), so the
 owner always has one. Guest flights are ``GUEST_FLIGHTS`` at most and owner flights ``MAX_FLIGHTS``, each counted on
 its own, and the LRU bound is per view: guests cannot crowd out or evict the owner's.
+
+#1338 the gate hands its slots out in two turns: the front (a read a screen asks for itself - the stock screen's
+investor trend through ``call``, the board's favorites) before the back (the board's Top 50 fill), each in arrival
+order. A cold board books about 150 calls at once; without turns the stock screen's one call waited behind all of
+them (15 s). Pacing, the gate's size, the guest slot and the calls made are unchanged. A flight joined by a request
+that wants it at the front moves to the front. After ``FRONT_STREAK`` front grants in a row while the back waits, the
+back's oldest goes next, so a busy screen slows the fill but never stops it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import math
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
@@ -68,6 +76,8 @@ GUEST_FLIGHTS = 60      # #1334 guest fetches queued at once (a cold Top 50 boar
 # (shared with the collector's KIS work) keeps headroom
 MIN_GAP_SEC = 0.1
 BUDGET_SEC = 2.0
+# #1338 front grants in a row while back calls wait, before the back's oldest gets the next slot
+FRONT_STREAK = 4
 # KRX's final figures with after-hours trading: 20:10 after a 15:30 close, later on a late-opening day
 FINAL_DELAY = timedelta(hours=4, minutes=40)
 # #1018 to be checked against KRX's own table in prod: the holdings shown during S are the previous close's
@@ -297,6 +307,67 @@ def _checked(value, code: str, session: date) -> dict | None:
     return value if ok else None
 
 
+class _Turn:
+    """#1338 a fetch's place in the KIS queue: ``front`` (a screen's own read) or the back (the board's fill).
+    Only ever moved up: a flight's turn turns front when a request wanting it at the front joins it."""
+
+    __slots__ = ("front",)
+
+    def __init__(self, front: bool):
+        self.front = front
+
+
+_FRONT = _Turn(True)    # ``call``'s (the stock screen's reads)
+
+
+class _Queue:
+    """#1338 ``slots`` KIS calls at a time, handed out front turn first and in arrival order within a turn; after
+    ``FRONT_STREAK`` front grants in a row while a back call waits, the back's oldest goes next (no starvation).
+
+    A waiter cancelled while queued leaves the queue; one cancelled just after being handed a slot passes it on."""
+
+    def __init__(self, slots: int):
+        self._free = slots
+        self._waiting: list[tuple[int, _Turn, asyncio.Future]] = []
+        self._order = itertools.count()
+        self._streak = 0
+
+    async def acquire(self, turn: _Turn) -> None:
+        if self._free > 0 and not self._waiting:
+            self._free -= 1
+            return
+        waiter = (next(self._order), turn, asyncio.get_running_loop().create_future())
+        self._waiting.append(waiter)
+        try:
+            await waiter[2]
+        except asyncio.CancelledError:
+            if waiter in self._waiting:
+                self._waiting.remove(waiter)
+            elif waiter[2].done() and not waiter[2].cancelled():
+                self.release()      # handed a slot as it was cancelled: the next waiter takes it
+            raise
+
+    def release(self) -> None:
+        self._free += 1
+        while self._free > 0 and self._waiting:
+            waiter = self._next()
+            self._waiting.remove(waiter)
+            future = waiter[2]
+            if future.done() or future.get_loop().is_closed():
+                continue        # cancelled while queued, or its loop is gone: no slot taken
+            self._free -= 1
+            future.set_result(None)
+
+    def _next(self) -> tuple[int, _Turn, asyncio.Future]:
+        front = [w for w in self._waiting if w[1].front]
+        back = [w for w in self._waiting if not w[1].front]
+        if front and (not back or self._streak < FRONT_STREAK):
+            self._streak = self._streak + 1 if back else 0
+            return min(front, key=lambda w: w[0])
+        self._streak = 0
+        return min(back, key=lambda w: w[0])
+
+
 @dataclass(frozen=True)
 class _Entry:
     expires_at: float
@@ -314,18 +385,21 @@ class KisStockFlow:
         self._last_call = -min_gap_sec   # time.monotonic() of the last KIS call's start
         self._clock = clock
         self._now = now          # wall time of each KIS call: finality and the holding's session are judged on it
-        self._gate = asyncio.Semaphore(KIS_PARALLEL)
-        self._guest_gate: asyncio.Semaphore | None = None      # per loop, as kis_stock_investors' (#1334)
+        self._gate = _Queue(KIS_PARALLEL)     # #1338 front turn first (a screen's read before the board's fill)
+        self._guest_gate: _Queue | None = None      # per loop, as kis_stock_investors' (#1334)
         self._guest_loop: asyncio.AbstractEventLoop | None = None
         self._cache: OrderedDict[tuple, _Entry] = OrderedDict()     # keys are view.scoped((code, session))
         self._flights: dict[tuple, asyncio.Task] = {}
+        self._turns: dict[tuple, _Turn] = {}    # #1338 each flight's place in the KIS queue
         self._background: set[asyncio.Task] = set()
 
     async def collect(self, codes: Sequence[str], market: str, latest_session: date, *,
-                      budget_sec: float = BUDGET_SEC) -> Rows | None:
+                      budget_sec: float = BUDGET_SEC, front: Collection[str] = ()) -> Rows | None:
         """Rows for ``codes`` (in priority order) that are cached or fetched within ``budget_sec``.
 
-        Read in the view in hand (#1334): a guest's request neither hits, joins nor shares the owner's."""
+        Read in the view in hand (#1334): a guest's request neither hits, joins nor shares the owner's.
+        #1338 the KIS calls of ``front`` codes (the account's favorites) take the queue's front turn, the rest
+        (the Top 50 fill) its back."""
         if self._rest is None:
             return None
         ordered = [code for code in dict.fromkeys(codes) if _CODE.fullmatch(code)]
@@ -344,9 +418,9 @@ class KisStockFlow:
                 found[code] = entry.data
                 if entry.expires_at <= self._clock():
                     # Served at once; its refresh runs in the background for the next request
-                    self._flight(code, latest_session)
+                    self._flight(code, latest_session, code in front)
                 continue
-            task = self._flight(code, latest_session)
+            task = self._flight(code, latest_session, code in front)
             if task is None:
                 pending = True
             else:
@@ -376,29 +450,35 @@ class KisStockFlow:
             return None
         return entry
 
-    def _flight(self, code: str, session: date) -> asyncio.Task | None:
+    def _flight(self, code: str, session: date, front: bool = False) -> asyncio.Task | None:
         """One fetch per (view, code, session) however many requests want it at once; None past the view's bound
-        (``MAX_FLIGHTS`` for the owner's, ``GUEST_FLIGHTS`` for guests')."""
+        (``MAX_FLIGHTS`` for the owner's, ``GUEST_FLIGHTS`` for guests'). ``front``: its calls take the queue's
+        front turn (#1338) - also when it joins a flight already queued at the back."""
         key = view.scoped((code, session.isoformat()))
         task = self._flights.get(key)
-        if task is None:
+        if task is not None:
+            if front:
+                self._turns[key].front = True
+        else:
             guest = _guest_key(key)
             if sum(_guest_key(k) == guest for k in self._flights) >= (GUEST_FLIGHTS if guest else MAX_FLIGHTS):
                 return None
             # The task runs in a copy of this context: its KIS calls are made in the requesting view
-            task = asyncio.create_task(self._load(code, session, key))
+            turn = self._turns[key] = _Turn(front)
+            task = asyncio.create_task(self._load(code, session, key, turn))
             self._flights[key] = task
 
             def landed(done: asyncio.Task, key=key) -> None:
                 if self._flights.get(key) is done:
                     del self._flights[key]
+                    del self._turns[key]
                 if not done.cancelled() and (exc := done.exception()) is not None:
                     log.error("KIS stock flow %s failed", key[-2], exc_info=exc)
 
             task.add_done_callback(landed)
         return task
 
-    async def _load(self, code: str, session: date, key: tuple) -> dict:
+    async def _load(self, code: str, session: date, key: tuple, turn: _Turn) -> dict:
         """``key`` is the view's (``view.scoped``); only the owner's reads and writes the shared tier (#1334)."""
         guest = _guest_key(key)
         shared = (code, session.isoformat())
@@ -408,7 +488,7 @@ class KisStockFlow:
             if data is not None:
                 self._store(key, data, min(hit[2], self._ttl(data, failed=False)))
                 return data
-        data, failed = await self._fetch(code, session)
+        data, failed = await self._fetch(code, session, turn)
         old = self._live(key)
         if failed and old is not None:
             data = self._merged(data, old.data)
@@ -435,24 +515,31 @@ class KisStockFlow:
         return merged
 
     async def call(self, path: str, tr_id: str, params: dict) -> tuple[dict, datetime]:
-        """One paced KIS call under this module's gate, so sibling readers (#1270) share the app key's budget."""
-        return await self._call(path, tr_id, params)
+        """One paced KIS call under this module's gate, so sibling readers (#1270) share the app key's budget.
+        #1338 a screen's own read: the queue's front turn, ahead of the board's Top 50 fill."""
+        return await self._call(path, tr_id, params, _FRONT)
 
-    async def _call(self, path: str, tr_id: str, params: dict) -> tuple[dict, datetime]:
-        if view.guest():
-            # #1334 a guest view's call (the board's or the investors') holds a guest slot before the shared gate
-            async with self._guest_slot():
-                return await self._gated_call(path, tr_id, params)
-        return await self._gated_call(path, tr_id, params)
+    async def _call(self, path: str, tr_id: str, params: dict, turn: _Turn) -> tuple[dict, datetime]:
+        if not view.guest():
+            return await self._gated_call(path, tr_id, params, turn)
+        # #1334 a guest view's call (the board's or the investors') holds a guest slot before the shared gate,
+        # #1338 in the same turns: a guest's screen read is not queued behind its own board's fill either
+        slot = self._guest_slot()
+        await slot.acquire(turn)
+        try:
+            return await self._gated_call(path, tr_id, params, turn)
+        finally:
+            slot.release()
 
-    def _guest_slot(self) -> asyncio.Semaphore:
+    def _guest_slot(self) -> _Queue:
         loop = asyncio.get_running_loop()
         if self._guest_loop is not loop:
-            self._guest_gate, self._guest_loop = asyncio.Semaphore(GUEST_PARALLEL), loop
+            self._guest_gate, self._guest_loop = _Queue(GUEST_PARALLEL), loop
         return self._guest_gate
 
-    async def _gated_call(self, path: str, tr_id: str, params: dict) -> tuple[dict, datetime]:
-        async with self._gate:
+    async def _gated_call(self, path: str, tr_id: str, params: dict, turn: _Turn) -> tuple[dict, datetime]:
+        await self._gate.acquire(turn)
+        try:
             async with self._pace:
                 # Spaced from the previous call's actual start: an overslept wait cannot release a burst
                 wait = self._last_call + self._min_gap - time.monotonic()
@@ -461,15 +548,17 @@ class KisStockFlow:
                 self._last_call = time.monotonic()
             at = self._now()
             return await self._rest.get(path, tr_id, params), at
+        finally:
+            self._gate.release()
 
-    async def _fetch(self, code: str, session: date) -> tuple[dict, bool]:
+    async def _fetch(self, code: str, session: date, turn: _Turn) -> tuple[dict, bool]:
         """The three calls; one failing leaves only its own series out (None)."""
         base = {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code}
         investor, price, daily = await asyncio.gather(
             self._call(INVESTOR_PATH, INVESTOR_TR, {**base, "FID_INPUT_DATE_1": session.strftime("%Y%m%d"),
-                                                    "FID_ORG_ADJ_PRC": "", "FID_ETC_CLS_CODE": ""}),
-            self._call(PRICE_PATH, PRICE_TR, dict(base)),
-            self._call(DAILY_PATH, DAILY_TR, {**base, "FID_PERIOD_DIV_CODE": "D", "FID_ORG_ADJ_PRC": "1"}),
+                                                    "FID_ORG_ADJ_PRC": "", "FID_ETC_CLS_CODE": ""}, turn),
+            self._call(PRICE_PATH, PRICE_TR, dict(base), turn),
+            self._call(DAILY_PATH, DAILY_TR, {**base, "FID_PERIOD_DIV_CODE": "D", "FID_ORG_ADJ_PRC": "1"}, turn),
             return_exceptions=True)
         fetched_at = self._now() if isinstance(investor, BaseException) else investor[1]
         data = {

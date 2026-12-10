@@ -702,3 +702,118 @@ def test_a_guest_never_joins_the_owners_running_fetch():
         await asyncio.gather(owner, guest)
         assert len(kis.calls) == 6
     asyncio.run(run())
+
+
+class TimedKis(FakeKis):
+    """#1338 every call answers after ``delay`` seconds; records each call's start (monotonic) and code."""
+
+    def __init__(self, delay: float):
+        super().__init__()
+        self.delay = delay
+        self.starts = []
+
+    async def get(self, path, tr_id, params):
+        self.starts.append((time.monotonic(), params.get("FID_INPUT_ISCD", "")))
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            await asyncio.sleep(self.delay)
+            return self.answers[tr_id]
+        finally:
+            self.active -= 1
+
+
+RANKED = [f"{200000 + i:06d}" for i in range(20)]
+GAP, DELAY = 0.02, 0.03
+
+
+def _queued(kis, codes, *, front=()):
+    """A cold board's fill and, once it is queued, a screen's one read: (the read's latency, its call index)."""
+    async def run():
+        flow = ksf.KisStockFlow(kis, clock=Clock(), now=Wall(kst(TUE, 21)), min_gap_sec=GAP)
+        board = asyncio.ensure_future(flow.collect(codes, "kospi", TUE, budget_sec=0.05, front=front))
+        await asyncio.sleep(GAP * 3)
+        start = time.monotonic()
+        await flow.call(ksf.INVESTOR_PATH, ksf.INVESTOR_TR, {"FID_INPUT_ISCD": SEC})
+        latency = time.monotonic() - start
+        await board
+        await asyncio.gather(*list(flow._flights.values()))
+        return latency
+    latency = asyncio.run(run())
+    return latency, [code for _, code in sorted(kis.starts)]
+
+
+def test_a_screens_read_goes_ahead_of_a_cold_boards_fill_with_the_same_pacing_parallelism_and_calls():
+    """#1338 the stock screen's one KIS call waits for a slot, not for the board's whole Top 50 fill."""
+    kis = TimedKis(DELAY)
+    latency, order = _queued(kis, RANKED)
+    # Queued behind 60 calls at 2 at a time it would wait about 60 x GAP; with the front turn, one slot
+    assert order.index(SEC) <= 2 * ksf.KIS_PARALLEL + 1
+    assert latency < 4 * (GAP + DELAY)
+    assert len(order) == 3 * len(RANKED) + 1                        # the calls made are the same
+    assert kis.peak <= ksf.KIS_PARALLEL
+    starts = sorted(at for at, _ in kis.starts)
+    assert min(b - a for a, b in pairwise(starts)) >= GAP - 0.002    # the pacing holds
+
+
+def test_the_boards_favorites_go_ahead_of_its_ranking_and_a_joined_flight_moves_up():
+    """#1338 ``front`` codes take the front turn, also when a later request joins their flight at the back."""
+    async def run():
+        kis = TimedKis(DELAY)
+        flow = ksf.KisStockFlow(kis, clock=Clock(), now=Wall(kst(TUE, 21)), min_gap_sec=GAP)
+        first = asyncio.ensure_future(flow.collect([*RANKED, HYNIX], "kospi", TUE, budget_sec=0.05))
+        await asyncio.sleep(GAP * 3)
+        # The favorite is last in order and already queued at the back by the first request
+        await flow.collect([HYNIX, *RANKED], "kospi", TUE, budget_sec=0.05, front={HYNIX})
+        await first
+        await asyncio.gather(*list(flow._flights.values()))
+        return [code for _, code in sorted(kis.starts)]
+    order = asyncio.run(run())
+    assert len(order) == 3 * (len(RANKED) + 1)                      # one flight: joined, not fetched twice
+    assert max(i for i, code in enumerate(order) if code == HYNIX) < 6 + 3 + ksf.KIS_PARALLEL
+
+
+def test_the_back_turn_is_never_starved_by_front_calls():
+    """#1338 after FRONT_STREAK front grants in a row while the back waits, the back's oldest goes."""
+    async def run():
+        queue = ksf._Queue(1)
+        granted = []
+
+        async def take(name, turn):
+            await queue.acquire(turn)
+            granted.append(name)
+            await asyncio.sleep(0)
+            queue.release()
+
+        await queue.acquire(ksf._FRONT)
+        tasks = [asyncio.ensure_future(take("back", ksf._Turn(False)))]
+        tasks += [asyncio.ensure_future(take(f"front{i}", ksf._Turn(True))) for i in range(ksf.FRONT_STREAK + 2)]
+        await asyncio.sleep(0)
+        queue.release()
+        await asyncio.gather(*tasks)
+        return granted
+    granted = asyncio.run(run())
+    assert granted.index("back") == ksf.FRONT_STREAK
+    assert [name for name in granted if name != "back"] == [f"front{i}" for i in range(ksf.FRONT_STREAK + 2)]
+
+
+def test_a_cancelled_waiter_leaves_the_queue_and_never_keeps_a_slot():
+    """#1338 cancelled while queued: out of the queue; cancelled just after being handed a slot: passed on."""
+    async def run():
+        queue = ksf._Queue(1)
+        await queue.acquire(ksf._FRONT)
+        queued = asyncio.ensure_future(queue.acquire(ksf._Turn(False)))
+        handed = asyncio.ensure_future(queue.acquire(ksf._Turn(False)))
+        last = asyncio.ensure_future(queue.acquire(ksf._Turn(False)))
+        await asyncio.sleep(0)
+        queued.cancel()
+        await asyncio.sleep(0)
+        assert len(queue._waiting) == 2
+        queue.release()             # hands the slot to ``handed`` ...
+        handed.cancel()             # ... cancelled before it ran: the slot goes to ``last``
+        await asyncio.gather(queued, handed, return_exceptions=True)
+        await asyncio.wait_for(last, 1)
+        assert not queue._waiting and queue._free == 0
+        queue.release()
+        assert queue._free == 1
+    asyncio.run(run())

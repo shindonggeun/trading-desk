@@ -25,7 +25,6 @@ import argparse
 import asyncio
 import json
 import math
-import resource
 import secrets
 import statistics
 import threading
@@ -38,6 +37,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
+
+try:
+    import resource  # Unix only: the peak RSS is left out elsewhere
+except ImportError:
+    resource = None
 
 from desk import api, db, positioning, shared_cache
 from desk.auth import Auth
@@ -240,7 +244,7 @@ async def profile(samples: int = 5, origin_ms: float = 170.0, finra_status: int 
     return {"origin_ms": origin_ms, "finra_status": finra_status, "samples": samples,
             "parallel": parallel if parallel is not None else api.POSITIONING_PARALLEL,
             "cboe_mb": round(statistics.fmean(len(b) for b in sources.cboe.values()) / 1e6, 1),
-            "peak_rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
+            "peak_rss_mb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024) if resource else None,
             "paths": {p: {"p50_ms": round(statistics.median(v)), "p95_ms": round(_p(v, 0.95))}
                       for p, v in took.items()},
             "calls_per_sample": {p: {k: round(v / samples, 1) for k, v in sorted(c.items())}

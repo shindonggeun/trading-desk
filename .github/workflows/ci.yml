@@ -66,6 +66,8 @@ jobs:
             market-redis:
               - *ci
               - backend/pyproject.toml
+              - backend/requirements*.lock
+              - backend/install-locked.sh
               - backend/desk/api.py
               - backend/desk/market_bus.py
               - backend/desk/settings.py
@@ -86,6 +88,8 @@ jobs:
               - backend/backend.Dockerfile
               - backend/backend.Dockerfile.dockerignore
               - backend/pyproject.toml
+              - backend/requirements*.lock
+              - backend/install-locked.sh
               - frontend/frontend.Dockerfile
               - frontend/frontend.Dockerfile.dockerignore
               - frontend/package.json
@@ -135,15 +139,22 @@ jobs:
         id: py
         with:
           python-version: "3.12"
-      # 설치된 venv 를 통째로 캐시한다(키 = 파이썬 버전 + pyproject). 맞으면 설치를 건너뛴다.
+      # 설치된 venv 를 통째로 캐시한다(키 = 파이썬 버전 + pyproject + 잠금 파일 · 설치 스크립트). 맞으면 설치를 건너뛴다.
       # desk 는 편집 설치라 venv 가 작업 폴더를 가리킨다 — 코드가 바뀌어도 캐시를 다시 만들 필요가 없다
+      # #1301 이미지와 같은 잠금(requirements.lock 을 제약으로 만든 requirements-dev.lock)을 같은 스크립트로 해시 확인하며 설치한다
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: venv
         with:
           path: backend/.venv
-          key: venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('backend/pyproject.toml') }}
+          key: venv-lock-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('backend/pyproject.toml', 'backend/requirements*.lock', 'backend/install-locked.sh') }}
       - if: steps.venv.outputs.cache-hit != 'true'
-        run: python -m venv .venv && .venv/bin/pip install -q -e ".[dev]"
+        env:
+          PIP_QUIET: "1"
+        run: |
+          python -m venv .venv
+          PATH="$PWD/.venv/bin:$PATH" sh install-locked.sh requirements-dev.lock
+          .venv/bin/pip install --no-deps --no-build-isolation -e .
+          .venv/bin/pip check
       - run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - if: matrix.shard == 1
         run: ruff check desk tests
@@ -153,6 +164,18 @@ jobs:
           docker logs pg; exit 1
       # 워커마다 DB 를 따로 쓴다(tests/conftest.py pg_url). 느린 테스트 10개를 로그 끝에 남긴다
       - run: pytest -q -n auto --dist load --durations=10
+      # #1301 잠금 파일 기준 알려진 취약점(PyPI 권고 DB). 있으면 실패한다 — 잠금을 올려(bash scripts/lock-backend.sh
+      # --upgrade-package <이름>) 고치고, 고칠 버전이 없으면 이유를 적고 --ignore-vuln <ID> 를 여기에 더한다.
+      # TradingAgents(git)는 잠금 밖이라 보지 않는다. 도구는 시험 venv 와 섞지 않고 따로 설치한다(버전 고정)
+      - if: matrix.shard == 1
+        name: pip-audit (lock files)
+        env:
+          PIP_QUIET: "1"
+        run: |
+          python -m venv "$RUNNER_TEMP/pip-audit"
+          "$RUNNER_TEMP/pip-audit/bin/pip" install pip-audit==2.10.1
+          "$RUNNER_TEMP/pip-audit/bin/pip-audit" --strict --require-hashes --disable-pip \
+            -r requirements-build.lock -r requirements-dev.lock
 
   frontend:
     needs: changes
@@ -205,10 +228,16 @@ jobs:
         id: venv
         with:
           path: backend/.venv
-          key: market-redis-ubuntu24-venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('backend/pyproject.toml') }}
+          key: market-redis-ubuntu24-venv-lock-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('backend/pyproject.toml', 'backend/requirements*.lock', 'backend/install-locked.sh') }}
       - if: steps.venv.outputs.cache-hit != 'true'
         working-directory: backend
-        run: python -m venv .venv && .venv/bin/pip install -q -e ".[dev]"
+        env:
+          PIP_QUIET: "1"
+        run: |
+          python -m venv .venv
+          PATH="$PWD/.venv/bin:$PATH" sh install-locked.sh requirements-dev.lock
+          .venv/bin/pip install --no-deps --no-build-isolation -e .
+          .venv/bin/pip check
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"

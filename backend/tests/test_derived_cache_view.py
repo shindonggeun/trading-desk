@@ -518,6 +518,44 @@ def test_a_guests_yahoo_only_batch_reads_as_many_at_once_as_its_yahoo_bound():
     assert group_seen == prices.GUEST_YAHOO_PARALLEL and group.status_code == 200   # the candles gate: the watch group
 
 
+def test_a_guests_playbooks_batch_reads_its_quotes_in_one_broker_call():
+    """#1367 a guest's playbooks batch reads the quotes of the tickers it computes in one broker call
+    (desk.prices.PriceSource.prime) - 12 calls queued PRIVATE_BROKER_PARALLEL at a time beside their daily reads
+    took a cold 2.1 s - and its broker calls stay under that bound. The owner's reads as before (its source shares
+    the collector's quotes: one each, no batch); a warm batch calls nothing."""
+    from desk import prices
+    from tests.cold_burst_profile import FAVORITES, _Origin
+    from tests.owner_guest_batch_profile import desk
+
+    tickers = ",".join(FAVORITES[:12])
+    origin = _Origin(5)
+
+    async def calls(client) -> dict:
+        origin.calls.clear()
+        origin.broker_peak = origin.broker_candles_peak = 0
+        response = await client.get("/api/batch/playbooks", params={"tickers": tickers})
+        items = response.json()["items"]
+        assert response.status_code == 200 and len(items) == 12
+        assert not [t for t, item in items.items() if "error" in item]
+        return {k: v for k, v in origin.calls.items() if k.startswith("broker")}
+
+    async def run():
+        async with desk(origin, guests=1) as (owner, (guest,), reset):
+            reset()
+            seen = {"owner": await calls(owner), "owner_warm": await calls(owner)}
+            reset()
+            seen["guest"] = await calls(guest)
+            seen["guest_peak"] = origin.broker_candles_peak
+            seen["guest_warm"] = await calls(guest)
+            return seen
+
+    seen = asyncio.run(run())
+    assert seen["owner"] == {"broker_quote": 12, "broker_candles": 12}
+    assert seen["guest"] == {"broker_quotes": 1, "broker_candles": 12}
+    assert 1 < seen["guest_peak"] <= prices.PRIVATE_BROKER_PARALLEL
+    assert seen["owner_warm"] == seen["guest_warm"] == {}
+
+
 def test_a_guests_yahoo_reads_take_a_few_source_threads_and_the_owners_all_it_had():
     """#1335 security review: a guest's blocking Yahoo reads (any route: a single chart too) run on desk.pools.SOURCE
     beside the owner's - GUEST_YAHOO_PARALLEL at a time, so they never take its 14 threads; the owner's as before."""

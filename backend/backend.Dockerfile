@@ -2,7 +2,8 @@
 # trading-desk 백엔드 배포 이미지 (docs/deploy.md).
 #
 # 멀티 스테이지다. 빌드 agent 가 따로 없어 배포 호스트(backend-server, x86_64)에서 이 파일로 바로 빌드한다.
-#   build   — venv 에 의존성 설치. TradingAgents 를 git 커밋 SHA 로 받으므로 git 이 필요하다
+#   build   — venv 에 의존성 설치. 잠금 파일(해시)대로만 설치한다(#1301, install-locked.sh · docs/deploy.md 1-1).
+#             TradingAgents 는 git 커밋 SHA 로 받으므로 git 이 필요하다
 #   runtime — venv 만 복사한다. git · 컴파일러 · pip 캐시가 남지 않는다
 #
 # 베이스 태그는 정확한 버전으로 고정한다(latest · 3.12-slim 금지). 두 스테이지를 같이 올린다.
@@ -15,11 +16,13 @@ ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN python -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
 WORKDIR /src
-# 의존성 층을 소스와 갈라 둔다 — desk/ 만 바뀌면 TradingAgents · langchain 설치를 다시 하지 않는다
-COPY pyproject.toml ./
-RUN mkdir -p desk && touch desk/__init__.py && pip install . && pip uninstall -y trading-desk
+# 의존성 층을 소스와 갈라 둔다 — desk/ 만 바뀌면 TradingAgents · langchain 설치를 다시 하지 않는다.
+# 빌드할 때마다 PyPI 최신을 받지 않는다: 잠금의 버전 · 해시만 받고, 설치 결과가 잠금과 다르면 빌드가 멈춘다
+COPY pyproject.toml requirements-build.lock requirements.lock install-locked.sh ./
+RUN sh install-locked.sh requirements.lock
 COPY desk ./desk
-RUN pip install --no-deps .
+# pip check: pyproject 에 새 의존성 · 하한을 넣고 잠금을 다시 만들지 않았으면 여기서 실패한다
+RUN pip install --no-deps --no-build-isolation . && pip check
 
 FROM ${PYTHON_IMAGE}
 # root 로 돌리지 않는다. 쓰는 곳은 ~/.tradingagents(ChatGPT 로그인 · 리포트 · 캐시, compose 볼륨) 하나다.

@@ -23,6 +23,7 @@ python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"
 .venv/Scripts/python -m pytest tests/test_plan.py::test_levels_parsed_and_missing_ones_are_none -q  # 테스트 하나
 .venv/Scripts/uvicorn desk.api:create_app --factory --reload --port 8000           # 앱은 팩토리로만 만든다
 .venv/Scripts/python -m desk.cli create-user <이메일>                                  # 로그인 계정 (가입 API 없음)
+bash scripts/lock-backend.sh   # pyproject · TradingAgents SHA 를 바꾸면 잠금(backend/requirements*.lock)을 다시 만든다 — 이미지 · CI 는 잠금으로만 설치 (docs/deploy.md 1-1)
 
 # frontend
 cd frontend

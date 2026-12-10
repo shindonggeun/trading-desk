@@ -297,7 +297,8 @@ for labels in '[]' '["backend-api"]' '["backend-collector"]' '["backend-analyst"
     grep -qF '#31:' "$tmp/stderr"
   done
   for path in backend/desk/settings.py backend/desk/db.py backend/desk/roles.py backend/desk/api.py \
-    backend/pyproject.toml backend/backend.Dockerfile backend/docker-compose-backend.yml; do
+    backend/pyproject.toml backend/requirements.lock backend/install-locked.sh backend/backend.Dockerfile \
+    backend/docker-compose-backend.yml; do
     new_case
     change "$path"
     pr "$commit" "$commit" 32 "$labels"

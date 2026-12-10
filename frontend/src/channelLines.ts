@@ -1,8 +1,7 @@
 import type { ChannelState, LineBreakRate, LineRate, LinesReport, LineTf, ParallelChannel, ShortTrendline } from "./types";
 
-/** #612 평행 채널 · 짧은 추세선(#611)을 그리는 시간봉 — 차트 주기 이름 그대로(60m · 240m) */
-export const LINE_TFS: readonly LineTf[] = ["5m", "15m", "60m", "240m", "1d"];
-export const isLineTf = (iv: string): iv is LineTf => (LINE_TFS as readonly string[]).includes(iv);
+// #1342 선 시간봉 목록은 lineTfs.ts(경로 진입 미리 받기가 무거운 선 코드 없이 쓴다)
+export { isLineTf, LINE_TFS } from "./lineTfs";
 export const TF_KO: Record<string, string> = { "5m": "5분봉", "15m": "15분봉", "60m": "1시간봉", "240m": "4시간봉", "1d": "일봉" };
 export const DIR_KO: Record<ParallelChannel["direction"], string> = { up: "상승", down: "하락", flat: "횡보" };
 export const CHANNEL_STATE_KO: Record<ChannelState, string> = {

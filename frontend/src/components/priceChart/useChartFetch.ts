@@ -6,7 +6,7 @@ import { usePoll } from "../../poll";
 import { sameTicker } from "../../ticker";
 import { beginnerLines } from "../../chartRead";
 import { loadChartFills } from "../../chartFills";
-import { INTRADAY, type ChartCtxProps } from "./model";
+import { candleIndicators, INTRADAY, levelsWanted, linesWanted, type ChartCtxProps } from "./model";
 import type { useChartLayers } from "./useChartLayers";
 import type { useReadingState } from "./useReadingState";
 import type { useChartFeeds } from "./useChartFeeds";
@@ -20,7 +20,8 @@ export function useChartFetch(c: Ctx) {
   const { wantSr, mode, show, nowSr, setSrFailed, ticker, setNowSr, setGapRep, setGapPick, alertFrame, interval, setLinesRep, setLinePick, linesRep, drawn, beginner, readMarks, quietReload, times, keepView, setCandles, setFailed, wanted, loadingOlder, refreshed, setFills } = c;
   useEffect(() => {
     // #466 갭 상자는 분석 당시 레벨(plan 모드)이 아니라 지금 레벨 응답의 gaps 를 쓴다
-    if (!((wantSr && mode === "now") || show.gaps) || nowSr) return;
+    // #1342 요청 조건 · 쿼리는 경로 진입 미리 받기(chartPrefetch.ts)와 같은 함수로 만든다 — 첫 호출이 미리 받은 응답을 이어받게
+    if (!levelsWanted(show, mode) || nowSr) return;
     let live = true;
     setSrFailed(false);
     api.levels(ticker).then((v) => live && setNowSr(v)).catch(() => live && setSrFailed(true));
@@ -43,7 +44,7 @@ export function useChartFetch(c: Ctx) {
   // #612 평행 채널 · 짧은 추세선 — 분봉은 1분마다 다시 받는다(서버는 같은 마지막 봉 · 종가면 다시 계산하지 않는다).
   // DEV 에서 API 가 없으면(#611 전) 그린 봉으로 만든 가짜를 쓴다
   // The general 2h channel feed uses a different candle path from the confirmed alert chart.
-  const wantLines = !alertFrame && (show.chan || show.ltrend || (show.long && interval === "1d")) && isLineTf(interval);
+  const wantLines = linesWanted(show, interval, alertFrame);
   useEffect(() => {
     setLinesRep(null);
     setLinePick(null);
@@ -74,8 +75,7 @@ export function useChartFetch(c: Ctx) {
     quietReload.current = false;
     setFailed(false);
     api
-      .candles(ticker, interval, wanted,
-        [...(show.rsi ? ["rsi"] : []), ...(show.stoch ? ["stoch"] : []), ...(show.bb ? ["bb20"] : [])], alertFrame)
+      .candles(ticker, interval, wanted, candleIndicators(show), alertFrame)
       .then((c) => {
         if (!live) return;
         if (alertFrame && (c.interval !== interval || !sameTicker(ticker, c.ticker))) setFailed(true);

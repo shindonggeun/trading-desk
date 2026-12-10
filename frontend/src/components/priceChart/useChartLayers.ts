@@ -18,7 +18,7 @@ import type {
   VolumeProfile,
 } from "../../types";
 import { PROJECTION_HORIZON } from "../chartProjection";
-import { Show, US_TICKER, Preset, OVERLAYS, applyPreset, NEAR_LEVELS, BEGINNER_MA, savePrefs, SrMode, Hover, type ChartCtxProps, patternKey } from "./model";
+import { Show, US_TICKER, Preset, OVERLAYS, applyPreset, NEAR_LEVELS, BEGINNER_MA, savePrefs, srWanted, SrMode, Hover, type ChartCtxProps, patternKey } from "./model";
 import type { useReadingState } from "./useReadingState";
 
 type Ctx = Pick<ChartCtxProps, "plan" | "onTrendPick" | "trendPick" | "ticker" | "onIntervalChange"> &
@@ -107,7 +107,7 @@ export function useChartLayers(c: Ctx) {
   const fib: Fibonacci | null = show.fib ? srSource?.fibonacci ?? null : null;
   // 매물대(#108) — 지지 · 저항과 같은 출처, 거래량이 없는 지수 · 옛 분석은 없다
   const vp: VolumeProfile | null = show.vp && srSource?.volume_profile?.bins.length ? srSource.volume_profile : null;
-  const wantSr = show.sr || show.trend || show.pattern || show.fib || show.vp;
+  const wantSr = srWanted(show);
   // 분석 당시 값이면 "지금" 이라 하지 않는다 — 선은 오늘까지 그어도 거리 · 상태는 그때 기준
   const when = mode === "plan" ? "분석 당시" : "지금";
   const [trendDrawn, setTrendDrawn] = useState<{ line: Trendline; series: ISeriesApi<"Line">; base: string; alive: { current: boolean } }[]>([]);

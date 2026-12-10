@@ -6,6 +6,7 @@ import KrStockScreen from "../components/KrStockScreen";
 import { isKrStock } from "../krStock";
 import { navigation } from "../nav";
 import type { Interval } from "../components/PriceChart";
+import { askedInterval } from "../components/priceChart/prefs";
 import { sameTicker } from "../ticker";
 import type { Plan, Run } from "../types";
 import { isFullRun, statusOnlyNotice } from "../runRead";
@@ -13,7 +14,6 @@ import { useRunRead } from "../useRunRead";
 
 const PriceChart = lazy(() => import("../components/PriceChart"));
 
-const INTERVALS: Interval[] = ["5m", "15m", "30m", "60m", "240m", "1d", "1w", "1M", "1y"];
 
 function today(): string {
   const d = new Date();
@@ -36,7 +36,7 @@ function researchDate(ticker: string, interval: Interval | undefined, raw: strin
 export default function ChartView({ ticker, query }: { ticker: string; query: URLSearchParams }) {
   const runId = query.get("run");
   const iv = query.get("interval");
-  const interval = INTERVALS.includes(iv as Interval) ? (iv as Interval) : undefined;
+  const interval = askedInterval(iv);   // #1342 경로 진입 미리 받기(chartPrefetch.ts)와 같은 함수
   const signalDate = runId ? null : researchDate(ticker, interval, query.get("signalDate"));
   const { response, error } = useRunRead(runId);
   const run = response && isFullRun(response) ? response : null;

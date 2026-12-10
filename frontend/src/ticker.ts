@@ -40,3 +40,10 @@ export function findTicker<T extends { ticker: string }>(list: readonly T[], tic
   const t = (ticker ?? "").trim().toUpperCase();
   return list.find((x) => x.ticker === t) ?? list.find((x) => sameTicker(x.ticker, t));
 }
+
+/** #1342 국장 종목(맨 코드 · .KS · .KQ) — krStock.ts 의 isKrStock 과 같은 판정(krStock.test.mjs 가 맞춰 본다).
+ * 차트 주소 미리 받기가 무거운 국장 계산 코드 없이 쓴다 */
+export function isKrxTicker(ticker: string): boolean {
+  const t = norm(ticker);
+  return KR_CODE.test(t) || KR_SUFFIXED.test(t);
+}

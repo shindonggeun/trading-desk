@@ -4,7 +4,7 @@ import { api, type Candles, type OscillatorView, type ReviewRow } from "../../ap
 import { type LinePick } from "../ChannelLineCard";
 import type { GapReport, LinesReport, OpenGap } from "../../types";
 import { type DrawingQuote } from "../ChartDrawingPanel";
-import { CONFIG, MAX_BARS, Drawn, type ChartCtxProps } from "./model";
+import { barsWanted, Drawn, type ChartCtxProps } from "./model";
 import type { useReadingState } from "./useReadingState";
 
 type Ctx = Pick<ChartCtxProps, "ticker"> &
@@ -31,7 +31,7 @@ export function useChartFeeds(c: Ctx) {
   const olderKeyRef = useRef(olderKey);
   olderKeyRef.current = olderKey;
   const times = older.key === olderKey ? older.times : 1;
-  const wanted = Math.min(CONFIG[interval].count * times, MAX_BARS);
+  const wanted = barsWanted(interval, times);   // #1342 경로 진입 미리 받기(chartPrefetch.ts)와 같은 함수
   // 더 받은 뒤 새 차트에서 보던 자리를 지키려고: 받기 전 보이던 논리 범위와 봉 수
   const keepView = useRef<{ from: number; to: number; bars: number } | null>(null);
   // #654 실시간 값이 오래 끊겼다 돌아오면 봉을 다시 받는다 — 지우지 않고 받은 뒤 갈아 끼운다

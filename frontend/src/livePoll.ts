@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { latencyMode, recordRest, recordStream, type LatencyStamp } from "./marketLatency";
 import { lastMessage, streamConnected, streamCovers, streamOpenedAt, useMarketStream, type StreamChannel, type StreamMessage } from "./marketStream";
 import { pending, remember, replayOver, type Applied } from "./liveReplay";
-import { pollRestAt, pushPollData, usePoll, type PollOptions, type PollSnapshot } from "./poll";
+import { pollRestFrom, pushPollData, usePoll, type PollOptions, type PollSnapshot } from "./poll";
 
 /**
  * #764 폴링 + 실시간 스트림. usePoll 과 같게 부르고, live 에 이 요청이 덮는 스트림 채널 · 키와
@@ -32,16 +32,16 @@ export type LiveSpec<T> = {
   received?: (data: T | undefined, m: StreamMessage) => boolean;
 };
 
-/** #1308 연결을 열기 전 이 안에 끝난 REST 는 그 연결이 이어 받는다고 본다 — 첫 진입은 구독을 모으는 0.3초(marketStream
- *  REOPEN_DEBOUNCE_MS) 뒤에 연결이 열린다. 끊겼다 다시 여는 것은 백오프가 1.5초 이상이라 이 안에 들지 않는다 */
+/** #1308 연결을 열기 전 이 안에 보낸 REST 는 그 연결이 이어 받는다고 본다 — 첫 진입은 구독을 모으는 0.3초(marketStream
+ *  REOPEN_DEBOUNCE_MS) 뒤에 연결이 열린다. 끊겼다 다시 여는 것은 백오프가 1.5초 이상이고 그 REST 는 끊긴 때 보내므로 들지 않는다 */
 export const LIVE_REREAD_GRACE_MS = 1000;
 
-/** #1308 live 가 됐을 때 다시 읽지 않아도 되나 — live 를 잃은 뒤(downAt) 새로 연 연결이고, 마지막 REST(restAt)가 그 연결을
- *  연 뒤(탭 복귀: 연결을 먼저 연다)나 연 직전 LIVE_REREAD_GRACE_MS 안(첫 진입)에 끝났다. 그 틈에 난 알림(스냅숏 없음)은
- *  reconcileMs 맞춤이 채운다. 같은 연결이 degraded · 무소식에서 돌아온 것이나 REST 가 더 전에 끝난 것(끊긴 동안 받은 값)은
- *  그대로 다시 읽는다 */
-export function skipReread(restAt: number, openedAt: number | null, downAt: number): boolean {
-  return openedAt != null && openedAt >= downAt && restAt > 0 && restAt >= openedAt - LIVE_REREAD_GRACE_MS;
+/** #1308 live 가 됐을 때 다시 읽지 않아도 되나 — live 를 잃은 뒤(downAt) 새로 연 연결이고, 마지막 REST 를 보낸 시각(restFrom)이
+ *  그 연결을 연 뒤(탭 복귀: 연결을 먼저 연다)나 연 직전 LIVE_REREAD_GRACE_MS 안(첫 진입)이다. 그 틈(최대 1초 + 연결 지연)에 난
+ *  알림(스냅숏 없음)은 reconcileMs(5분) 맞춤이 채운다. 같은 연결이 degraded · 무소식에서 돌아온 것이나 REST 를 더 전에 보낸 것
+ *  (끊긴 동안 받은 값)은 그대로 다시 읽는다 */
+export function skipReread(restFrom: number, openedAt: number | null, downAt: number): boolean {
+  return openedAt != null && openedAt >= downAt && restFrom > 0 && restFrom >= openedAt - LIVE_REREAD_GRACE_MS;
 }
 
 export function useLivePoll<T>(
@@ -121,7 +121,7 @@ export function useLivePoll<T>(
     let downAt = same ? was.current!.downAt : Date.now();
     if (same && was.current!.live !== isLive) {
       const firstLive = isLive && !once && liveRef.current?.keys != null;
-      if (!firstLive && !(isLive && skipReread(pollRestAt(key!), streamOpenedAt(), downAt))) refresh(true);
+      if (!firstLive && !(isLive && skipReread(pollRestFrom(key!), streamOpenedAt(), downAt))) refresh(true);
       if (!isLive) downAt = Date.now();
     }
     was.current = { key, live: isLive, once: once || isLive, downAt };

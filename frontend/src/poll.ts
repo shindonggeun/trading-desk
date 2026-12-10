@@ -55,6 +55,8 @@ type Entry<T> = {
   missed: boolean;
   /** #764 마지막으로 REST 로 받은 시각 */
   restAt: number;
+  /** #1308 그 REST 를 보낸 시각 */
+  restFrom: number;
 };
 
 const entries = new Map<string, Entry<unknown>>();
@@ -106,6 +108,7 @@ function run(e: Entry<unknown>, force = false) {
       }
       e.fails = 0;
       e.restAt = Date.now();
+      e.restFrom = startedAt;
       e.snap = { data, error: null, at: Date.now(), failing: false };
       for (const s of [...e.subs]) { s.opts.current.onData?.(data, { startedAt }); s.set(e.snap); }
     },
@@ -148,7 +151,7 @@ export function usePoll<T>(key: string | null, fetch: () => Promise<T>, ms: numb
     let e = entries.get(key) as Entry<T> | undefined;
     const fresh = !e;
     if (!e) {
-      e = { subs: new Set(), snap: { data: undefined, error: null, at: null, failing: false }, inflight: false, fails: 0, missed: false, restAt: 0 };
+      e = { subs: new Set(), snap: { data: undefined, error: null, at: null, failing: false }, inflight: false, fails: 0, missed: false, restAt: 0, restFrom: 0 };
       entries.set(key, e as Entry<unknown>);
     }
     const sub: Sub<T> = { fetch: fetchRef, opts: optsRef, ms, set: setSnap };
@@ -197,9 +200,9 @@ export function usePoll<T>(key: string | null, fetch: () => Promise<T>, ms: numb
   return { ...snap, refresh };
 }
 
-/** #1308 key 를 마지막으로 REST 로 받은 시각(ms, 스트림이 밀어 넣은 값은 세지 않는다). 받은 적 없으면 0 */
-export function pollRestAt(key: string): number {
-  return entries.get(key)?.restAt ?? 0;
+/** #1308 key 를 마지막으로 성공한 REST 를 보낸 시각(ms, 스트림이 밀어 넣은 값은 세지 않는다). 받은 적 없으면 0 */
+export function pollRestFrom(key: string): number {
+  return entries.get(key)?.restFrom ?? 0;
 }
 
 /**

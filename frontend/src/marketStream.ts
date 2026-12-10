@@ -229,9 +229,10 @@ function wantOpen(): void {
 }
 
 if (typeof document !== "undefined") {
-  // #1308 탭 가시성은 구독 모음을 바꾸지 않는다 — 모으지 않고 바로. 다시 보일 때 연결이 폴링의 밀린 차례(poll.ts)보다
+  // #1308 다시 보일 때는 모으지 않고 바로 연다. 다시 보일 때 연결이 폴링의 밀린 차례(poll.ts)보다
   // 먼저 열려야 그 REST 가 연결 뒤에 끝나고, live 전환의 다시 읽기를 건너뛸 수 있다(livePoll.ts)
-  document.addEventListener("visibilitychange", () => { if (typeof window !== "undefined") sync(); });
+  // 숨길 때는 그대로 모은다 — 0.3초 안에 돌아오면 닫지 않는다
+  document.addEventListener("visibilitychange", () => { if (typeof window !== "undefined") (hidden() ? wantOpen() : sync()); });
 }
 
 /** 그 채널(과 키)이 지금 스트림으로 오고 있나 — 폴링을 쉬어도 되나 */

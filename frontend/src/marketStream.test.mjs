@@ -116,10 +116,26 @@ test("#1308 a visible tab reopens the stream at once (no gathering pause) and st
   assert.equal(connections.length, 1);
   document.visibilityState = "hidden";
   document.dispatchEvent(new Event("visibilitychange"));
-  assert.equal(connections[0].closed, true, "hidden: closed without waiting");
+  assert.equal(connections[0].closed, false, "hidden: gathered for 0.3s (a quick return keeps the connection)");
+  t.mock.timers.tick(300);
+  assert.equal(connections[0].closed, true);
   assert.equal(streamOpenedAt(), null);
   document.visibilityState = "visible";
   document.dispatchEvent(new Event("visibilitychange"));
   assert.equal(connections.length, 2, "visible: reopened in the same task, before any timer");
   assert.equal(typeof streamOpenedAt(), "number");
+});
+
+test("#1308 hidden and back within 0.3s keeps the same connection", async (t) => {
+  const { connections, subscribe } = await fixture(t);
+  t.after(subscribe("alert", [], () => {}));
+  t.mock.timers.tick(300);
+  document.visibilityState = "hidden";
+  document.dispatchEvent(new Event("visibilitychange"));
+  t.mock.timers.tick(100);
+  document.visibilityState = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  t.mock.timers.tick(1000);
+  assert.equal(connections.length, 1);
+  assert.equal(connections[0].closed, false);
 });

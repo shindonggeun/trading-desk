@@ -91,7 +91,7 @@ try {
     assert.equal(await live(page, "/api/stream/market"), 1);
 
     await setVisibility(page, "hidden");
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(800);   // the market stream gathers the hide for 0.3s
     assert.equal(await live(page, "/api/portfolio/stream"), 0, "hidden: the portfolio stream is closed");
     assert.equal(await live(page, "/api/stream/market"), 0, "hidden: the market stream is closed");
     const portfolioMade = await made(page, "/api/portfolio/stream");
@@ -105,7 +105,7 @@ try {
     assert.equal(count(reads, "/api/alerts/today"), alertsBefore + 1, "tab return reads today's alerts once");
     await page.close();
   }
-  // 실시간 차트(#/live): 숨기면 닫고, 보이면 다시 열고 빈 구간을 한 번 채운다
+  // 실시간 차트(#/live): 숨기면 닫고, 보이면 다시 연다
   {
     const { page, reads } = await open("#/live?t=TSLA");
     await page.waitForFunction(() => window.__streams.some((s) => s.path === "/api/live/stream"), null, { timeout: 15_000 });
@@ -118,7 +118,8 @@ try {
     await setVisibility(page, "visible");
     await page.waitForTimeout(1_000);
     assert.equal(await live(page, "/api/live/stream"), 1, "visible: the live chart stream is open again");
-    assert.equal(count(reads, "/api/candles"), candles + 1, "visible: the minutes in between are read once");
+    // 2분 안에 돌아오면 흐름 한 프레임(최근 1분봉 3개)이 빈 구간을 덮는다 — 봉을 다시 읽지 않는다(오래 숨었을 때의 refill 은 LiveChart)
+    assert.equal(count(reads, "/api/candles"), candles, "a short hide reads no candles again");
     await page.close();
   }
   console.log("sse-pause: ok");

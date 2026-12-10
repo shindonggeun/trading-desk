@@ -86,6 +86,7 @@ export function followSse({ url, onMessage, onState, check }: SseFollow, env: Ss
     else if (source === null) open();
   };
   doc.addEventListener("visibilitychange", onVisibility);
+  if (hidden()) onState("paused");   // 가려진 채 시작 — 보일 때 열고, 그 사이 빠진 것을 화면이 채우게(LiveChart refill)
   open();
   return () => {
     stopped = true;

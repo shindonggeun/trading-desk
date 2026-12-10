@@ -59,8 +59,11 @@ test("hidden closes the stream as paused; visible opens one new stream", (t) => 
 test("a tab that starts hidden opens nothing until it is shown", (t) => {
   const f = fixture(t, { visibility: "hidden" });
   assert.equal(f.sources.length, 0);
+  assert.deepEqual(f.states, ["paused"], "the screen learns it started paused (LiveChart refills on return)");
   f.show("visible");
   assert.equal(f.sources.length, 1);
+  f.sources[0].open();
+  assert.deepEqual(f.states, ["paused", "live"]);
   f.stop();
 });
 

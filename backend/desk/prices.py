@@ -59,6 +59,10 @@ CANDLE_TTL_SEC = 30.0
 # from another key (a KRX minute chart's 1m tail) are never old ones kept as new. Background reads run
 # REFRESH_PARALLEL at a time; a caller that would wait for one still in that queue reads at once instead.
 STALE_OK: ContextVar[float] = ContextVar("desk_prices_stale_ok", default=0.0)
+# #858 one request's failed bar reads (family_key -> the error), when the request keeps them (desk.api's batch): an
+# ask of a family that failed earlier in the same request takes that error instead of reading again - the batch
+# reads its frames ahead, and an item that came after a failed read-ahead read would otherwise ask the source twice
+FAILED_READS: ContextVar[dict | None] = ContextVar("desk_prices_failed_reads", default=None)
 REFRESH_PARALLEL = 4
 # #874 a fresh entry read in the last fifth of its TTL answers at once and is read again in the background (the
 # REFRESH_PARALLEL gate, as a stale one): a page polling the bars every half TTL or so never meets an expired one.
@@ -725,9 +729,17 @@ class PriceSource:
             pending = None
         if pending is not None and self._widths.get(pending, 0) < count:
             pending = None           # #874 a narrower read under way: this one reads wider (and the family's next)
+        failed = FAILED_READS.get()
         if pending is None:
+            if failed is not None and key in failed:
+                raise failed[key]
             pending = self._start(key, width, self._fetch_candles(ticker, interval, width, indicators, key, ttl))
-        got = await asyncio.shield(pending)
+        try:
+            got = await asyncio.shield(pending)
+        except Exception as exc:
+            if failed is not None and not pending.cancelled():
+                failed[key] = exc
+            raise
         if not got["bars"]:
             kept = self._candles.get(key)
             if kept and kept[3] >= count and kept[1].get("bars"):

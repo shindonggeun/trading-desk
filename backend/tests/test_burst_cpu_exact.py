@@ -87,13 +87,14 @@ def test_the_band_spread_is_pstdev_to_the_last_bit():
 
 
 def test_a_band_with_a_nan_takes_pstdev_window_by_window():
-    """Not all finite: pstdev's own path, so the same answer or the same error as before."""
+    """Not all finite: pstdev's own path, so the same answer or the same error as before (its type differs by Python
+    version: AttributeError on 3.12, ValueError on 3.13)."""
     values = [1.0, 2.0, float("nan"), 4.0, 5.0, 6.0]
-    with pytest.raises(ValueError) as old:
+    with pytest.raises(Exception) as old:
         [statistics.pstdev(values[i - 1:i + 1]) for i in range(1, len(values))]
-    with pytest.raises(ValueError) as new:
+    with pytest.raises(Exception) as new:
         weekly_map.rolling_pstdev(values, 2)
-    assert str(new.value) == str(old.value)
+    assert type(new.value) is type(old.value) and str(new.value) == str(old.value)
     assert weekly_map.rolling_pstdev(values[3:], 2) == [None, statistics.pstdev([4.0, 5.0]),
                                                         statistics.pstdev([5.0, 6.0])]
 

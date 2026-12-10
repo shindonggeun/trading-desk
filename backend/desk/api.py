@@ -165,6 +165,7 @@ from .owner_attestation import TossAttestationStore, TossSource
 from .portfolio import Portfolio
 from .prices import (
     BROKER_MAX_COUNT,
+    FAILED_READS,
     INTERVALS,
     PriceSource,
     ViewPrices,
@@ -215,8 +216,15 @@ BATCH_PARALLEL_BARS = 8  # bars (candles · estimate-candles) are light and cach
 # bundle's 72 reads - 9 rounds, p95 1.66 s; 12: 1.13 s; 16 with 20 source threads: 1.00 s, but then the bars and
 # the levels hold every Yahoo permit and the quote board waits). (The estimated bars still read their daily
 # closes on the default executor: as before.)
+# #858 since then it holds only the candles items with a broker (Toss) read in them: the Yahoo-only ones wait under
+# BATCH_READ_AHEAD instead, with the levels' / playbooks' / projections' read-ahead
 BATCH_PARALLEL_CANDLES = 12
 BATCH_PARALLEL_TOSS_DAILY = 6  # short daily reads can wait for Toss independently of Yahoo
+# #858 Yahoo bar reads the batch asks without a kind's gate (read-ahead, Yahoo-only candles), at once for the whole
+# app: three SOURCE poolfuls, so a page's own read (a chart) queues behind at most ~3 rounds of them - about what the
+# kinds' gates let queue before (candles 12, levels / playbooks / projections 4 items of 2 reads each: ~36). The
+# cold dashboard (tests/cold_burst_profile.py) measured the same at 28, 42 and 70 (batch p95 1,012 / 982 / 971 ms)
+BATCH_READ_AHEAD = 3 * pools.SOURCE_WORKERS
 # #858 batch items worked on at once for the whole app, over the kinds' own gates: in the dashboard's first-look
 # burst their thread work (Yahoo reads and parsing, levels) took every thread of the loop's default executor (20 at
 # 16 CPUs) and every other route's to_thread queued behind it (a chart, the paper desk: 2-3 s). Measured on a cold
@@ -3866,6 +3874,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     toss_daily_gate = asyncio.Semaphore(BATCH_PARALLEL_TOSS_DAILY)
     screen_gate = asyncio.Semaphore(SCREEN_PARALLEL)     # #858 over the kinds' gates (taken last)
     ahead_reads: set[asyncio.Future] = set()
+    ahead_gate = asyncio.Semaphore(BATCH_READ_AHEAD)
+
+    async def yahoo_ahead(ticker: str, interval: str, count: int) -> None:
+        async with ahead_gate:
+            await prices.candles(ticker, interval, count)
 
     def yahoo_only(ticker: str, interval: str, count: int) -> bool:
         """#858 ``count`` bars of ``ticker`` read from Yahoo alone: no broker (Toss) read in them - neither the broker
@@ -3888,7 +3901,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         nothing now, as before); a levels ticker's horizon frame unless this process holds its levels, and the swing
         frame unless its gaps are fresh (the handler reads it for them then). The levels' shared tier is not asked:
         one held there but not here has its bars read ahead (a read already cached in desk.prices costs nothing). A
-        KRX minute frame (its Toss tail) is left to its item. A read that fails here is asked once more by its item."""
+        KRX minute frame (its Toss tail) is left to its item. A read that fails here gives its item the same error
+        (desk.prices.FAILED_READS), not a second read. The Yahoo reads wait under BATCH_READ_AHEAD for the whole app."""
         if kind not in ("levels", "playbooks", "projection") or (horizon is not None
                                                                  and horizon not in horizons.HORIZONS):
             return
@@ -3912,12 +3926,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         async def read(ticker: str, wanted: list[horizons.Horizon]) -> None:
             reads = []
-            for frame in wanted:
-                for interval, count in ((frame.primary, frame.primary_bars), (frame.secondary, frame.secondary_bars)):
-                    if yahoo_only(ticker, interval, count):
-                        reads.append(prices.candles(ticker, interval, count))
-                    elif interval == "1d" and family_key(ticker, interval, count)[2] == "broker":
-                        reads.append(toss_daily(ticker, count))
+            bars = dict.fromkeys((interval, count) for frame in wanted        # one read a family
+                                 for interval, count in ((frame.primary, frame.primary_bars),
+                                                         (frame.secondary, frame.secondary_bars)))
+            for interval, count in bars:
+                if yahoo_only(ticker, interval, count):
+                    reads.append(yahoo_ahead(ticker, interval, count))
+                elif interval == "1d" and family_key(ticker, interval, count)[2] == "broker":
+                    reads.append(toss_daily(ticker, count))
             await asyncio.gather(*reads, return_exceptions=True)
 
         def settled(task: asyncio.Future) -> None:
@@ -3971,18 +3987,20 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                       and getattr(getattr(prices, "broker", None), "name", None) == "toss")
 
         stale = BATCH_STALE_SEC if kind == "candles" else 0.0
+        # #858 a read that failed in this request answers its family's later asks here with the same error
+        FAILED_READS.set({})
         read_ahead(kind, names, horizon)       # #858 the frame bars of every item at once, not a gate's round at a time
 
         def item_gate_of(ticker: str):
             if toss_daily and not off_broker(ticker):
                 return toss_daily_gate
             if kind == "candles":
-                # #858 bars read from Yahoo alone wait for SOURCE's threads and the Yahoo permits, not for this
+                # #858 bars read from Yahoo alone wait under BATCH_READ_AHEAD with the read-ahead, not for this
                 # gate's rounds: gated 12 at a time, a cold first look's later rounds queued again behind every
                 # read the other batches had asked meanwhile (the 24 favourites' sparks ~1 s)
                 with suppress(ValueError):
                     if yahoo_only(resolve_ticker(ticker)[0], interval or "1d", count):
-                        return nullcontext()
+                        return ahead_gate
             return gate
 
         async def one(ticker: str) -> tuple[str, dict]:

@@ -1,5 +1,5 @@
 """What holds the event loop thread during the screens' cold bursts (#1337's remaining gap, #1359 · #1360).
-From backend: python -m tests.loop_profile [--scenario chart-read dashboard lines weekly flow-board]
+From backend: python -m tests.loop_profile [--scenario chart-read dashboard lines lines-mixed weekly flow-board]
 
 gc_profile's app (role api, temporary SQLite, cold_burst_profile's synthetic origins ``--origin-ms`` late, every
 other network call refused, the heavy imports preloaded and frozen as an all / analyst process does). Each
@@ -15,7 +15,12 @@ Instruments:
   place (``module.py:line function``, the innermost frame of this package and the innermost frame under it, as
   desk.loop_lag names them) and the other threads that were running Python then (a guess from their innermost
   frame). Each sample is weighted by the time to the next one;
-- ``gc.callbacks``: each collection's start and length.
+- ``gc.callbacks``: each collection's start and length;
+- the loop thread's run-queue wait (Linux schedstat: runnable, no CPU) and the process's CPU time per burst;
+- every ``Thread.start`` during a burst (``thread_starts``): on the loop thread or not, how long, which class.
+
+``lines-mixed`` adds the sync ``def`` routes (``SYNC_PATHS``, anyio's worker threads) to the lines burst;
+``--anyio-idle`` pauses before each burst with anyio's idle-worker expiry shortened to half the pause.
 
 Per scenario: the heartbeat's longest gap, /api/health, the burst's wall time, the callbacks over ``--slow-ms``
 and the functions inside them, what filled the heartbeat gaps over 20 ms (``gap_functions``: the loop's place;
@@ -59,6 +64,8 @@ from tests.gc_profile import _LeanOrigin
 from tests.screen_cache_benchmark import _block_network, _isolated_app_state, _settings
 
 USER = "loop-profile@example.test"
+# sync ``def`` routes a screen asks beside its async ones (run on anyio's worker threads)
+SYNC_PATHS = ("/api/auth/me", "/api/config", "/api/status", "/api/runs")
 _PACKAGE = os.path.dirname(os.path.abspath(api.__file__))
 
 
@@ -69,6 +76,11 @@ def _requests(scenario: str, n: int, burst: int) -> list[tuple[str, dict]]:
         return [("/api/chart-read", {"ticker": t}) for t in tickers]
     if scenario == "lines":
         return [("/api/lines", {"ticker": t, "tf": tf}) for t in tickers for tf in ("5m", "1d")]
+    if scenario == "lines-mixed":
+        # #1360 follow-up: the lines screen's burst beside the sync ``def`` routes a screen also asks (anyio's
+        # worker threads, not this package's pools)
+        lines = [("/api/lines", {"ticker": t, "tf": tf}) for t in tickers for tf in ("5m", "1d")]
+        return lines + [(p, {}) for p in SYNC_PATHS for _ in range(2)]
     if scenario == "weekly":
         return [("/api/market/weekly", {"symbol": t}) for t in tickers]
     if scenario == "flow-board":
@@ -94,6 +106,16 @@ async def _heartbeat(stop: asyncio.Event, gaps: list[float], spans: list[tuple[f
         gaps.append((now - last) * 1000)
         spans.append((last, now))
         last = now
+
+
+def _sched(tid: int) -> tuple[float, float]:
+    """A thread's (ms on a CPU, ms runnable but waiting for one) from Linux schedstat; zeros elsewhere."""
+    try:
+        with open(f"/proc/self/task/{tid}/schedstat") as f:
+            run, wait, _n = f.read().split()
+        return int(run) / 1e6, int(wait) / 1e6
+    except (OSError, ValueError):
+        return 0.0, 0.0
 
 
 def _site(frame) -> str:
@@ -164,6 +186,44 @@ class _Sampler:
     def __exit__(self, *_exc) -> None:
         self._stop.set()
         self._thread.join()
+
+
+class _Starts:
+    """Every ``Thread.start`` while a burst runs: which thread started it (the loop's or another), how long the
+    call held its caller, and the new thread's class and name prefix."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[bool, float, str]] = []    # (on the loop thread, ms, "Class name-prefix")
+        self.loop_tid = 0
+        self.on = False
+
+    def install(self, stack: ExitStack) -> None:
+        original = threading.Thread.start
+        me = self
+
+        def start(thread):
+            if not me.on:
+                return original(thread)
+            at = time.perf_counter()
+            try:
+                return original(thread)
+            finally:
+                kind = f"{type(thread).__name__} {thread.name.rsplit('-', 1)[0].rstrip('_0123456789')}"
+                me.rows.append((threading.get_ident() == me.loop_tid, (time.perf_counter() - at) * 1000, kind))
+
+        stack.enter_context(patch.object(threading.Thread, "start", start))
+
+    def report(self) -> dict:
+        by: dict[tuple[bool, str], list[float]] = defaultdict(list)
+        for on_loop, ms, kind in self.rows:
+            by[(on_loop, kind)].append(ms)
+        return {"on_loop": sum(1 for r in self.rows if r[0]),
+                "on_loop_ms": round(sum(r[1] for r in self.rows if r[0]), 1),
+                "by_kind": [{"loop": k[0], "kind": k[1], "count": len(v), "max_ms": round(max(v), 2),
+                             "total_ms": round(sum(v), 1)} for k, v in sorted(by.items(), key=lambda kv: -sum(kv[1]))]}
+
+
+starts = _Starts()
 
 
 class _GcSpans:
@@ -250,11 +310,16 @@ def _attribute(slow: list, samples: list) -> dict:
 
 
 async def _run_scenario(client, scenario: str, samples: int, burst: int, slow_ms: float, sample_every: float,
-                        callbacks: _Callbacks, gap_ms: float = 20.0) -> dict:
+                        callbacks: _Callbacks, gap_ms: float = 20.0, anyio_idle: float | None = None) -> dict:
     loop_max, health, walls, threads = [], [], [], []
+    runq: list[float] = []          # the loop thread's run-queue wait in each burst (ms)
+    proc_cpu: list[float] = []      # the process's CPU time in each burst (ms)
+    native = threading.get_native_id()
     spans: list[tuple[float, float]] = []
     callbacks.slow.clear()
     callbacks.all.clear()
+    starts.rows.clear()
+    starts.loop_tid = threading.get_ident()
     gcs.spans.clear()
     gc.callbacks.append(gcs)
     with _Sampler(threading.get_ident(), sample_every) as sampler:
@@ -264,7 +329,10 @@ async def _run_scenario(client, scenario: str, samples: int, burst: int, slow_ms
             stop = asyncio.Event()
             beat = asyncio.ensure_future(_heartbeat(stop, gaps, spans))
             await asyncio.sleep(0.01)
-            callbacks.on = True
+            if anyio_idle is not None:
+                await asyncio.sleep(anyio_idle)     # anyio's idle workers expire (a screen opened after a pause)
+            callbacks.on = starts.on = True
+            sched0, cpu0 = _sched(native), time.process_time()
             start = time.perf_counter()
 
             async def get(path: str, params: dict) -> None:
@@ -280,7 +348,9 @@ async def _run_scenario(client, scenario: str, samples: int, burst: int, slow_ms
 
             *_, health_ms = await asyncio.gather(*(get(p, q) for p, q in reqs), ping())
             walls.append((time.perf_counter() - start) * 1000)
-            callbacks.on = False
+            runq.append(_sched(native)[1] - sched0[1])
+            proc_cpu.append((time.process_time() - cpu0) * 1000)
+            callbacks.on = starts.on = False
             stop.set()
             await beat
             loop_max.append(max(gaps))
@@ -315,6 +385,9 @@ async def _run_scenario(client, scenario: str, samples: int, burst: int, slow_ms
         "loop_max_gap_ms": {"p50": round(statistics.median(loop_max), 1), "max": round(max(loop_max), 1),
                             "per_sample": [round(v) for v in loop_max]},
         "threads_after_sample": threads,
+        "thread_starts": starts.report(),
+        "loop_runqueue_ms": {"p50": round(statistics.median(runq), 1), "max": round(max(runq), 1)},
+        "process_cpu_ms": {"p50": round(statistics.median(proc_cpu)), "max": round(max(proc_cpu))},
         "health_ms": {"p50": round(statistics.median(health)), "max": round(max(health))},
         "burst_wall_ms": {"p50": round(statistics.median(walls)), "p95": round(sorted(walls)[int(0.95 * (len(walls) - 1))]),
                           "max": round(max(walls))},
@@ -341,7 +414,8 @@ async def _run_scenario(client, scenario: str, samples: int, burst: int, slow_ms
 
 
 async def profile(scenarios: list[str], samples: int = 20, burst: int = 8, origin_ms: float = 170.0,
-                  slow_ms: float = 20.0, sample_ms: float = 1.0, default_workers: int = 20) -> dict:
+                  slow_ms: float = 20.0, sample_ms: float = 1.0, default_workers: int = 20,
+                  anyio_idle: float | None = None) -> dict:
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=default_workers, thread_name_prefix="asyncio"))
     origin = _LeanOrigin(origin_ms)
@@ -355,7 +429,8 @@ async def profile(scenarios: list[str], samples: int = 20, burst: int = 8, origi
     callbacks = _Callbacks(slow_ms)
     report: dict = {"python": platform.python_version(), "switch_ms": sys.getswitchinterval() * 1000,
                     "default_workers": default_workers, "samples": samples, "burst": burst,
-                    "origin_ms": origin_ms, "slow_ms": slow_ms, "sample_ms": sample_ms, "scenarios": {}}
+                    "origin_ms": origin_ms, "slow_ms": slow_ms, "sample_ms": sample_ms, "anyio_idle": anyio_idle,
+                    "scenarios": {}}
     with ExitStack() as patches:
         patches.enter_context(_block_network())
         patches.enter_context(_isolated_app_state())
@@ -365,6 +440,12 @@ async def profile(scenarios: list[str], samples: int = 20, burst: int = 8, origi
         if hasattr(api, "FREEZE_PRELOAD_RUNS"):
             patches.enter_context(patch.object(api, "FREEZE_PRELOAD", api.FREEZE_PRELOAD + api.FREEZE_PRELOAD_RUNS))
         callbacks.install(patches)
+        starts.install(patches)
+        if anyio_idle is not None:
+            # anyio prunes a worker idle this long when the next one is handed out (anyio's own 10 s otherwise):
+            # each sample's burst then meets the cold anyio pool a screen opened after a pause meets
+            from anyio._backends._asyncio import WorkerThread
+            patches.enter_context(patch.object(WorkerThread, "MAX_IDLE_TIME", anyio_idle / 2))
         temp = patches.enter_context(TemporaryDirectory(prefix="desk-loop-profile-"))
         settings = _settings(Path(temp) / "desk.db")
         app = api.create_app(settings, prices=source, estimator=estimator,
@@ -387,7 +468,7 @@ async def profile(scenarios: list[str], samples: int = 20, burst: int = 8, origi
                 await client.get(path, params=params)          # first use of each route
             for scenario in scenarios:
                 report["scenarios"][scenario] = await _run_scenario(
-                    client, scenario, samples, burst, slow_ms, sample_ms / 1000, callbacks)
+                    client, scenario, samples, burst, slow_ms, sample_ms / 1000, callbacks, anyio_idle=anyio_idle)
             report["heap"] = _heap()
             report["heap_owners"] = _owners(app, source)
         finally:
@@ -452,12 +533,14 @@ def main() -> None:
     parser.add_argument("--slow-ms", type=float, default=20.0, help="a callback this long is reported")
     parser.add_argument("--sample-ms", type=float, default=1.0, help="the loop thread's stack every this long")
     parser.add_argument("--default-workers", type=int, default=20)
+    parser.add_argument("--anyio-idle", type=float, default=None,
+                        help="sleep this many seconds before each burst, with anyio's idle-worker expiry at half of it")
     parser.add_argument("--switch-ms", type=float, default=None, help="sys.setswitchinterval for this run")
     args = parser.parse_args()
     if args.switch_ms is not None:
         sys.setswitchinterval(args.switch_ms / 1000)
     print(json.dumps(asyncio.run(profile(args.scenario, args.samples, args.burst, args.origin_ms, args.slow_ms,
-                                         args.sample_ms, args.default_workers)), indent=2))
+                                         args.sample_ms, args.default_workers, args.anyio_idle)), indent=2))
 
 
 if __name__ == "__main__":

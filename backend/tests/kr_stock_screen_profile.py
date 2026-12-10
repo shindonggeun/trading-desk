@@ -205,7 +205,7 @@ def bundle(ticker: str) -> list[tuple[str, str, dict]]:
         ("candles", "/api/candles", {**t, "interval": "1d", "count": 130, "indicators": "rsi,stoch"}),
         ("levels", "/api/levels", t),
         ("gaps", "/api/gaps", t),
-        ("lines", "/api/lines", {**t, "interval": "1d"}),
+        ("lines", "/api/lines", {**t, "tf": "1d"}),
         ("chart-read", "/api/chart-read", t),
         ("oscillator", "/api/oscillator", {**t, "interval": "1d"}),
         ("entry-now", "/api/entry-now", t),

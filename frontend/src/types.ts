@@ -2145,6 +2145,8 @@ export interface RunExplain {
   /** 분석이 돌고 있어 규칙 해설만 — 저장하지 않았다(다음에 다시 부르면 AI 로) */
   pending?: boolean;
   fallback?: string;
+  /** #1341 이 계정이 다시 쓸 수 있나(서버 판정, #1304) — false 면 `다시 쓰기` 를 그리지 않는다. 옛 서버는 없음 */
+  can_refresh?: boolean;
 }
 
 

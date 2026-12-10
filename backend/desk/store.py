@@ -373,6 +373,14 @@ class Store:
             return conn.scalar(select(run_submissions.c.submitted_by_user_id)
                                .where(run_submissions.c.run_id == run_id))
 
+    def submitted_by(self, user_id: int, run_ids: list[str]) -> set[str]:
+        """#1304 which of these runs ``user_id`` asked for (run_submissions)."""
+        if not run_ids:
+            return set()
+        with self.engine.connect() as conn:
+            return set(conn.scalars(select(run_submissions.c.run_id).where(
+                run_submissions.c.run_id.in_(run_ids), run_submissions.c.submitted_by_user_id == user_id)))
+
     # --- events ---------------------------------------------------------------------
 
     def append_event(self, run_id: str, event: dict) -> dict:

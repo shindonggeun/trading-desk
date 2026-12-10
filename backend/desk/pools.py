@@ -59,6 +59,35 @@ ADMISSION = ThreadPoolExecutor(max_workers=ADMISSION_WORKERS, thread_name_prefix
 WEEKLY = ThreadPoolExecutor(max_workers=WEEKLY_WORKERS, thread_name_prefix="desk-weekly")
 
 
+# #1360 a pool adds a thread on submit while none of its threads is idle, until max_workers: on the event loop
+# (asyncio.to_thread, run) Thread.start() then waits for the new thread to get the GIL and start - 26-53 ms at a
+# time in a screen burst while other threads compute, again and again after each start until the pools are full.
+# The screens' pools are filled at startup instead (desk.api's lifespan, before the GC freeze).
+PRESTART_WAIT_SEC = 5.0
+
+
+def prestart(pool: ThreadPoolExecutor, wait: float = PRESTART_WAIT_SEC) -> int:
+    """Start all of ``pool``'s ``max_workers`` threads now; the number it has after. Called off the event loop.
+
+    Each submit holds a thread on a closed gate, so the next finds none idle and starts one (Thread.start
+    returns once the thread runs: started, not just asked for). The pool's idle count can run ahead of its idle
+    threads (a thread counts itself idle each time it finds the queue empty), so a submit may start none:
+    submitted until the pool is full, each held at most ``wait`` (the gate opens as soon as it is). A pool shut
+    down (a process on its way out) is left as it is."""
+    gate = threading.Event()
+    limit = pool._max_workers
+    try:
+        for _ in range(limit * 4 + 64):    # bounded: a pool that will not grow (shut down) stops the loop
+            if len(pool._threads) >= limit:
+                break
+            pool.submit(gate.wait, wait)
+    except RuntimeError:                   # shut down: submit refuses
+        pass
+    finally:
+        gate.set()
+    return len(pool._threads)
+
+
 async def run(pool: ThreadPoolExecutor, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
     """``asyncio.to_thread`` on ``pool``: ``fn(*args, **kwargs)`` in one of its threads, in a copy of the
     caller's context."""

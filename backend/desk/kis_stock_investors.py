@@ -18,8 +18,10 @@ Final rule of the daily rows as the board's: fetched at or after the close + ``F
 estimator's): an answer carries the time KIS was read (``as_of``), so a shared hit would tell another account which
 stock the owner opened and when, and a shared failure that the owner's read failed. A guest view's KIS calls are
 capped as the guest price pool's broker calls are (``prices.PRIVATE_BROKER_PARALLEL``), but below the shared KIS
-gate (``kis_stock_flow.KIS_PARALLEL``, 2): ``GUEST_PARALLEL`` 1, so guests always leave the owner's reads and the
-board a slot. The LRU bound is per view, so guests' reads cannot evict the owner's.
+gate (``kis_stock_flow.KIS_PARALLEL``, 2): ``GUEST_PARALLEL`` 1, so guests' investor reads hold one slot of it at
+most (the flow board's calls do not look at the view), and at most ``GUEST_FLIGHTS`` guest reads wait for it. Non-owner
+accounts share the one guest key, so a guest entry lives ``PENDING_TTL`` at most (not the confirmed 6 h). The LRU
+bound is per view, so guests' reads cannot evict the owner's.
 """
 
 from __future__ import annotations
@@ -50,6 +52,8 @@ INTRADAY_TTL = 60
 FAILURE_TTL = 30
 CACHE_LIMIT = 128     # per view (#1320)
 GUEST_PARALLEL = max(1, KIS_PARALLEL - 1)   # #1320 a guest view's KIS calls at a time: a slot left for the owner
+GUEST_FLIGHTS = 16      # #1320 guest reads in flight (waiting for GUEST_PARALLEL) at most; beyond, said busy
+GUEST_BUSY = "투자자 동향 읽기가 밀려 있습니다. 잠시 뒤 다시 시도하세요"
 _CODE = re.compile(r"[0-9][0-9A-Z]{5}")
 _INT = re.compile(r"-?[0-9]{1,18}")
 _WHO = (("individual", "prsn"), ("foreign", "frgn"), ("institution", "orgn"))
@@ -172,6 +176,10 @@ class KisStockInvestors:
         task = self._flights.get(key)
         if task is None:
             if view.guest():
+                if sum(_guest_key(k) for k in self._flights) >= GUEST_FLIGHTS:
+                    if hit is not None:
+                        return hit[1]
+                    raise SourceError(GUEST_BUSY)   # not remembered as a failure: the next read may go
                 fetch = self._gated(fetch)
             task = self._flights[key] = asyncio.ensure_future(self._store(key, fetch))
             task.add_done_callback(lambda done, key=key: self._flights.pop(key, None) if self._flights.get(key) is done else None)
@@ -190,6 +198,8 @@ class KisStockInvestors:
 
     async def _store(self, key: tuple, fetch) -> dict:
         data, ttl = await fetch()
+        if _guest_key(key):
+            ttl = min(ttl, PENDING_TTL)     # the guests' shared key: no 6 h window on another account's as_of
         self._failed.pop(key, None)
         self._cache[key] = (self._clock() + ttl, data)
         self._cache.move_to_end(key)

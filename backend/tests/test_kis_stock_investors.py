@@ -260,3 +260,43 @@ def test_routes_keep_another_accounts_reads_apart_from_the_owners(db_url):
             assert other.get("/api/stock/investors", params=params).json()["days"]
         assert owner.get("/api/stock/investors", params=params).json()["days"]
     assert [call[0] for call in rest.calls] == [ksi.DAILY_TR, ksi.DAILY_TR]
+
+
+def test_guest_entries_are_short_lived_and_guest_flights_are_bounded(monkeypatch):
+    """#1320 the guests' shared key keeps a confirmed answer PENDING_TTL at most, and guest reads waiting for the
+    guest gate are GUEST_FLIGHTS at most: beyond, a busy answer that is no failure memo and costs no KIS call."""
+    svc, _, clock = _views(Rest(), kst(TUE, 20, 30))
+
+    async def short():
+        await _as(True, lambda: svc.daily(SEC, 5))
+        await _as(False, lambda: svc.daily(SEC, 5))
+        until = {key[0]: deadline - clock.t for key, (deadline, _) in svc._cache.items()}
+        assert until == {"guest": ksi.PENDING_TTL, "daily": ksi.FINAL_TTL}
+    asyncio.run(short())
+
+    monkeypatch.setattr(ksi, "GUEST_FLIGHTS", 2)
+
+    class Held(Rest):
+        def __init__(self):
+            super().__init__()
+            self.release = asyncio.Event()
+
+        async def get(self, path, tr_id, params):
+            self.calls.append((tr_id, dict(params)))
+            await self.release.wait()
+            return self.answers[tr_id]
+
+    rest = Held()
+    svc, _, _ = _views(rest, kst(TUE, 10))
+
+    async def bounded():
+        held = [asyncio.ensure_future(_as(True, lambda code=code: svc.daily(code, 5))) for code in (SEC, HYNIX)]
+        await asyncio.sleep(0)
+        with pytest.raises(ksi.SourceError, match="밀려"):
+            await _as(True, lambda: svc.daily("005380", 5))
+        assert not svc._failed
+        rest.release.set()
+        await asyncio.gather(*held)
+        assert (await _as(True, lambda: svc.daily("005380", 5)))["days"]
+        assert len(rest.calls) == 3
+    asyncio.run(bounded())

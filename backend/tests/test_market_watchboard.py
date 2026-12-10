@@ -176,3 +176,31 @@ def test_different_market_closes_do_not_admit_a_forming_utc_crypto_day():
     assert btc["latest"]["trade_date"] == "2026-11-23"
     assert btc["latest"]["closed_at"] == "2026-11-24T00:00:00+00:00"
     assert btc["change_pct"] is None  # the omitted Sunday is not a crypto holiday
+
+
+def test_a_fetch_is_read_once_off_the_loop_and_a_warm_answer_is_the_same(monkeypatch):
+    # #1306 reading every fetch's rows on the event loop on each request held it 30-40 ms a group
+    from desk import pools
+
+    board._PARSED.clear()
+    offloaded = []
+    real_run = pools.run
+
+    async def run(pool, fn, *args, **kwargs):
+        offloaded.append(pool)
+        return await real_run(pool, fn, *args, **kwargs)
+    monkeypatch.setattr(pools, "run", run)
+    sources = {
+        "BTC-USD": _data("BTC-USD", "UTC", {date(2026, 11, d): 100.0 + d for d in range(1, 25)}),
+        "ETH-USD": _data("ETH-USD", "UTC", {date(2026, 11, d): 50.0 + d for d in range(1, 25)}),
+    }
+    cold = _read("crypto", sources, days=30)
+    assert offloaded == [pools.COMPUTE]
+    warm = _read("crypto", sources, days=30)
+    assert warm == cold and offloaded == [pools.COMPUTE]                   # read before: answered on the loop
+    later = _read("crypto", sources, now=NOW.replace(day=25, hour=1), days=30)
+    board._PARSED.clear()
+    assert later == _read("crypto", sources, now=NOW.replace(day=25, hour=1), days=30)   # the clock still applies
+    assert later["as_of"] != cold["as_of"] and later["items"][0]["latest"] == cold["items"][0]["latest"]
+    changed = {**sources, "BTC-USD": _data("BTC-USD", "UTC", {date(2026, 11, d): 200.0 for d in range(1, 25)})}
+    assert _read("crypto", changed, days=30)["items"][0]["latest"]["close"] == 200.0          # a new fetch: read again

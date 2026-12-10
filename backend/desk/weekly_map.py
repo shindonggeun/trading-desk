@@ -25,8 +25,9 @@ import statistics
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
+
+from . import pools
 
 log = logging.getLogger(__name__)
 
@@ -111,71 +112,150 @@ def candle(bars: list[dict], i: int) -> dict:
     return {"kind": kind, "label": label, "change_pct": change}
 
 
-def _swings(bars: list[dict], i: int, k: int = SWING_K) -> tuple[list[float], list[float]]:
-    """Weekly swing lows and highs that had both sides finished by week ``i``."""
-    lows, highs = [], []
-    for j in range(k, i - k + 1):
-        window = bars[j - k:j + k + 1]
-        if bars[j]["low"] == min(x["low"] for x in window):
-            lows.append(bars[j]["low"])
-        if bars[j]["high"] == max(x["high"] for x in window):
-            highs.append(bars[j]["high"])
-    return lows, highs
+class _Series:
+    """#1306 what every week of the same bars shares, each worked out once: the moving averages, the band's
+    spread, the swing points and the events of the record (a break of the black line, a touch of the lower
+    band) with their outcomes. A week's map only reads the entries up to its own week, so ``build`` / ``history``
+    for week ``i`` still see ``bars[:i+1]`` only. Every value is the same arithmetic the per-week loops did
+    (``_sma``'s sum of the window, ``statistics.pstdev`` of it), so the maps come out the same to the last digit.
+    Read from many threads: an entry worked out twice is the same list, and only whole lists are stored."""
+
+    def __init__(self, bars: list[dict]) -> None:
+        self.bars = bars
+        self.closes = [b["close"] for b in bars]
+        self._sma: dict[int, list[float | None]] = {}
+        self._sd: list[float | None] | None = None
+        self._breaks: dict[tuple[int, int], list[tuple[int, float, int | None, str | None]]] = {}
+        self._touches: list[tuple[int, bool | None, str]] | None = None
+        self._swings: dict[int, tuple[list[bool], list[bool]]] = {}
+
+    def sma(self, n: int) -> list[float | None]:
+        got = self._sma.get(n)
+        if got is None:
+            closes = self.closes
+            got = self._sma[n] = [_sma(closes, n, i) for i in range(len(closes))]
+        return got
+
+    def sd(self) -> list[float | None]:
+        """The 50-week band's population standard deviation at each week (None before 50 weeks)."""
+        got = self._sd
+        if got is None:
+            closes = self.closes
+            got = self._sd = [statistics.pstdev(closes[i - BB_WEEKS + 1:i + 1]) if i + 1 >= BB_WEEKS else None
+                              for i in range(len(closes))]
+        return got
+
+    def breaks(self, black_w: int, red_w: int) -> list[tuple[int, float, int | None, str | None]]:
+        """Each close under the black line from above it while over the red one, oldest first:
+        (week, % to the red line, weeks until the low reached it, the date when it turned back up instead).
+        The outcome is (None, None) when the bars end before ``REACH_WEEKS`` passed - pending for every week."""
+        key = (black_w, red_w)
+        got = self._breaks.get(key)
+        if got is not None:
+            return got
+        bars, closes = self.bars, self.closes
+        blacks, reds = self.sma(black_w), self.sma(red_w)
+        last = len(bars) - 1
+        got = []
+        for j in range(max(black_w, red_w), last + 1):
+            black, red, prev_black = blacks[j], reds[j], blacks[j - 1]
+            if prev_black is not None and closes[j - 1] >= prev_black and closes[j] < black and closes[j] > red:
+                gap = (red / closes[j] - 1) * 100
+                hit = v_date = None
+                if j + REACH_WEEKS <= last:
+                    hit = next((w for w in range(1, REACH_WEEKS + 1)
+                                if bars[j + w]["low"] <= (reds[j + w] or red)), None)
+                    if not hit and any(closes[j + w] >= (blacks[j + w] or black) for w in range(1, V_WEEKS + 1)):
+                        v_date = bars[j]["at"][:10]
+                got.append((j, gap, hit, v_date))
+        self._breaks[key] = got
+        return got
+
+    def touches(self) -> list[tuple[int, bool | None, str]]:
+        """Each fresh touch of the 50-week lower band, oldest first: (week, closed higher ``REBOUND_WEEKS``
+        later - None when the bars end before that, its date). Weeks hugging the band are one touch."""
+        got = self._touches
+        if got is not None:
+            return got
+        bars, closes = self.bars, self.closes
+        mids, sds = self.sma(BB_WEEKS), self.sd()
+        last = len(bars) - 1
+        got, last_touch = [], -10 ** 9
+        for j in range(max(BLACK, RED), last + 1):
+            mid = mids[j]
+            if mid is None:
+                continue
+            touching = bars[j]["low"] <= mid - BB_SIGMA * sds[j]
+            fresh = touching and j - last_touch >= TOUCH_GAP
+            if touching:
+                last_touch = j
+            if fresh:
+                rebounded = closes[j + REBOUND_WEEKS] > closes[j] if j + REBOUND_WEEKS <= last else None
+                got.append((j, rebounded, bars[j]["at"][:10]))
+        self._touches = got
+        return got
+
+    def swings(self, i: int, k: int = SWING_K) -> tuple[list[float], list[float]]:
+        """Weekly swing lows and highs (lower / higher than ``k`` weeks either side) that had both sides
+        finished by week ``i``."""
+        flags = self._swings.get(k)
+        if flags is None:
+            bars = self.bars
+            lows, highs = [False] * len(bars), [False] * len(bars)
+            for j in range(k, len(bars) - k):
+                window = bars[j - k:j + k + 1]
+                lows[j] = bars[j]["low"] == min(x["low"] for x in window)
+                highs[j] = bars[j]["high"] == max(x["high"] for x in window)
+            flags = self._swings[k] = (lows, highs)
+        lows, highs = flags
+        bars = self.bars
+        return ([bars[j]["low"] for j in range(k, i - k + 1) if lows[j]],
+                [bars[j]["high"] for j in range(k, i - k + 1) if highs[j]])
 
 
-def line_breaks(bars: list[dict], i: int, black_w: int = BLACK, red_w: int = RED) -> dict:
+def line_breaks(bars: list[dict], i: int, black_w: int = BLACK, red_w: int = RED, series: _Series | None = None) -> dict:
     """After a weekly close broke under the ``black_w``-week line while above the ``red_w``-week one,
     up to week ``i``: how often the low reached the red line within ``REACH_WEEKS`` (and in how many
     weeks), and the V-shaped exceptions that took the black line back within ``V_WEEKS`` instead.
-    Only breaks whose outcome was known by week ``i``; the rest are ``pending``."""
-    closes = [b["close"] for b in bars]
+    Only breaks whose outcome was known by week ``i``; the rest are ``pending``. ``series`` (#1306): the
+    bars' memo, shared by many weeks of the same bars."""
     breaks, reached, weeks_to, v_dates, open_breaks, gaps = 0, 0, [], [], 0, []
-    for j in range(max(black_w, red_w), i + 1):
-        black, red = _sma(closes, black_w, j), _sma(closes, red_w, j)
-        prev_black = _sma(closes, black_w, j - 1)
-        if prev_black is not None and closes[j - 1] >= prev_black and closes[j] < black and closes[j] > red:
-            if j + REACH_WEEKS > i:                     # its outcome was not known yet at week i
-                open_breaks += 1
-                continue
-            breaks += 1
-            gaps.append((red / closes[j] - 1) * 100)    # how far down "the way to the red line" was
-            hit = next((w for w in range(1, REACH_WEEKS + 1)
-                        if bars[j + w]["low"] <= (_sma(closes, red_w, j + w) or red)), None)
-            if hit:
-                reached += 1
-                weeks_to.append(hit)
-            elif any(closes[j + w] >= (_sma(closes, black_w, j + w) or black) for w in range(1, V_WEEKS + 1)):
-                v_dates.append(bars[j]["at"][:10])
+    for j, gap, hit, v_date in (series or _Series(bars)).breaks(black_w, red_w):
+        if j > i:
+            break
+        if j + REACH_WEEKS > i:                         # its outcome was not known yet at week i
+            open_breaks += 1
+            continue
+        breaks += 1
+        gaps.append(gap)                                # how far down "the way to the red line" was
+        if hit:
+            reached += 1
+            weeks_to.append(hit)
+        elif v_date:
+            v_dates.append(v_date)
     return {"n": breaks, "reached_red": reached, "rate": round(reached / breaks, 2) if breaks else None,
             "median_weeks": statistics.median(weeks_to) if weeks_to else None,
             "v_count": len(v_dates), "v_exceptions": v_dates[-5:], "pending": open_breaks,
             "gap_pct": round(statistics.median(gaps), 1) if gaps else None, "within_weeks": REACH_WEEKS}
 
 
-def record(bars: list[dict], i: int) -> dict:
+def record(bars: list[dict], i: int, series: _Series | None = None) -> dict:
     """The lines' record up to week ``i`` - only events whose outcome was known by then."""
-    closes = [b["close"] for b in bars]
+    series = series or _Series(bars)
     touches, rebounds, deeper, open_touches = 0, 0, [], 0
-    last_touch = -10 ** 9
-    for j in range(max(BLACK, RED), i + 1):
-        mid = _sma(closes, BB_WEEKS, j)
-        if mid is not None:
-            sd = statistics.pstdev(closes[j - BB_WEEKS + 1:j + 1])
-            touching = bars[j]["low"] <= mid - BB_SIGMA * sd
-            fresh = touching and j - last_touch >= TOUCH_GAP      # weeks hugging the band are one touch
-            if touching:
-                last_touch = j
-            if fresh:
-                if j + REBOUND_WEEKS > i:
-                    open_touches += 1
-                else:
-                    touches += 1
-                    if closes[j + REBOUND_WEEKS] > closes[j]:
-                        rebounds += 1
-                    else:
-                        deeper.append(bars[j]["at"][:10])
+    for j, rebounded, day in series.touches():
+        if j > i:
+            break
+        if j + REBOUND_WEEKS > i:
+            open_touches += 1
+        else:
+            touches += 1
+            if rebounded:
+                rebounds += 1
+            else:
+                deeper.append(day)
     return {
-        "black_break": line_breaks(bars, i),
+        "black_break": line_breaks(bars, i, series=series),
         "bb_lower_touch": {"n": touches, "rebounded": rebounds,
                            "rate": round(rebounds / touches, 2) if touches else None,
                            "lower_after": deeper[-5:], "pending": open_touches, "after_weeks": REBOUND_WEEKS},
@@ -198,26 +278,28 @@ def place(close: float, black: float, red: float) -> str:
     return "below_red"
 
 
-def build(symbol: str, bars: list[dict], i: int | None = None, today: date | None = None) -> dict | None:
+def build(symbol: str, bars: list[dict], i: int | None = None, today: date | None = None,
+          series: _Series | None = None) -> dict | None:
     """The map of ``symbol`` as of week ``i`` (the last bar when None), from ``bars[:i+1]`` only.
-    None with fewer than the red line's weeks."""
+    None with fewer than the red line's weeks. ``series`` (#1306): the bars' memo when many weeks are built."""
     i = len(bars) - 1 if i is None else i
     if i + 1 < RED:
         return None
-    closes = [b["close"] for b in bars]
+    series = series or _Series(bars)
+    closes = series.closes
     close = closes[i]
-    black, red = _sma(closes, BLACK, i), _sma(closes, RED, i)
-    mid = _sma(closes, BB_WEEKS, i)
-    sd = statistics.pstdev(closes[i - BB_WEEKS + 1:i + 1])
+    black, red = series.sma(BLACK)[i], series.sma(RED)[i]
+    mid = series.sma(BB_WEEKS)[i]
+    sd = series.sd()[i]
     upper, lower = mid + BB_SIGMA * sd, mid - BB_SIGMA * sd
     year = bars[max(0, i - 51):i + 1]
     hi52, lo52 = max(b["high"] for b in year), min(b["low"] for b in year)
     span = hi52 - lo52
     fib = [{"ratio": r, "price": round(lo52 + r * span, 2)} for r in (0.382, 0.5, 0.618)] if span > 0 else []
-    lows, highs = _swings(bars, i)
+    lows, highs = series.swings(i)
     supports = sorted({round(x, 2) for x in lows if x < close}, reverse=True)[:3]
     resistances = sorted({round(x, 2) for x in highs if x > close})[:3]
-    prev_black = _sma(closes, BLACK, i - 1)
+    prev_black = series.sma(BLACK)[i - 1]
     if prev_black is not None and closes[i - 1] >= prev_black and close < black:
         cross = "broke_black"
     elif prev_black is not None and closes[i - 1] < prev_black and close >= black:
@@ -237,7 +319,7 @@ def build(symbol: str, bars: list[dict], i: int | None = None, today: date | Non
     else:
         down = red
         up = black if position == "between" else min((x for x in (hi52, upper) if x > close), default=max(hi52, upper))
-    rec = record(bars, i)
+    rec = record(bars, i, series)
     out = {
         "version": VERSION, "symbol": symbol, "name": NAMES.get(symbol, symbol),
         "week": bars[i]["at"][:10], "week_complete": week_complete(bars[i]["at"], today) if i == len(bars) - 1 else True,
@@ -347,15 +429,27 @@ def note(m: dict | None, for_ticker: str) -> str | None:
             f"Context for the bigger trend, not an entry signal.")
 
 
+_HISTORY_KEYS = ("week", "week_complete", "close", "lines", "position", "cross", "candle", "scenario")
+
+
+def history_week(symbol: str, bars: list[dict], i: int, series: _Series | None = None,
+                 today: date | None = None) -> dict | None:
+    """One row of ``history``: the map as of week ``i`` in short (None with too few weeks)."""
+    m = build(symbol, bars, i, today, series)
+    return {k: m[k] for k in _HISTORY_KEYS} | {"headline": m["text"]["headline"]} if m else None
+
+
+def history_weeks(bars: list[dict], weeks: int) -> range:
+    """The weeks ``history`` covers, newest first."""
+    return range(len(bars) - 1, max(len(bars) - 1 - weeks, RED - 2), -1)
+
+
 def history(symbol: str, bars: list[dict], weeks: int = 8) -> list[dict]:
-    """The map as of each of the last ``weeks`` weeks, newest first - only the bars up to each week."""
-    out = []
-    for i in range(len(bars) - 1, max(len(bars) - 1 - weeks, RED - 2), -1):
-        m = build(symbol, bars, i)
-        if m:
-            out.append({k: m[k] for k in ("week", "week_complete", "close", "lines", "position", "cross", "candle",
-                                          "scenario")} | {"headline": m["text"]["headline"]})
-    return out
+    """The map as of each of the last ``weeks`` weeks, newest first - only the bars up to each week.
+    #1306 the weeks share one memo of the bars (the averages, the band, the record's events)."""
+    series = _Series(bars)
+    rows = (history_week(symbol, bars, i, series) for i in history_weeks(bars, weeks))
+    return [row for row in rows if row]
 
 
 # ---------------------------------------------------------------- line candidates (#216)
@@ -428,6 +522,19 @@ def print_lines(report: dict, out=None) -> None:
 
 
 CACHE_SYMBOLS = 64        # any ticker can be asked for (#229): the oldest cached ones go first
+_UNSET = object()
+
+
+class _Built:
+    """#1306 what one symbol's bars give on one day: the map, the bars' memo and the history's rows by week."""
+
+    __slots__ = ("bars", "key", "map", "rows", "series")
+
+    def __init__(self, bars: list[dict], key: tuple[str, date]) -> None:
+        self.bars, self.key = bars, key
+        self.series = _Series(bars)
+        self.map: object = _UNSET
+        self.rows: dict[int, dict | None] = {}
 
 
 class Maps:
@@ -441,7 +548,7 @@ class Maps:
         self._clock = clock
         self._lock = threading.Lock()
         self._rows: dict[str, tuple[float, str, list[dict]]] = {}
-        self._maps: dict[str, tuple[list[dict], tuple[str, date], dict | None]] = {}   # built from which bars
+        self._maps: dict[str, _Built] = {}            # built from which bars
 
     def bars(self, symbol: str, ahead: float = 0.0) -> tuple[str, list[dict]]:
         """(the symbol the bars came from, weekly bars oldest first); a fallback symbol stands in.
@@ -474,44 +581,87 @@ class Maps:
                 self._rows.pop(next(iter(self._rows)))
         return used, got
 
-    def one(self, symbol: str, ahead: float = 0.0) -> dict:
-        used, bars = self.bars(symbol, ahead)
-        # #1218 the lines, bands and record are rebuilt only for newly received bars (a refetch is a new
-        # list) or a new day (week_complete reads it); a warm call answers the map built for these bars
-        today = datetime.now(UTC).date()
+    def fresh(self, symbol: str, ahead: float = 0.0) -> bool:
+        """Whether ``bars(symbol, ahead)`` answers from the cache (no Yahoo read)."""
+        with self._lock:
+            hit = self._rows.get(symbol)
+        return bool(hit) and self._clock() - hit[0] < self.ttl - ahead
+
+    def _built(self, symbol: str, used: str, bars: list[dict]) -> _Built:
+        """#1218 / #1306 what is built from these bars today: rebuilt only for newly received bars (a refetch
+        is a new list) or a new day (week_complete reads it)."""
+        key = (used, datetime.now(UTC).date())
         with self._lock:
             hit = self._maps.get(symbol)
-        if hit and hit[0] is bars and hit[1] == (used, today):
-            m = hit[2]
-        else:
-            m = build(symbol, bars)
+        if hit and hit.bars is bars and hit.key == key:
+            return hit
+        got = _Built(bars, key)
+        with self._lock:
+            self._maps.pop(symbol, None)
+            self._maps[symbol] = got
+            while len(self._maps) > CACHE_SYMBOLS:
+                self._maps.pop(next(iter(self._maps)))
+        return got
+
+    def _map(self, symbol: str, used: str, bars: list[dict]) -> dict:
+        built = self._built(symbol, used, bars)
+        m = built.map
+        if m is _UNSET:                    # a warm call answers the map built for these bars
+            m = build(symbol, bars, None, built.key[1], built.series)
             if m is not None and used != symbol:
                 m["source_symbol"] = used
-            with self._lock:
-                self._maps.pop(symbol, None)
-                self._maps[symbol] = (bars, (used, today), m)
-                while len(self._maps) > CACHE_SYMBOLS:
-                    self._maps.pop(next(iter(self._maps)))
+            built.map = m
         if m is None:
             return {"symbol": symbol, "name": NAMES.get(symbol, symbol), "error": "주봉이 모자라 지도를 만들 수 없습니다"}
         return m
 
+    def one(self, symbol: str, ahead: float = 0.0) -> dict:
+        used, bars = self.bars(symbol, ahead)
+        return self._map(symbol, used, bars)
+
     def all(self, ahead: float = 0.0) -> dict:
         """Every target; one that fails answers its error and the others still come. #536: the targets'
-        bars are fetched side by side (each one a Yahoo request), the maps keep the targets' order."""
+        bars are fetched side by side (each one a Yahoo request), the maps keep the targets' order. #1306 only
+        the targets whose bars are not cached are fetched, on desk.pools.SOURCE (not a pool made per call; never
+        call this from a SOURCE thread), and the maps are built here - a warm call starts no thread at all."""
+        symbols = [symbol for symbol, _name, _f in TARGETS]
+        cold = [symbol for symbol in symbols if not self.fresh(symbol, ahead)]
+        got: dict[str, tuple[str, list[dict]] | BaseException] = {}
+        if len(cold) > 1:
+            futures = {symbol: pools.SOURCE.submit(self.bars, symbol, ahead) for symbol in cold}
+            for symbol, future in futures.items():
+                try:
+                    got[symbol] = future.result()
+                except Exception as exc:  # noqa: BLE001 - answered as this target's error below
+                    got[symbol] = exc
+
         def one(symbol: str) -> dict:
             try:
-                return self.one(symbol, ahead)
+                hit = got.get(symbol)
+                if isinstance(hit, BaseException):
+                    raise hit
+                used, bars = hit or self.bars(symbol, ahead)
+                return self._map(symbol, used, bars)
             except Exception as exc:  # noqa: BLE001
                 log.warning("weekly map %s failed: %s", symbol, exc)
                 return {"symbol": symbol, "name": NAMES.get(symbol, symbol), "error": type(exc).__name__}
-        with ThreadPoolExecutor(max_workers=len(TARGETS)) as pool:
-            maps = list(pool.map(one, [symbol for symbol, _name, _f in TARGETS]))
+        maps = [one(symbol) for symbol in symbols]
         return {"maps": maps, "generated_at": datetime.now(UTC).isoformat(timespec="seconds")}
 
     def history(self, symbol: str, weeks: int = 8) -> list[dict]:
-        _used, bars = self.bars(symbol)
-        return history(symbol, bars, weeks)
+        """``history(symbol, bars, weeks)``; #1306 each week's row is built once for these bars (8 weeks and
+        then 52 build only the 44 older ones), from the memo the map shares."""
+        used, bars = self.bars(symbol)
+        built = self._built(symbol, used, bars)
+        rows = built.rows
+        out = []
+        for i in history_weeks(bars, weeks):
+            row = rows.get(i, _UNSET)
+            if row is _UNSET:
+                row = rows[i] = history_week(symbol, bars, i, built.series, built.key[1])
+            if row:
+                out.append(row)
+        return out
 
     def all_bars(self) -> dict[str, list[dict]]:
         """Every target's weekly bars (an index with too few is left out) - for compare_lines."""

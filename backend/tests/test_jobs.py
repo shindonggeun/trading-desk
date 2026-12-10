@@ -238,3 +238,115 @@ def test_a_pass_that_returns_no_wait_keeps_the_loop_on_the_retry_interval(caplog
     j = jobs.get("odd")
     assert j.runs >= 6 and j.errors == 0 and j.ended == "cancelled"
     assert caplog.text.count("odd: a pass returned no wait") == 1          # warned once, not every pass
+
+
+# --- #1307 a pass's time limit
+
+def test_a_pass_past_its_limit_is_cut_recorded_and_the_next_one_runs(caplog):
+    at = datetime(2026, 12, 10, tzinfo=UTC)
+    calls, cancelled = [], []
+
+    async def step() -> float:
+        calls.append(1)
+        if len(calls) == 1:
+            try:
+                await asyncio.sleep(3600)          # stuck
+            except asyncio.CancelledError:
+                cancelled.append(1)
+                raise
+        return 0.0
+
+    async def main():
+        jobs = Jobs(clock=lambda: at)
+        jobs.add("demo", "데모", "test")
+        task = jobs.spawn("demo", jobs.run_forever("demo", step, retry=0.0, limit=jobs_mod.Limit(0.05)))
+        await _until(lambda: len(calls) >= 3)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return jobs
+
+    with caplog.at_level(logging.ERROR):
+        jobs = asyncio.run(main())
+    j = jobs.get("demo")
+    assert cancelled == [1] and j.errors == 1 and j.last_error == "timed out after 0s"
+    assert "past its 0s limit - cancelled" in caplog.text
+    assert jobs.status()[0]["state"] == "fresh"           # the passes after it succeeded
+
+
+def test_a_pass_not_safe_to_cancel_is_left_to_finish_and_recorded(monkeypatch):
+    at = datetime(2026, 12, 10, tzinfo=UTC)
+    release, waits = [], []
+    real_sleep = asyncio.sleep
+
+    async def step() -> float:
+        while not release:
+            await real_sleep(0.005)
+        return 7.0
+
+    async def loop_sleep(delay):                   # the loop's wait after the pass: seen, then the loop ends
+        waits.append(delay)
+        raise asyncio.CancelledError
+
+    async def main(jobs):
+        jobs.add("watch", "데모", "test")
+        task = asyncio.ensure_future(jobs.run_forever("watch", step, retry=99.0,
+                                                      limit=jobs_mod.Limit(0.05, cancel=False)))
+        j = jobs.get("watch")
+        await _until(lambda: j.errors == 1)
+        assert j.running and j.last_error == "timed out after 0s"
+        assert jobs.state(j, at + timedelta(seconds=1)) == "stale"      # still running past its limit
+        monkeypatch.setattr(jobs_mod.asyncio, "sleep", loop_sleep)
+        release.append(1)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    jobs = Jobs(clock=lambda: at)
+    asyncio.run(main(jobs))
+    j = jobs.get("watch")
+    assert waits == [7.0]                          # the pass ended on its own: its own wait, not the retry
+    assert j.runs == 1 and j.errors == 1 and j.last_ok is None and not j.running
+
+
+def test_a_pass_running_past_its_limit_shows_stale_and_so_do_its_parts():
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    jobs = Jobs(clock=lambda: now)
+    p = jobs.add("calendar", "일정", "x")
+    c = jobs.add("earnings", "실적", "x", parent="calendar")
+    for j in (p, c):
+        j.enabled, j.last_ok, j.interval = True, now, 3600.0
+        j.next_due = now + timedelta(hours=1)
+    p.looped, p.limit, p.running, p.last_run = True, 600.0, True, now
+    assert jobs.state(p, now + timedelta(seconds=599)) == "fresh"
+    assert jobs.state(p, now + timedelta(seconds=601)) == "stale"
+    assert jobs.state(c, now + timedelta(seconds=601)) == "stale"
+    p.fail(now, "timed out after 600s")                      # recorded at the limit: still stale while it runs
+    assert jobs.state(p, now + timedelta(seconds=601)) == "stale"
+    p.running = False
+    assert jobs.state(p, now + timedelta(seconds=601)) == "error"
+
+
+def test_a_normal_pass_is_untouched_by_its_limit():
+    async def step() -> float:
+        raise TimeoutError                         # a timeout of the pass's own is an ordinary failure
+
+    async def main():
+        jobs = Jobs()
+        jobs.add("demo", "데모", "test")
+        task = jobs.spawn("demo", jobs.run_forever("demo", step, retry=0.0, limit=jobs_mod.Limit(60)))
+        await _until(lambda: jobs.get("demo").errors >= 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return jobs.get("demo")
+
+    j = asyncio.run(main())
+    assert j.last_error == "TimeoutError" and j.limit == 60
+
+
+def test_every_looped_job_has_a_limit():
+    from desk import roles
+    own_loops = {"prewarm", "kis_stream", "run_events"}       # spawned with loops of their own
+    looped = {name for name, _l, _s, parent, _r in roles.JOBS if parent is None and name not in own_loops}
+    assert looped == set(jobs_mod.LIMITS)
+    assert all(60 <= limit.sec <= 3600 for limit in jobs_mod.LIMITS.values())

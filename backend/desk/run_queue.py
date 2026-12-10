@@ -32,6 +32,7 @@ from sqlalchemy.engine import Engine
 
 from . import run_events
 from .privacy import PolicyChanged
+from .run_access import SUBMITTED_VIEW
 from .runner import RunManager, RunRequest
 from .store import Store
 
@@ -182,7 +183,8 @@ class RunQueue:
                     log.error("run %s: stored options make no request (%s)", run_id, type(exc).__name__)
                     self.manager.fail_claimed(run_id, UNREADABLE)
                     continue
-                self.manager.start(run_id, request)
+                # #1336 the view its submitter had (none stored: a guest's, desk.runner.RunManager.start)
+                self.manager.start(run_id, request, submitted_view=options.get(SUBMITTED_VIEW))
                 started += 1
             return started
 

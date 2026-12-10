@@ -1081,7 +1081,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                                        rate_limit_cooldown_min=settings.rate_limit_cooldown_min,
                                        direct=settings.role == "all", protect_account_runs=protected,
                                        calibration_table=public_calibration, account_broker=account_broker,   # #688 split queues for the analyst
-                                       runner_for=runner_for)
+                                       runner_for=runner_for,
+                                       # #1336 a claimed run reads as the owner only for this account's own runs
+                                       market_owner=market_owner)
 
         # #623 every loop below is a step that returns its next wait, run by jobs.run_forever: an exception
         # is logged and the loop goes on after its retry wait; GET /api/status shows each one's state
@@ -2189,6 +2191,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             run_id = request.app.state.manager.submit(
                 run_request, authenticated_submitter_id=request.state.user.id,
                 owner_generation=binding.generation if binding is not None else None,
+                # #1336 this request's view (the session check's owner check) - the analyst runs the run with it
+                owner_view=not request_view.guest(),
             )
         except AccountBindingChanged:
             raise HTTPException(409, "account authorization changed", headers=_RUN_READ_CACHE) from None

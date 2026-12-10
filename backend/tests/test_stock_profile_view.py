@@ -41,7 +41,7 @@ class Info:
             self.running += 1
             self.most = max(self.most, self.running)
         try:
-            time.sleep(0.02)
+            time.sleep(0.1)                               # long enough for the reads under way to overlap
             if ticker in self.fail:
                 raise ValueError("yahoo info down")
             return {"longName": ticker, "marketCap": 1}
@@ -167,3 +167,23 @@ def test_too_many_guest_reads_waiting_leave_the_card_without_its_facts(monkeypat
     cards = asyncio.run(go())
     assert sorted(c["errors"].get("info", "") for c in cards) == ["", "GuestBusy"]
     assert len(info.calls) == 1 and len(sp._GUEST_INFO) == 1    # the busy one read nothing, held nothing
+
+
+def test_yahoo_info_skips_yfinances_cached_complementary_call(monkeypatch):
+    """#1356 the complementary key-statistics call goes through yfinance's process-wide LRU: never made."""
+    import yfinance as yf
+
+    asked = []
+
+    def fetch_info(self):
+        asked.append("info")
+        self._info = {"longName": "AMD"}
+
+    def complementary(self):
+        if not self._already_fetched_complementary:
+            asked.append("complementary")
+
+    quote = type(yf.Ticker("AMD")._quote)
+    monkeypatch.setattr(quote, "_fetch_info", fetch_info)
+    monkeypatch.setattr(quote, "_fetch_complementary", complementary)
+    assert sp.yahoo_info("AMD") == {"longName": "AMD"} and asked == ["info"]

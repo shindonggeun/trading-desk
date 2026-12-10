@@ -71,7 +71,7 @@ MAX_TTL_SEC = 7 * 86400     # no cache here lives longer (the closed-market wait
 GUEST_TTL_SEC = 60.0
 GUEST_MAX = 32
 # #1335 guest computations of the derived views (levels, gap odds, oscillator) under way at once in the process,
-# and waiting for that, at most: each reads years of Yahoo bars, and the owner's screens share desk.pools.YAHOO
+# and under way or waiting, at most: each reads years of Yahoo bars, and the owner's screens share desk.pools.YAHOO
 GUEST_PARALLEL = 2
 GUEST_WAITING = 16
 LATEST_KEEP_SEC = 90.0      # a latest value (flows) stays shared at least this long: the collector's snapshot
@@ -567,8 +567,9 @@ class GuestBusy(RuntimeError):
 
 
 class GuestSlots:
-    """#1335 a guest request's (desk.view) costly source work, ``parallel`` at a time and ``waiting`` waiting at
-    most (None: no bound) - beyond, ``GuestBusy``. The owner's view and the desk's own work pass straight
+    """#1335 a guest request's (desk.view) costly source work, ``parallel`` at a time and ``waiting`` under way
+    or waiting at most (None: no bound) - beyond, ``GuestBusy``. A thread a cancelled holder started (wait_for)
+    runs on outside the bound. The owner's view and the desk's own work pass straight
     through: a guest's reads never take the owner's whole share of a source. One gate per event loop (as
     desk.prices.PriceSource's broker gate): asyncio's primitives belong to the loop they were made on."""
 

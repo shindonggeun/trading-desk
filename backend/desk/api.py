@@ -912,6 +912,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     # #465: ticker -> (when, desk.line_basis.find_gaps); #1335 keyed in the request's view (desk.view.scoped): an
     # owner's fresh gaps would answer another account without a read and tell it the owner opened the ticker's levels
     gap_cache: dict[tuple, tuple[float, list[dict]]] = {}
+
+    def _gaps_ttl() -> float:
+        """#1335 how long the view's gaps stand: a guest's (the guests' one shared key) a minute at most."""
+        return min(GAPS_TTL_SEC, shared_cache.GUEST_TTL_SEC) if request_view.guest() else GAPS_TTL_SEC
     # #203: years of Yahoo bars for the RSI / Stochastic extremes and what followed them
     # (read when called: a test's price source may have no Yahoo at all)
     oscillator_fetch = oscillator.yahoo_fetch(lambda *args: prices._yahoo_candles(*args))
@@ -3486,14 +3490,17 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             raise HTTPException(503, f"no levels for {ticker}") from None
         gaps_key = request_view.scoped((ticker,))      # #1335 the view's own
         found_gaps, gaps_error = gap_cache.get(gaps_key), None
-        if found_gaps is None or time.monotonic() - found_gaps[0] >= GAPS_TTL_SEC:
+        if found_gaps is None or time.monotonic() - found_gaps[0] >= _gaps_ttl():
             # the daily and weekly bars whatever the horizon; kept as long as the swing levels are, so
             # a board that reads many tickers' levels asks the source no more often than before
             try:
                 days, weeks, _c, _p, _s = await frame_bars(prices, ticker, None, horizons.get(None))
                 found_gaps = (time.monotonic(), line_basis.find_gaps(days, weeks, ticker))
-                if len(gap_cache) > 512:
-                    gap_cache.clear()
+                guest = request_view.guest()
+                same = [k for k in gap_cache if (k[0] == request_view.GUEST_KEY) == guest]
+                if gaps_key not in gap_cache and len(same) >= (shared_cache.GUEST_MAX if guest else 512):
+                    for k in same:          # #1335 only the view's own: a guest's never clear the owner's
+                        del gap_cache[k]
                 gap_cache[gaps_key] = found_gaps
             except Exception as exc:  # noqa: BLE001 - the levels stand without the gaps
                 log.info("gaps for %s failed: %s", ticker, exc)
@@ -3829,7 +3836,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         """#577 the tips' gap lines: each ticker's nearest open gap, from the cache only (prewarmed)."""
         rows = []
         for t in tickers:
-            rep = gap_fill.cached(t)
+            # #1335 the fixed public watch list the prewarm keeps warm (no request picks it): the owner's tier
+            # tells nobody anything, and a guest's own memory would leave the lines empty
+            with request_view.as_owner():
+                rep = gap_fill.cached(t)
             if rep and rep["open"]:
                 g = rep["open"][0]
                 rows.append({"ticker": rep["ticker"], "name": rep.get("name"), "text": gap_fill.line_ko(rep, g),
@@ -3964,7 +3974,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 return [] if projections.held(ticker, h.id, h.sr_ttl_sec) else [h]
             wanted = [] if sr_held(ticker, h.id) else [h]
             found = gap_cache.get(request_view.scoped((ticker,)))   # as levels() reads it (#1335 the view's)
-            if (found is None or time.monotonic() - found[0] >= GAPS_TTL_SEC) and swing not in wanted:
+            if (found is None or time.monotonic() - found[0] >= _gaps_ttl()) and swing not in wanted:
                 wanted.append(swing)
             return wanted
 

@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { fixtureJson, startFixturePreview } from "./fixture-preview.mjs";
+import { armShown } from "./push-shown.mjs";
 
 const [playwrightPath, portArg] = process.argv.slice(2);
 assert.ok(playwrightPath, "Supply the local Playwright index.mjs path");
@@ -101,17 +102,14 @@ try {
     assert.ok(registrationId, "Chrome did not report the worker registration");
     const worker = context.serviceWorkers().find((candidate) => candidate.url() === `${origin}/sw.js`);
     assert.ok(worker, "The product worker did not start");
+    await armShown(worker, payload.tag);
     const [, click] = await Promise.all([
       cdp.send("ServiceWorker.deliverPushMessage", { origin, registrationId, data: JSON.stringify(payload) }),
       worker.evaluate(async ({ tag, targetUrl }) => {
-        const deadline = performance.now() + 10_000;
-        let item;
-        do {
-          [item] = await self.registration.getNotifications({ tag });
-          if (item) break;
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        } while (performance.now() < deadline);
-        if (!item) throw new Error("The local test notification was not observed");
+        // #1329 Read once, after the product handler's showNotification() settled (armShown).
+        await self.waitShownForTest();
+        const [item] = await self.registration.getNotifications({ tag });
+        if (!item) throw new Error("Chrome did not keep the local test notification");
         const focus = WindowClient.prototype.focus;
         const pending = [];
         const event = new NotificationEvent("notificationclick", { notification: item });

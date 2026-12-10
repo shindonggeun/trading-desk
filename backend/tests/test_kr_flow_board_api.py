@@ -132,7 +132,7 @@ class FakeStockFlow:
         self.asked = []
         self.closed = False
 
-    async def collect(self, codes, market, latest_session, *, budget_sec=2.0):
+    async def collect(self, codes, market, latest_session, *, budget_sec=2.0, front=()):
         self.asked.append((list(codes), market, latest_session))
         if "005930" not in codes:
             return [], [], []

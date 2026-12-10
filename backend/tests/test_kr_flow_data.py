@@ -247,9 +247,11 @@ def test_market_summary_reuses_sealed_page_and_skips_provisional_records(monkeyp
 class FakeStockFlow:
     def __init__(self):
         self.asked = []
+        self.front = []
 
-    async def collect(self, codes, market, latest_session, *, budget_sec=2.0):
+    async def collect(self, codes, market, latest_session, *, budget_sec=2.0, front=()):
         self.asked.append((list(codes), market, latest_session))
+        self.front.append(set(front))
         ticker = "005930.KS"
         return ([Turnover(ticker, market, latest_session, "kis", 1_000, trade_scope="all_sessions")],
                 [ForeignFlow(ticker, market, latest_session, "kis", 100, 50, venue="krx", unit="KRW",
@@ -266,6 +268,7 @@ def test_read_asks_kis_for_the_favorites_first_then_the_ranking_and_merges_its_r
     stock_flow = FakeStockFlow()
     result = asyncio.run(kr_flow_data.read(engine, "kospi", 2, favorites, NOW, stock_flow=stock_flow))
     assert stock_flow.asked == [(["005930", "000270", "035420", "000660"], "kospi", TUE)]
+    assert stock_flow.front == [{"005930", "000270"}]    # #1338 only the favorites take the KIS queue's front turn
     assert [item["ticker"] for item in result["ranking"]["items"]] == ["035420.KS", "000660.KS", "005930.KS"]
     samsung = result["favorites"]["items"][0]
     assert samsung["history"][-1]["participation_pct"] == 7.5        # (100 + 50) / (2 x 1,000)

@@ -210,8 +210,10 @@ async def _with_stock_flow(
 ) -> Publication:
     """#916 KIS per-stock rows for the favorites first, then the ranking's top stocks."""
     ranked = [ticker[:6] for ticker in ranked_tickers(sources, market, latest, now)]
-    codes = list(dict.fromkeys(_favorite_codes(favorites, market, favorite_markets) + ranked))
-    stock = await stock_flow.collect(codes, market, latest)
+    starred = _favorite_codes(favorites, market, favorite_markets)
+    codes = list(dict.fromkeys(starred + ranked))
+    # #1338 the favorites' KIS calls go ahead of the Top 50 fill (and of no screen's read)
+    stock = await stock_flow.collect(codes, market, latest, front=frozenset(starred))
     if stock is None:
         return sources
     turnover, foreign_flow, ownership = stock

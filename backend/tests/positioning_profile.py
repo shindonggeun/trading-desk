@@ -8,9 +8,10 @@ and the options' Yahoo fallback) fails after the same delay. Each sample starts 
 
 - single_first: /api/positioning for one ticker (it reads FINRA's ~24 day files);
 - single_next: then 12 other tickers one after another (the day files are known, or not);
-- single_burst8: 8 tickers at once, from empty caches;
-- batch16_cold: /api/positioning/batch for 16 tickers (the sector tab), from empty caches;
-- batch16_cached: the same batch again.
+- single_burst8: 8 tickers at once, the per-ticker caches empty (FINRA's day files as the singles left them);
+- batch16_cold: /api/positioning/batch for 16 tickers (the sector tab), the same way - the issue's "cold";
+- batch16_cached: the same batch again;
+- batch16_all_cold: the batch with FINRA's day files (and the failures it remembers) empty too.
 
 Prints each path's p50 / p95 and the FINRA / Cboe / quote calls a sample made.
 ``--parallel`` tries another batch gate than desk.api.POSITIONING_PARALLEL.
@@ -44,7 +45,7 @@ from tests.screen_cache_benchmark import _block_network, _isolated_app_state, _s
 USER = "positioning-profile@example.test"
 TICKERS = ("AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "AMD", "NFLX", "COST", "ADBE",
            "INTC", "QCOM", "MU", "ORCL", "CRM", "PLTR", "COIN", "MSTR", "UBER", "SHOP", "ARM", "SMCI")
-PATHS = ("single_first", "single_next", "single_burst8", "batch16_cold", "batch16_cached")
+PATHS = ("single_first", "single_next", "single_burst8", "batch16_cold", "batch16_cached", "batch16_all_cold")
 
 
 def _finra_body() -> bytes:
@@ -160,8 +161,10 @@ async def profile(samples: int = 5, origin_ms: float = 170.0, finra_status: int 
                 transport=httpx.ASGITransport(app=app), base_url="https://bench.test", trust_env=False, timeout=120))
             (await client.post("/api/auth/login", json={"username": USER, "password": password})).raise_for_status()
 
-            def reset() -> None:
-                patches.enter_context(patch.object(positioning, "POSITIONING", positioning.Positioning()))
+            def reset(keep_days: bool = False) -> None:
+                # keep_days: the per-ticker caches empty, FINRA's day files (and remembered failures) kept
+                days = positioning.POSITIONING.short_volume if keep_days else None
+                patches.enter_context(patch.object(positioning, "POSITIONING", positioning.Positioning(days)))
                 source.__init__(broker, yahoo_quote=origin.yahoo_quote, yahoo_candles=origin.yahoo_candles,
                                 clock=clock)
 
@@ -215,11 +218,13 @@ async def profile(samples: int = 5, origin_ms: float = 170.0, finra_status: int 
 
                 await measured("single_first", first)
                 await measured("single_next", nxt)
-                reset()
+                reset(keep_days=True)
                 await measured("single_burst8", burst)
-                reset()
+                reset(keep_days=True)
                 await measured("batch16_cold", lambda: batch("batch16_cold"))
                 await measured("batch16_cached", lambda: batch("batch16_cached"))
+                reset()
+                await measured("batch16_all_cold", lambda: batch("batch16_all_cold"))
         finally:
             await stack.aclose()
     return {"origin_ms": origin_ms, "finra_status": finra_status, "samples": samples,

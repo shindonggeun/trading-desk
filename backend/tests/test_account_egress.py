@@ -700,7 +700,8 @@ def test_a_second_account_cannot_change_the_owners_runs_nor_the_desks_settings(d
     assert client.put("/api/paper/settings", json={"max_positions": 1}).status_code == 403, mode
     assert client.post("/api/briefs/morning/run").status_code == 403, mode
     assert client.get("/api/briefs/morning/list").json()["generating"] is False, mode
-    assert client.delete(f"/api/runs/{theirs}").status_code == 204, mode   # its own analysis
+    assert client.get(f"/api/runs/{theirs}/explain?refresh=1").status_code == 200, mode   # its own analysis
+    assert client.delete(f"/api/runs/{theirs}").status_code == 204, mode
 
     _login(client, OWNER)
     assert client.get(f"/api/runs/{owners}").status_code == 200, mode

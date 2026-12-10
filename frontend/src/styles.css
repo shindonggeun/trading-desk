@@ -1529,7 +1529,7 @@ h1 .fav-star { font-size: var(--fs-xl); }
   
 }
 
-.cal-weekend.cal-wd { color: var(--muted); opacity: .7; }
+.cal-weekend.cal-wd { color: var(--muted); }  /* #1376 opacity 없이 — 주말 요일 글자도 4.5:1 */
 
 .cal-cell.cal-today { border-color: var(--accent); }
 .cal-cell.cal-on { box-shadow: inset 0 0 0 2px var(--accent); }

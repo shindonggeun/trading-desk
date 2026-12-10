@@ -99,17 +99,20 @@ def _swings(bars: list[dict], k: int, timeframe: str, label: str, weight: float,
     for j in range(len(bars) - 1, -1, -1):
         hi_after[j] = max(hi_after[j + 1], bars[j]["close"])
         lo_after[j] = min(lo_after[j + 1], bars[j]["close"])
+    if len(bars) <= 2 * k:
+        return out
+    # #858 the window's extremes over plain lists (trend._swing_idx): the same values in the same order
+    highs, lows = [b["high"] for b in bars], [b["low"] for b in bars]
     for i in range(k, len(bars) - k):
-        window = bars[i - k:i + k + 1]
         decayed = weight * 0.5 ** ages[i]
         if decayed < 1e-6:   # long forgotten: also keeps a zone's total weight above zero
             continue
-        if bars[i]["high"] == max(b["high"] for b in window):
+        if highs[i] == max(highs[i - k:i + k + 1]):
             broken = bool(atr and hi_after[i + 1] > bars[i]["high"] + BROKEN_ATR * atr)
             out.append(_Candidate(bars[i]["high"], timeframe, f"{label} 스윙 고점" + (" (돌파됨)" if broken else ""),
                                   decayed * (BROKEN_FACTOR if broken else 1.0),
                                   max(bars[i]["open"], bars[i]["close"])))
-        if bars[i]["low"] == min(b["low"] for b in window):
+        if lows[i] == min(lows[i - k:i + k + 1]):
             broken = bool(atr and lo_after[i + 1] < bars[i]["low"] - BROKEN_ATR * atr)
             out.append(_Candidate(bars[i]["low"], timeframe, f"{label} 스윙 저점" + (" (이탈됨)" if broken else ""),
                                   decayed * (BROKEN_FACTOR if broken else 1.0),
@@ -487,10 +490,10 @@ async def support_resistance(prices, ticker: str, trade_date: str | None = None,
     return result
 
 
-async def cached(ticker: str, trade_date: str | None = None, clock=time.monotonic, *,
-                 horizon: str | None = None) -> bool:
-    """#858 whether support_resistance (no live price) would answer ``ticker`` from its cache now - no bars read."""
-    return await _CACHE.aget((ticker, trade_date, horizons.get(horizon).id), now=clock()) is not None
+def held(ticker: str, horizon: str | None = None, clock=time.monotonic) -> bool:
+    """#858 whether this process's memory answers support_resistance (no date, no live price) for ``ticker`` now -
+    no bars read. The shared tier is not asked (a lookup there is a round trip of its own)."""
+    return _CACHE.entry((ticker, None, horizons.get(horizon).id), now=clock()) is not None
 
 
 async def frame_bars(prices, ticker: str, trade_date: str | None, h: horizons.Horizon

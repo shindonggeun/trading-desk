@@ -183,8 +183,8 @@ from .runner import ANALYSTS, Hub, RunManager, RunRequest, make_fake_runner, run
 from .runner import rate_limited as run_rate_limited
 from .sectors import Duplicate, NotFound, Sectors, clean_name, clean_tickers
 from .settings import Settings, load
-from .sr import cached as sr_cached
 from .sr import frame_bars, support_resistance
+from .sr import held as sr_held
 from .stock_profile import MAX_TICKERS as PROFILE_MAX
 from .stock_profile import Profiles
 from .store import TERMINAL, AccountBindingChanged, Store, iso
@@ -3883,34 +3883,41 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         round, the playbooks' Toss daily bars: ~1 s). Asked here, the reads join the sources' queues as the request
         arrives (Yahoo: desk.pools.SOURCE's threads under its permits; the broker's daily bars: the batch's Toss
         daily gate) and an item finds its bars under way or read (desk.prices joins a read of the same bars). Only
-        the frame bars the item's own computation reads first (desk.sr.frame_bars), and only for a ticker whose
-        answer is not cached - a cached or stale-served one reads nothing now, as before. A KRX minute frame (its
-        Toss tail) is left to its item. A read that fails here is asked once more by its item."""
+        the frame bars the item's own computation reads (desk.sr.frame_bars), and only those it will read: a
+        playbooks / projection ticker's frame unless its answer is cached (a cached or stale-served one reads
+        nothing now, as before); a levels ticker's horizon frame unless this process holds its levels, and the swing
+        frame unless its gaps are fresh (the handler reads it for them then). The levels' shared tier is not asked:
+        one held there but not here has its bars read ahead (a read already cached in desk.prices costs nothing). A
+        KRX minute frame (its Toss tail) is left to its item. A read that fails here is asked once more by its item."""
         if kind not in ("levels", "playbooks", "projection") or (horizon is not None
                                                                  and horizon not in horizons.HORIZONS):
             return
         h = horizons.get(horizon)
+        swing = horizons.get(None)
 
-        async def answered(ticker: str) -> bool:
-            if kind == "levels":
-                return await sr_cached(ticker, horizon=h.id)
+        def frames(ticker: str) -> list[horizons.Horizon]:
             if kind == "playbooks":
-                return playbook_live.held(ticker, h.id)
-            return projections.held(ticker, h.id, h.sr_ttl_sec)
+                return [] if playbook_live.held(ticker, h.id) else [h]
+            if kind == "projection":
+                return [] if projections.held(ticker, h.id, h.sr_ttl_sec) else [h]
+            wanted = [] if sr_held(ticker, h.id) else [h]
+            found = gap_cache.get(ticker)                 # as levels() reads it
+            if (found is None or time.monotonic() - found[0] >= GAPS_TTL_SEC) and swing not in wanted:
+                wanted.append(swing)
+            return wanted
 
         async def toss_daily(ticker: str, count: int) -> None:
             async with toss_daily_gate:
                 await prices.candles(ticker, "1d", count)
 
-        async def frame(ticker: str) -> None:
-            if await answered(ticker):
-                return
+        async def read(ticker: str, wanted: list[horizons.Horizon]) -> None:
             reads = []
-            for interval, count in ((h.primary, h.primary_bars), (h.secondary, h.secondary_bars)):
-                if yahoo_only(ticker, interval, count):
-                    reads.append(prices.candles(ticker, interval, count))
-                elif interval == "1d" and family_key(ticker, interval, count)[2] == "broker":
-                    reads.append(toss_daily(ticker, count))
+            for frame in wanted:
+                for interval, count in ((frame.primary, frame.primary_bars), (frame.secondary, frame.secondary_bars)):
+                    if yahoo_only(ticker, interval, count):
+                        reads.append(prices.candles(ticker, interval, count))
+                    elif interval == "1d" and family_key(ticker, interval, count)[2] == "broker":
+                        reads.append(toss_daily(ticker, count))
             await asyncio.gather(*reads, return_exceptions=True)
 
         def settled(task: asyncio.Future) -> None:
@@ -3923,7 +3930,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 ticker = clean_ticker(name)
             except ValueError:
                 continue                       # its item answers 422
-            task = asyncio.ensure_future(frame(ticker))
+            wanted = frames(ticker)
+            if not wanted:
+                continue
+            task = asyncio.ensure_future(read(ticker, wanted))
             ahead_reads.add(task)
             task.add_done_callback(settled)
 

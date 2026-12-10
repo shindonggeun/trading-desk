@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -15,10 +16,22 @@ from . import nq_weekly_signal as signal
 def _inconsistent(row: dict) -> bool:
     """A bar whose close/open lies outside its own low-high range (e.g. Yahoo's quarterly settlement close)."""
     prices = [row.get(name) for name in ("open", "high", "low", "close")]
-    if any(type(value) not in (int, float) for value in prices):
+    if any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0 for value in prices):
         return False                 # left for nq._closed to reject as a malformed bar
     opened, high, low, close = prices
     return not low <= min(opened, close) <= max(opened, close) <= high
+
+
+def _mondays(rows: list) -> list[date]:
+    mondays: list[date] = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("at"), str):
+            raise TypeError("every weekly bar must have an ISO at label")
+        monday = nq._monday(row["at"])
+        if mondays and monday <= mondays[-1]:
+            raise ValueError("weekly bars must be unique and in ascending order")
+        mondays.append(monday)
+    return mondays
 
 
 def report(rows: list[dict], as_of: datetime, settings: dict, *, drop_inconsistent: bool = False) -> dict:
@@ -26,25 +39,30 @@ def report(rows: list[dict], as_of: datetime, settings: dict, *, drop_inconsiste
 
     ``drop_inconsistent`` removes bars whose OHLC contradict each other instead of failing: each removed
     week becomes a gap (its neighbours rewarm separately) and is listed in ``dropped_inconsistent_weeks``.
+    Only confirmed weeks with positive finite prices are dropped; malformed, duplicate or misordered input still
+    fails. ``input_weeks`` counts the dropped rows, while ``first_input_week``/``last_input_week`` and
+    ``missing_ranges`` describe the kept rows.
     """
     if as_of.utcoffset() is None:
         raise ValueError("as_of must include a UTC offset")
     if not isinstance(rows, list):
         raise TypeError("input must be a JSON array of weekly OHLC records")
     rules = signal.validate_settings(settings)
-    dropped: list[str] = []
-    if drop_inconsistent:
-        kept = []
-        for row in rows:
-            if isinstance(row, dict) and isinstance(row.get("at"), str) and _inconsistent(row):
-                dropped.append(nq._monday(row["at"]).isoformat())
-            else:
-                kept.append(row)
-        rows = kept
     local_day = as_of.astimezone(nq.NY).date()
     latest = local_day - timedelta(days=local_day.weekday())
     if as_of < signal._confirmed_at(latest):
         latest -= nq.WEEK
+    dropped: list[str] = []
+    if drop_inconsistent:
+        # Validate labels and order on the full input first so a drop never hides a duplicate or a misordered week.
+        mondays = _mondays(rows)
+        kept = []
+        for row, monday in zip(rows, mondays):
+            if monday <= latest and _inconsistent(row):   # forming weeks are not validated, so never dropped
+                dropped.append(monday.isoformat())
+            else:
+                kept.append(row)
+        rows = kept
 
     runs: list[list[dict]] = []
     gaps: list[dict] = []

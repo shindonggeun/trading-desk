@@ -116,10 +116,12 @@ _YAHOO_INTERVAL = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "60m": "6
 _MINUTES = {"5m": 5, "15m": 15, "30m": 30, "60m": 60, "120m": 120, "240m": 240}
 # How far back Yahoo keeps intraday bars; the chart says "최근 N일만" when a request runs past it.
 HISTORY_LIMIT_DAYS = {"1m": 7, "5m": 60, "15m": 60, "30m": 60, "60m": 730, "120m": 730, "240m": 730}
-# #1372 the Yahoo daily bars a KRX minute chart's closing buckets come from (_close_krx), read beside its minutes
-# (the days they span are not known yet) and one read per ticker at a time whatever its timeframe: wide enough for
-# the longest minute window Yahoo keeps (730 days of 60m bars: ~520 trading days). One request whatever its count
-KRX_CLOSE_DAILY = math.ceil(max(HISTORY_LIMIT_DAYS[i] for i in _MINUTES) * 5 / 7) + 5
+# #1372 the Yahoo daily bars a KRX minute chart's closing buckets come from (_close_krx), read beside its minutes (the
+# days they span are not known yet): as many as the trading days of the longest window Yahoo keeps for that
+# timeframe (5m-30m 60 days: 48; 60m-240m 730 days: 527), so the timeframes of one class asked together share one read
+# (_close_reads) - the chart read's four, two. Not one width for all: ~700 rows parsed (~27 ms of a worker thread
+# holding the GIL) for every 5m chart's few days
+KRX_CLOSE_DAILY = {i: math.ceil(HISTORY_LIMIT_DAYS[i] * 5 / 7) + 5 for i in _MINUTES}
 # Short bars move, long ones barely do: cache each for about as long as it stays useful.
 _CANDLE_TTL = {"1m": CANDLE_TTL_SEC, "5m": CANDLE_TTL_SEC, "15m": 60.0, "30m": 60.0, "60m": 120.0, "120m": 120.0,
                "240m": 300.0, "1d": CANDLE_TTL_SEC, "1w": 300.0, "1M": 3600.0, "1y": 3600.0}
@@ -850,7 +852,7 @@ class PriceSource:
                 log.info("broker candles for %s failed, using Yahoo: %s", ticker, type(exc).__name__)
             # #1372 a KRX minute chart's closing buckets (Yahoo's daily bars) and late tail (the 1-minute bars) do not
             # wait for its minutes: all three are read at once - one wait on the sources, not three in a row
-            tail = self._krx_tail_reads(ticker) if interval in _MINUTES and is_krx(ticker) else None
+            tail = self._krx_tail_reads(ticker, interval) if interval in _MINUTES and is_krx(ticker) else None
             try:
                 bars = await _source_read(self._yahoo_candles, ticker, interval, fetch)
             except BaseException:
@@ -906,13 +908,14 @@ class PriceSource:
             self._quiet = {k: until for k, until in self._quiet.items() if until > now}
         self._quiet[key] = now + CANDLES_EMPTY_RETRY_SEC
 
-    def _krx_tail_reads(self, ticker: str) -> tuple[asyncio.Future, asyncio.Future]:
+    def _krx_tail_reads(self, ticker: str, interval: str) -> tuple[asyncio.Future, asyncio.Future]:
         """#1372 a KRX minute chart's two reads beside its minutes, started now: the closing buckets' Yahoo daily
-        bars (KRX_CLOSE_DAILY, one read per ticker at a time - _close_reads) and the late tail's 1-minute bars
+        bars (KRX_CLOSE_DAILY, one read per ticker and width at a time - _close_reads) and the late tail's 1-minute bars
         (``candles``: its single flight and cache). Each a task of this caller's own: cancelling one leaves the
         shared read to the others."""
+        width = KRX_CLOSE_DAILY[interval]
         daily = asyncio.ensure_future(self._close_reads.run(
-            ticker, lambda: _source_read(self._yahoo_candles, ticker, "1d", KRX_CLOSE_DAILY)))
+            (ticker, width), lambda: _source_read(self._yahoo_candles, ticker, "1d", width)))
         recent = asyncio.ensure_future(self._recent_minutes(ticker))
         for read in (daily, recent):
             read.add_done_callback(_retrieved)          # a read nobody ends up waiting for (no minute bars)

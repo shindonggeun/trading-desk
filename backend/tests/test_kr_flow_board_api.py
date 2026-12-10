@@ -284,3 +284,42 @@ def test_flow_board_bounds_ownership_to_the_started_session(db_url, monkeypatch,
         assert current["ownership"]["as_of"] is None
     assert item["latest_ownership"]["as_of"] == ownership_day.isoformat()
     assert item["latest_ownership"]["ratio_pct"] == 50.0
+
+
+def test_flow_board_keeps_another_accounts_kis_reads_apart_from_the_owners(db_url, monkeypatch):
+    """#1334 over HTTP: the request view reaches KisStockFlow, so another account's board with the owner's starred
+    stock asks KIS itself instead of hitting what the owner's board read, and the owner's second board still hits."""
+    from tests.test_favorites import OWNER, PASSWORD
+    at, code = kst(TUE, 21), "005380"
+    kis = FakeKis()
+    app = _app(db_url, stock_flow=service(kis, at))
+    read = kr_flow_data.read
+
+    async def read_at(engine, market, days, favorites, now, **options):
+        return await read(engine, market, days, favorites, at, **options)
+
+    monkeypatch.setattr(kr_flow_data, "read", read_at)
+
+    def switch(client, username):    # one client (one lifespan: the broker issuer lock), accounts in turn
+        client.post("/api/auth/logout")
+        assert client.post("/api/auth/login", json={"username": username, "password": PASSWORD}).status_code == 204
+
+    def board(client):
+        response = client.get(URL, params={"market": "kospi", "days": 2})
+        assert response.status_code == 200
+        return {item["ticker"]: item for item in response.json()["favorites"]["items"]}
+
+    def asked():
+        return sum(params["FID_INPUT_ISCD"] == code for _, _, params in kis.calls)
+
+    with _login(app) as client:
+        assert client.post("/api/favorites", json={"ticker": f"{code}.KS"}).status_code in (200, 201, 204)
+        assert board(client)[f"{code}.KS"]["latest_ownership"]["status"] == "available"
+        assert asked() == 3
+        switch(client, OTHER)
+        assert client.post("/api/favorites", json={"ticker": f"{code}.KS"}).status_code in (200, 201, 204)
+        assert board(client)[f"{code}.KS"]["latest_ownership"]["status"] == "available"
+        assert asked() == 6                     # no hit on the owner's read
+        switch(client, OWNER)
+        board(client)
+        assert asked() == 6                     # the owner's own entry still hits

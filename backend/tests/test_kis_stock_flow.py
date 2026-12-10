@@ -517,3 +517,168 @@ def test_fetches_queued_at_once_are_capped(monkeypatch):
         await settle(flow)
         assert {call[2]["FID_INPUT_ISCD"] for call in kis.calls} == set(codes[:2])
     asyncio.run(run())
+
+
+async def _as(guest: bool, read):
+    """#1334 run ``read`` in the owner's (False) or a guest's (True) request view."""
+    from desk import view as request_view
+    token = request_view.GUEST.set(guest)
+    try:
+        return await read()
+    finally:
+        request_view.GUEST.reset(token)
+
+
+def _calls_for(kis, code):
+    return sum(params["FID_INPUT_ISCD"] == code for _, _, params in kis.calls)
+
+
+def test_the_owners_reads_are_not_a_guests_hits():
+    """#1334 the issue's reproduction: a guest's board neither hits nor joins the owner's entries (a hit on a starred
+    stock outside the Top 50 would say the owner starred it and opened the board), not even as the previous
+    session's fallback, and each view's own entries still hit."""
+    async def run():
+        kis = FakeKis()
+        flow = service(kis, kst(TUE, 21))
+        await _as(False, lambda: flow.collect([SEC], "kospi", TUE))
+        assert len(kis.calls) == 3
+        _, flows, _ = await _as(True, lambda: flow.collect([SEC], "kospi", TUE))
+        assert flows and len(kis.calls) == 6                 # the guest asked KIS itself
+        await _as(True, lambda: flow.collect([SEC], "kospi", TUE))
+        await _as(False, lambda: flow.collect([SEC], "kospi", TUE))
+        assert len(kis.calls) == 6                           # each view's own entry hit
+
+        # the owner's previous session's rows are no fallback for a guest whose fetch is still running
+        await _as(False, lambda: flow.collect([HYNIX], "kospi", MON))
+        kis.gates[HYNIX] = asyncio.Event()
+        rows = await _as(True, lambda: flow.collect([HYNIX], "kospi", TUE, budget_sec=0.01))
+        assert rows == ([], [], [])
+        kis.gates[HYNIX].set()
+        await asyncio.gather(*flow._flights.values())
+        from desk import view as request_view
+        assert {key[0] for key in flow._cache} == {SEC, HYNIX, request_view.GUEST_KEY}
+    asyncio.run(run())
+
+
+def test_a_guests_failed_call_is_not_the_owners():
+    """#1334 a guest's partly failed fetch is kept under the guest key: the owner's board asks KIS for itself."""
+    async def run():
+        kis = FakeKis()
+        kis.answers[ksf.PRICE_TR] = KisError("FHKST01010100: HTTP 500 EGW00201")
+        flow = service(kis, kst(TUE, 21))
+        await _as(True, lambda: flow.collect([SEC], "kospi", TUE))
+        kis.answers[ksf.PRICE_TR] = price()
+        _, _, owned = await _as(False, lambda: flow.collect([SEC], "kospi", TUE))
+        assert len(kis.calls) == 6 and any(row.denominator == "listed_shares" for row in owned)
+        # and the owner's failure is not a guest's
+        kis.answers[ksf.PRICE_TR] = KisError("FHKST01010100: HTTP 500 EGW00201")
+        await _as(False, lambda: flow.collect([HYNIX], "kospi", TUE))
+        kis.answers[ksf.PRICE_TR] = price()
+        _, _, owned = await _as(True, lambda: flow.collect([HYNIX], "kospi", TUE))
+        assert _calls_for(kis, HYNIX) == 6 and any(row.denominator == "listed_shares" for row in owned)
+    asyncio.run(run())
+
+
+def test_guest_kis_calls_leave_the_owner_a_slot():
+    """#1334 every guest KIS call through the module - the board's and the stock investors' - takes the one guest
+    slot first, so the owner's board is fetched while guests' calls hang."""
+    from desk import kis_stock_investors as ksi
+    from desk import view as request_view
+    assert ksf.GUEST_PARALLEL < ksf.KIS_PARALLEL
+
+    class Seen(FakeKis):
+        def __init__(self):
+            super().__init__()
+            self.guests = self.peak_guests = 0
+
+        async def get(self, path, tr_id, params):
+            guest = request_view.guest()
+            self.guests += guest
+            self.peak_guests = max(self.peak_guests, self.guests)
+            try:
+                return await super().get(path, tr_id, params)
+            finally:
+                self.guests -= guest
+
+    async def run():
+        kis = Seen()
+        for code in (SEC, HYNIX, "005380"):
+            kis.gates[code] = asyncio.Event()
+        flow = service(kis, kst(TUE, 21))
+        investors = ksi.KisStockInvestors(flow, now=Wall(kst(TUE, 21)))
+        board = asyncio.ensure_future(_as(True, lambda: flow.collect([SEC, HYNIX], "kospi", TUE, budget_sec=5)))
+        stock = asyncio.ensure_future(_as(True, lambda: investors.daily("005380", 5)))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert kis.peak_guests == ksf.GUEST_PARALLEL
+        _, flows, _ = await asyncio.wait_for(_as(False, lambda: flow.collect(["035420"], "kospi", TUE)), 1)
+        assert {row.ticker for row in flows} == {"035420.KS"}
+        for gate in kis.gates.values():
+            gate.set()
+        await board
+        await asyncio.gather(stock, return_exceptions=True)   # the board's fixture is no investors answer
+        assert kis.peak_guests == ksf.GUEST_PARALLEL
+    asyncio.run(run())
+
+
+def test_a_guest_entry_is_short_lived_and_never_served_past_its_ttl():
+    """#1334 the guests' shared key keeps a final answer PENDING_TTL at most (the owner's FINAL_TTL), and past it the
+    entry is not served while its refresh runs - unlike the owner's, served at once."""
+    async def run():
+        clock, kis = Clock(), FakeKis()
+        flow = service(kis, kst(TUE, 21), clock)
+        await _as(True, lambda: flow.collect([SEC], "kospi", TUE))
+        await _as(False, lambda: flow.collect([SEC], "kospi", TUE))
+        until = {key[0]: entry.expires_at - clock.t for key, entry in flow._cache.items()}
+        assert until == {"guest": ksf.PENDING_TTL, SEC: ksf.FINAL_TTL}
+        clock.t += ksf.PENDING_TTL + 1
+        kis.gates[SEC] = asyncio.Event()                 # the refresh hangs
+        rows = await _as(True, lambda: flow.collect([SEC], "kospi", TUE, budget_sec=0.01))
+        assert rows == ([], [], []) and not any(key[0] == "guest" for key in flow._cache)
+        kis.gates[SEC].set()
+        await asyncio.gather(*flow._flights.values())
+    asyncio.run(run())
+
+
+def test_guest_flights_and_entries_are_bounded_apart_from_the_owners(monkeypatch):
+    """#1334 guests' flights are GUEST_FLIGHTS on their own (the owner's still start) and the LRU bound is per view
+    (a guest walking many stocks cannot evict the owner's)."""
+    monkeypatch.setattr(ksf, "GUEST_FLIGHTS", 1)
+    monkeypatch.setattr(ksf, "CACHE_LIMIT", 1)
+
+    async def run():
+        kis = FakeKis()
+        flow = service(kis, kst(TUE, 21))
+        await _as(False, lambda: flow.collect([SEC], "kospi", TUE))
+        kis.gates[HYNIX] = asyncio.Event()
+        rows = await _as(True, lambda: flow.collect([HYNIX, "005380"], "kospi", TUE, budget_sec=0.01))
+        assert rows == ([], [], []) and _calls_for(kis, "005380") == 0     # past GUEST_FLIGHTS: pending
+        _, flows, _ = await _as(False, lambda: flow.collect(["035420"], "kospi", TUE))
+        assert flows                                      # the owner's flight still started
+        kis.gates[HYNIX].set()
+        await asyncio.gather(*flow._flights.values())
+        await _as(True, lambda: flow.collect(["005380"], "kospi", TUE))
+        before = len(kis.calls)
+        await _as(False, lambda: flow.collect(["035420"], "kospi", TUE))
+        assert len(kis.calls) == before                   # the owner's entry is still there
+        assert sum(key[0] == "guest" for key in flow._cache) == 1
+    asyncio.run(run())
+
+
+def test_only_the_owners_view_reads_and_writes_the_shared_tier(redis_server):
+    """#1334 a guest's read is no shared hit (the owner's value there says the owner read it) and writes nothing."""
+    at = kst(TUE, 21)
+
+    async def run():
+        sc.use(fakeredis.FakeRedis(server=redis_server, decode_responses=True),
+               fakeredis.FakeAsyncRedis(server=redis_server, decode_responses=True), SECRET)
+        owner = service(FakeKis(), at)
+        await _as(False, lambda: owner.collect([SEC], "kospi", TUE))
+        await asyncio.gather(*list(owner._background))
+        kis = FakeKis()
+        guest = service(kis, at)
+        await _as(True, lambda: guest.collect([SEC, HYNIX], "kospi", TUE))
+        await asyncio.gather(*list(guest._background))
+        assert len(kis.calls) == 6 and not guest._background
+        assert len(fakeredis.FakeRedis(server=redis_server).keys(f"td:{ksf.SHARED_NS}:*")) == 1     # the owner's
+    asyncio.run(run())

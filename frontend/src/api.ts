@@ -12,6 +12,7 @@ import type { DayCallSectorsResponse } from "./components/DayCallSectors";
 import type { ChartRead, GapReport, LinesReport, LineTf } from "./types";
 import type { RunRead, StockInvestors, StockInvestorsIntraday } from "./types";
 import { reviewPath } from "./chartFills";
+import { followSse, type StreamState } from "./sseFollow";
 import type { DayCallHistory, DayCallMarket, DayCallStats, DayCallToday, MorningBrief, MorningBriefEmpty, MorningBriefList } from "./types";
 import type { EarningsPreview, FuturesCandles, FuturesInterval, FuturesQuote, FuturesSession, PaperEquity, PaperSettings, PaperSettingsPatch, PaperSummary, PaperTrades, RunExplain, TipsView } from "./types";
 import type { BacktestReport, BacktestSummary, WeeklyHistoryRow, WeeklyMap, WeeklyMapError, CreditView, DeskConfig, EconCalendar, Favorite, Positioning, Sector, DeskEvent, BoardItem, Estimate, EstimatedCandles, FlowInterval, FuturesFlow, FlowMarket, Instrument, LivePlaybooks, MacroBrief, MarketFlow, PlanStats, Portfolio, RegimeSnapshot, RunPage, SupportResistance, BottomZone, ReportDetail, ReportList, Halving, FundBrief, FundChanges, FundDetail, FearIndex, FuturesDaily, FuturesIntraday, IntradayBucket, IntradayFlow, MarketMonth, SectorNewsView, LongShortItem, Projection, StockProfile } from "./types";
@@ -768,7 +769,7 @@ export function followRun(id: string, onEvent: (e: DeskEvent) => void, onClosed?
   };
 }
 
-export type StreamState = "live" | "lost";
+export type { StreamState } from "./sseFollow";
 
 /** Live "내 투자" snapshots every few seconds (GET /api/portfolio/stream).
  * EventSource retries a dropped connection by itself, but any non-200 answer (a 502 while
@@ -777,61 +778,39 @@ export type StreamState = "live" | "lost";
  * failures retry with a growing pause. #705 The stream's first message is the snapshot, so the panel opens
  * it straight away (no REST read before it — the server built the snapshot twice); the access check's
  * answer is drawn when the stream fails, and its other errors go to ``onFailure`` until a snapshot was drawn.
- * #775 a 403 calls ``onAccessDenied`` and schedules no retry — that is what keeps a not-owner from reconnecting. */
+ * #775 a 403 calls ``onAccessDenied`` and schedules no retry — that is what keeps a not-owner from reconnecting.
+ * #1308 a hidden tab closes the stream ("paused") and a visible one reopens it; the new stream's first message is
+ * the snapshot again, so nothing else is read. After a 401 · 403 it stays closed, visible or not (sseFollow.ts). */
 export function followPortfolio(
   onSnapshot: (p: Portfolio) => void,
   onState: (s: StreamState) => void,
   onAccessDenied: () => void,
   onFailure?: (e: unknown) => void,
 ): () => void {
-  let source: EventSource | null = null;
-  let timer: number | undefined;
-  let stopped = false;
-  let delay = 3000;
   let seen = false;     // a snapshot was drawn: later failures show only as "lost", as before
-
-  const retry = () => {
-    if (stopped) return;
-    timer = window.setTimeout(open, delay);
-    delay = Math.min(delay * 2, 60000);
-  };
-  function open() {
-    if (stopped) return;
-    const es = new EventSource("/api/portfolio/stream");
-    source = es;
-    es.onopen = () => {
-      delay = 3000;
-      onState("live");
-    };
-    es.onmessage = (msg) => {
+  return followSse({
+    url: "/api/portfolio/stream",
+    onMessage: (data) => {
       seen = true;
-      onSnapshot(JSON.parse(msg.data));
-    };
-    es.onerror = () => {
-      onState("lost");
-      if (es.readyState !== EventSource.CLOSED) return; // the browser is retrying
+      onSnapshot(JSON.parse(data));
+    },
+    onState,
+    check: (current) =>
       request<Portfolio>("/api/portfolio", { cache: "no-store", headers: { [BACKGROUND_HEADER]: "1" } }).then((p) => {
-        if (stopped) return;
+        if (!current()) return false;
         seen = true;
         onSnapshot(p);        // the account answers: draw it while the stream comes back
-        retry();
+        return true;
       }, (e) => {
-        if (stopped || e instanceof Unauthorized) return;
+        if (!current() || e instanceof Unauthorized) return false;
         if (e instanceof ApiError && e.status === 403) {
           onAccessDenied();
-          return;
+          return false;
         }
         if (!seen) onFailure?.(e);   // first load only, as the REST read before the stream did
-        retry();
-      });
-    };
-  }
-  open();
-  return () => {
-    stopped = true;
-    window.clearTimeout(timer);
-    source?.close();
-  };
+        return true;
+      }),
+  });
 }
 
 /** GET /api/live/stream 한 프레임(백엔드 desk/live.py): 장중이면 현재가 · 최근 1분봉, 장 마감이면 state=closed. */
@@ -845,41 +824,15 @@ export interface LiveFrame {
   bars_error?: string;
 }
 
-/** 실시간 차트(#26)의 흐름. 끊기면 followPortfolio 처럼 API 에 한 번 묻고 점점 늦게 다시 연다. */
+/** 실시간 차트(#26)의 흐름. 끊기면 followPortfolio 처럼 API 에 한 번 묻고 점점 늦게 다시 연다.
+ * #1308 숨은 탭에서는 닫고("paused") 보이면 다시 연다 — 그 사이 봉은 LiveChart 가 refill 로 채운다. */
 export function followLive(ticker: string, onFrame: (f: LiveFrame) => void, onState: (s: StreamState) => void): () => void {
-  let source: EventSource | null = null;
-  let timer: number | undefined;
-  let stopped = false;
-  let delay = 3000;
-
-  const retry = () => {
-    if (stopped) return;
-    timer = window.setTimeout(open, delay);
-    delay = Math.min(delay * 2, 60000);
-  };
-  function open() {
-    if (stopped) return;
-    const es = new EventSource(`/api/live/stream?ticker=${encodeURIComponent(ticker)}`);
-    source = es;
-    es.onopen = () => {
-      delay = 3000;
-      onState("live");
-    };
-    es.onmessage = (msg) => onFrame(JSON.parse(msg.data));
-    es.onerror = () => {
-      onState("lost");
-      if (es.readyState !== EventSource.CLOSED) return;
-      api.me().then(retry, (e) => {
-        if (!(e instanceof Unauthorized)) retry();
-      });
-    };
-  }
-  open();
-  return () => {
-    stopped = true;
-    window.clearTimeout(timer);
-    source?.close();
-  };
+  return followSse({
+    url: `/api/live/stream?ticker=${encodeURIComponent(ticker)}`,
+    onMessage: (data) => onFrame(JSON.parse(data)),
+    onState,
+    check: () => api.me().then(() => true, (e) => !(e instanceof Unauthorized)),
+  });
 }
 
 /** #203 · #206 GET /api/oscillator — RSI · 스토캐스틱 과열 · 침체 판정과 과거 극단 뒤 통계 */

@@ -45,6 +45,8 @@ const TESTS = [
   ["push-state", "loopback"],
   ["pwa-product", "loopback"],
   ["quote-board-status", "loopback"],
+  // the build: StrictMode's double effects on the dev server would double the stream and request counts (#1308)
+  ["sse-pause", "build"],
   ["stock-social", "dev"],
   // the build: the dev server's StrictMode runs the options effect twice, and the test counts the requests
   ["us-flow-board", "build"],

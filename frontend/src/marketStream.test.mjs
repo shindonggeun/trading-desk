@@ -40,7 +40,7 @@ async function fixture(t) {
   globalThis.EventSource = FixtureSource;
   const module = new URL("./marketStream.ts", import.meta.url);
   module.searchParams.set("test", t.name);
-  const { setEventSourceFactory, streamCovers, subscribe } = await import(module);
+  const { setEventSourceFactory, streamCovers, streamOpenedAt, subscribe } = await import(module);
   const connections = [];
   setEventSourceFactory((url) => {
     const connection = new FixtureSource(url);
@@ -52,7 +52,7 @@ async function fixture(t) {
     document.dispatchEvent(new Event("visibilitychange"));
     t.mock.timers.tick(300);
   };
-  return { connections, changeVisibility, streamCovers, subscribe };
+  return { connections, changeVisibility, streamCovers, streamOpenedAt, subscribe };
 }
 
 test("a retained quote snapshot reaches the replacement subscription after a hidden-tab reconnect", async (t) => {
@@ -107,4 +107,19 @@ test("a repeated alert ID after reconnect is still delivered only once", async (
   changeVisibility("visible");
   connections[1].emit("alert", alert);
   assert.deepEqual(seen, ["alert-event"]);
+});
+
+test("#1308 a visible tab reopens the stream at once (no gathering pause) and stamps the open time", async (t) => {
+  const { connections, streamOpenedAt, subscribe } = await fixture(t);
+  t.after(subscribe("alert", [], () => {}));
+  t.mock.timers.tick(300);
+  assert.equal(connections.length, 1);
+  document.visibilityState = "hidden";
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(connections[0].closed, true, "hidden: closed without waiting");
+  assert.equal(streamOpenedAt(), null);
+  document.visibilityState = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(connections.length, 2, "visible: reopened in the same task, before any timer");
+  assert.equal(typeof streamOpenedAt(), "number");
 });

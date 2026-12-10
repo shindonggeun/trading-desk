@@ -9,7 +9,7 @@ import { sameTicker } from "./ticker";
  *   나머지 이벤트는 재접속을 걸쳐 중복을 거른다. 키마다 마지막 값을 둔다(늦게 붙은 구독자에게 바로 준다).
  * - 채널이 "살아 있다" = 연결됨 · ready 받음 · degraded 에 없음 · 45초 안에 무엇이든 받음. 키는 이 연결에서
  *   한 번이라도 받은 것만 살아 있다고 본다(스트림이 보내지 않는 키는 폴링이 맡는다).
- * - 끊기거나 reset · 45초 무소식이면 닫고, 지터를 둔 백오프로 다시 연다. 가려진 탭에서는 닫고 보이면 다시 연다.
+ * - 끊기거나 reset · 45초 무소식이면 닫고, 지터를 둔 백오프로 다시 연다. 가려진 탭에서는 닫고 보이면 (모으지 않고) 바로 다시 연다.
  * 폴링과의 연결은 livePoll.ts.
  */
 
@@ -51,6 +51,8 @@ type State = {
   seenQuoteIds: Set<string>;
   seenIds: Set<string>;
   fails: number;
+  /** #1308 지금 연결을 연 시각(ms) — 이 뒤에 끝난 REST 는 이 연결이 놓친 것이 없다(livePoll.ts) */
+  openedAt: number;
   retryTimer?: number;
   reopenTimer?: number;
   watchdog?: number;
@@ -59,7 +61,7 @@ type State = {
 const subs = new Set<Sub>();
 const watchers = new Set<() => void>();
 const st: State = { es: null, url: null, ready: false, degraded: new Set(), lastAt: 0, seenKeys: new Set(), last: new Map(),
-  seenQuoteIds: new Set(), seenIds: new Set(), fails: 0 };
+  seenQuoteIds: new Set(), seenIds: new Set(), fails: 0, openedAt: 0 };
 
 /** 테스트 · 개발용: EventSource 를 바꿔 끼운다(가짜 스트림) */
 let makeSource: (url: string) => EventSource = (url) => new EventSource(url, { withCredentials: true });
@@ -186,6 +188,7 @@ function open(url: string): void {
   st.url = url;
   st.ready = false;
   st.lastAt = Date.now();
+  st.openedAt = Date.now();
   for (const c of CHANNELS) es.addEventListener(c, onData as EventListener);
   es.addEventListener("ready", ((ev: MessageEvent) => {
     const d = parse(ev);
@@ -206,23 +209,29 @@ function open(url: string): void {
   }, 5_000);
 }
 
+/** 구독 모음 · 탭 가시성에 맞춰 지금 연다 · 다시 연다 · 닫는다 */
+function sync(): void {
+  window.clearTimeout(st.reopenTimer);
+  st.reopenTimer = undefined;
+  const url = hidden() ? null : wanted();
+  if (url === st.url) return;
+  if (st.retryTimer !== undefined && url) return;   // 백오프 중 — 그 차례에 새 모음으로 연다
+  close();
+  if (url) open(url);
+  notify();
+}
+
 /** 구독 모음에 맞춰 연결을 연다 · 다시 연다 · 닫는다(바로 하지 않고 잠깐 모아서) */
 function wantOpen(): void {
   if (typeof window === "undefined") return;
   window.clearTimeout(st.reopenTimer);
-  st.reopenTimer = window.setTimeout(() => {
-    st.reopenTimer = undefined;
-    const url = hidden() ? null : wanted();
-    if (url === st.url) return;
-    if (st.retryTimer !== undefined && url) return;   // 백오프 중 — 그 차례에 새 모음으로 연다
-    close();
-    if (url) open(url);
-    notify();
-  }, REOPEN_DEBOUNCE_MS);
+  st.reopenTimer = window.setTimeout(sync, REOPEN_DEBOUNCE_MS);
 }
 
 if (typeof document !== "undefined") {
-  document.addEventListener("visibilitychange", () => wantOpen());
+  // #1308 탭 가시성은 구독 모음을 바꾸지 않는다 — 모으지 않고 바로. 다시 보일 때 연결이 폴링의 밀린 차례(poll.ts)보다
+  // 먼저 열려야 그 REST 가 연결 뒤에 끝나고, live 전환의 다시 읽기를 건너뛸 수 있다(livePoll.ts)
+  document.addEventListener("visibilitychange", () => { if (typeof window !== "undefined") sync(); });
 }
 
 /** 그 채널(과 키)이 지금 스트림으로 오고 있나 — 폴링을 쉬어도 되나 */
@@ -246,6 +255,11 @@ function streamReady(channel: StreamChannel, key?: string): boolean {
 export function streamCovers(channel: StreamChannel, keys: string[] | null): boolean {
   if (keys === null) return streamLive(channel);
   return keys.length > 0 && keys.every((key) => streamLive(channel, key));
+}
+
+/** #1308 지금 연결을 연 시각(ms). 연결이 없으면 null */
+export function streamOpenedAt(): number | null {
+  return st.es ? st.openedAt : null;
 }
 
 /** 그 채널 · 키의 마지막 메시지(지연 표시용) */

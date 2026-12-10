@@ -328,3 +328,19 @@ def test_beta_closes_leave_out_an_empty_read_and_a_bar_still_trading(monkeypatch
     finally:
         estimate._BETA_CLOSES.clear()
         estimate._BETA_FAILED.clear()
+
+
+def test_a_failed_index_read_gives_no_beta_and_is_asked_again(monkeypatch):
+    """#1318 the stock's long bars came, the index's did not: no beta this time, none remembered for the day."""
+    from desk import estimate
+
+    def long_closes(ticker):
+        if ticker == "069500.KS":
+            raise estimate.YahooEmpty("throttled")
+        return BETA_STOCK
+
+    est = _estimator(CLOSES)
+    est._beta_closes = long_closes
+    assert asyncio.run(est._beta("035720.KS")) is None and "035720.KS" not in est._betas
+    est._beta_closes = lambda t: CLOSES[t]
+    assert asyncio.run(est._beta("035720.KS"))[1] == 30

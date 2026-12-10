@@ -184,18 +184,19 @@ class _Origin:
         self._yahoo("yahoo_quote")
         return self.bars(ticker, "1d", 1)[-1].close, "USD"
 
-    def yahoo_closes(self, ticker: str, session, period: str = "15d") -> list[tuple[date, float]]:
+    def yahoo_closes(self, ticker: str, session, period: str = "15d", repair: bool = True) -> list[tuple[date, float]]:
         # This fake replaces estimate._yahoo_rows, which normally takes the process permit.
         pools = getattr(api, "pools", None)
         with pools.yahoo_slot() if pools is not None else nullcontext():
             self._yahoo("yahoo_closes")
+        # #1318 as many sessions as Yahoo gives for the period: 15 days hold ~11 (no beta), the beta's months 70
         days = []
         day = NOW.date()
-        while len(days) < 70:                 # #1271 enough daily returns for a beta (BETA_MIN_SAMPLES)
+        while len(days) < (11 if period == "15d" else 70):
             if day.weekday() < 5:
                 days.append(day)
             day -= timedelta(days=1)
-        return [(d, 40.0 + i) for i, d in enumerate(reversed(days))]   # the last ten as before: 100 to 109
+        return [(d, 109.0 - i) for i, d in enumerate(days)][::-1]   # the last ten as before: 100 to 109
 
     # Binance: async
     async def binance(self, request: httpx.Request) -> httpx.Response:

@@ -398,6 +398,8 @@ AFTER_HOURS_TTL_SEC = 15.0   # the KRX's own after-hours trade (#283): an auctio
 # #1010 an open NXT session is live trading: its trade is read this fresh (one call per code at a time). Naver's
 # quote is itself ~5-7 s behind; at 15 s, stacked on the board's own poll, a price stayed up to a minute old
 NXT_TTL_SEC = 5.0
+# #1335 a guest request's Naver reads (the NXT and the KRX after-hours trades) at a time: the owner's board keeps the rest
+NAVER_GUEST_PARALLEL = 1
 NAVER_URL = "https://m.stock.naver.com/api/stock/{code}/basic"
 NXT_SESSIONS = ("AFTER_MARKET", "PRE_MARKET")
 
@@ -597,6 +599,26 @@ def _retrieved(task: asyncio.Future) -> None:
         task.exception()
 
 
+def _guest_key(key) -> bool:
+    return isinstance(key, tuple) and bool(key) and key[0] == view.GUEST_KEY
+
+
+def _keep(store: dict | set, key, value=None) -> None:
+    """#1335 ``key`` into ``store`` (a dict: with ``value``), CACHE_MAX per view: a full view starts over, the
+    other view's entries stay - a guest's reads never evict the owner's."""
+    guest = _guest_key(key)
+    same = [k for k in store if _guest_key(k) == guest]
+    if isinstance(store, set):
+        if key not in store and len(same) >= CACHE_MAX:
+            store.difference_update(same)
+        store.add(key)
+        return
+    if key not in store and len(same) >= CACHE_MAX:
+        for k in same:
+            del store[k]
+    store[key] = value
+
+
 @dataclass(frozen=True)
 class EstimateStages:
     closes: asyncio.Semaphore
@@ -618,12 +640,17 @@ class BinanceEstimator:
         # fake runner) answers for the beta too unless ``beta_closes`` is given
         self._beta_closes = beta_closes or (yahoo_beta_closes if daily_closes is yahoo_daily_closes else None)
         self._after_hours = after_hours
-        self._nxt: dict[str, tuple[float, object]] = {}
+        # #1335 the NXT and the KRX after-hours trades, their codes seen on NXT and their reads are kept per view
+        # (``_key``): an owner's cached trade (how fast it answers) or a code it found on NXT would tell another
+        # account which KRX stocks the owner's board read off hours. Each view is bounded by CACHE_MAX on its own,
+        # and a guest's Naver reads are NAVER_GUEST_PARALLEL at a time
+        self._nxt: dict[object, tuple[float, object]] = {}
         self._overtime = overtime
-        self._ot: dict[str, tuple[float, object]] = {}
+        self._ot: dict[object, tuple[float, object]] = {}
         # #283: codes Naver has shown an NXT quote for - their minute chart is the combined KRX + NXT
         # feed, so a failed NXT read must not pass that off as the KRX after-hours auction
-        self._nxt_listed: set[str] = set()
+        self._nxt_listed: set[object] = set()
+        self._naver_guest = shared_cache.GuestSlots(NAVER_GUEST_PARALLEL)
         self._now = now
         self._clock = clock
         self._us: dict[str, str] = {}
@@ -802,7 +829,7 @@ class BinanceEstimator:
         return True, hit[1]
 
     @staticmethod
-    def _key(key: str):
+    def _key(key):
         """#1230 a cache · flight key as the view in hand keeps it (desk.view): a guest's estimates apart from the
         owner's - an owner's cached one (its ``fetched_at``, how fast it answers) would tell another account which
         tickers the owner's board reads off hours, the ones the KIS feed subscribes. The owner's key as it was."""
@@ -1106,33 +1133,31 @@ class BinanceEstimator:
         share one read (#1010)."""
         if self._after_hours is None:
             return None
-        cached = self._nxt.get(code)
+        cached = self._nxt.get(self._key(code))
         if cached and self._clock() - cached[0] < NXT_TTL_SEC:
             return cached[1]  # type: ignore[return-value]
-        return await self._flights.run(("nxt", code), lambda: self._read_nxt(code))
+        return await self._flights.run(self._key(("nxt", code)), lambda: self._read_nxt(code))
 
     async def _read_nxt(self, code: str) -> tuple[float, datetime, bool] | None:
-        found = await asyncio.to_thread(self._after_hours, code)
+        key = self._key(code)
+        async with self._naver_guest.hold():
+            found = await asyncio.to_thread(self._after_hours, code)
         if found:
-            if len(self._nxt_listed) >= CACHE_MAX:
-                self._nxt_listed.clear()
-            self._nxt_listed.add(code)
-        if len(self._nxt) >= CACHE_MAX:
-            self._nxt.clear()
-        self._nxt[code] = (self._clock(), found)
+            _keep(self._nxt_listed, key)
+        _keep(self._nxt, key, (self._clock(), found))
         return found
 
     async def _overtime_trade(self, code: str) -> Overtime | None:
         """#283: today's KRX after-hours trade, cached like the NXT trade. None for a stock seen on NXT."""
-        if self._overtime is None or code in self._nxt_listed:
+        key = self._key(code)
+        if self._overtime is None or key in self._nxt_listed:
             return None
-        cached = self._ot.get(code)
+        cached = self._ot.get(key)
         if cached and self._clock() - cached[0] < AFTER_HOURS_TTL_SEC:
             return cached[1]  # type: ignore[return-value]
-        found = await asyncio.to_thread(self._overtime, code)
-        if len(self._ot) >= CACHE_MAX:
-            self._ot.clear()
-        self._ot[code] = (self._clock(), found)
+        async with self._naver_guest.hold():
+            found = await asyncio.to_thread(self._overtime, code)
+        _keep(self._ot, key, (self._clock(), found))
         return found
 
     async def minute_marks(self, ticker: str, since: datetime, pages: int = MINUTE_PAGES) -> list[dict]:

@@ -31,6 +31,7 @@ fetch - a cache must never make a page fail or wait.
   ``DESK_REDIS_CACHE_KEY``) and are never logged.
 
 ``TieredCache`` wraps a ``desk.ttl_cache.TTLCache`` with the same calls, reading memory first, then Redis.
+#1335 it keeps a guest request's values (desk.view) apart: a memory of their own, never Redis (see the class).
 """
 
 from __future__ import annotations
@@ -45,8 +46,8 @@ import math
 import os
 import threading
 import time
-from collections.abc import Callable, Hashable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable, Hashable
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,7 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from desk import view
 from desk.ttl_cache import TTLCache
 
 log = logging.getLogger(__name__)
@@ -64,6 +66,14 @@ DOWN_SEC = 30.0             # how long to skip Redis after a failure
 MAX_VALUE_BYTES = 512_000   # larger values stay in memory only
 MAX_RAW_CHARS = MAX_VALUE_BYTES * 3 // 2 + 1024   # a sealed value (base64) of that size; longer = not ours
 MAX_TTL_SEC = 7 * 86400     # no cache here lives longer (the closed-market waits run over a long weekend)
+# #1335 a guest request's TieredCache values (desk.view): every non-owner account shares the one guest key, so an
+# entry there tells another guest what was read - kept this long at most (not the owner's 5-30 min), this many
+GUEST_TTL_SEC = 60.0
+GUEST_MAX = 32
+# #1335 guest computations of the derived views (levels, gap odds, oscillator) under way at once in the process,
+# and waiting for that, at most: each reads years of Yahoo bars, and the owner's screens share desk.pools.YAHOO
+GUEST_PARALLEL = 2
+GUEST_WAITING = 16
 LATEST_KEEP_SEC = 90.0      # a latest value (flows) stays shared at least this long: the collector's snapshot
                             # jobs read every minute, while the card's own cache (and its "ttl") is 30-60 s
 SKEW_SEC = 5.0              # clocks of the api · collector · analyst hosts
@@ -552,6 +562,44 @@ def latest(hit: tuple[Any, float, float] | None) -> tuple[dict, float, float] | 
     return value, ttl, min(left, ttl)
 
 
+class GuestBusy(RuntimeError):
+    """#1335 too many guest computations are waiting already (``GuestSlots``): not read now."""
+
+
+class GuestSlots:
+    """#1335 a guest request's (desk.view) costly source work, ``parallel`` at a time and ``waiting`` waiting at
+    most (None: no bound) - beyond, ``GuestBusy``. The owner's view and the desk's own work pass straight
+    through: a guest's reads never take the owner's whole share of a source. One gate per event loop (as
+    desk.prices.PriceSource's broker gate): asyncio's primitives belong to the loop they were made on."""
+
+    def __init__(self, parallel: int, waiting: int | None = None) -> None:
+        self.parallel, self.waiting = parallel, waiting
+        self._gate: asyncio.Semaphore | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._queued = 0
+
+    @asynccontextmanager
+    async def hold(self) -> AsyncIterator[None]:
+        if not view.guest():
+            yield
+            return
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            self._gate, self._loop, self._queued = asyncio.Semaphore(self.parallel), loop, 0
+        if self.waiting is not None and self._queued >= self.waiting:
+            raise GuestBusy("too many guest reads waiting")
+        self._queued += 1
+        try:
+            async with self._gate:  # type: ignore[union-attr]
+                yield
+        finally:
+            self._queued -= 1
+
+
+# #1335 the derived views' guest computations (desk.sr, desk.gap_fill, desk.oscillator)
+DERIVED = GuestSlots(GUEST_PARALLEL, GUEST_WAITING)
+
+
 class TieredCache:
     """A ``TTLCache`` (memory, this process) in front of the shared tier, with the same calls.
 
@@ -560,41 +608,65 @@ class TieredCache:
     both. ``ttl <= 0`` (the "do not keep" rule for failures) drops the memory entry and writes nothing - a
     shared copy written earlier stays until its own TTL (no caller writes a failure over a good value).
     ``entry``/``pop``/``values`` see memory only; an entry taken from Redis is stamped when it was taken.
-    Async callers use ``aget``/``aput``; the sync calls skip Redis on the event loop thread."""
+    Async callers use ``aget``/``aput``; the sync calls skip Redis on the event loop thread.
+
+    #1335 every call works in the view in hand (desk.view). The owner's requests and the desk's own work (the
+    prewarm, the collector, the analyst) use ``local`` and Redis as before. A guest request's use ``guest``: a
+    memory of its own under the guest key (``view.GUEST_KEY`` first), ``GUEST_MAX`` entries for at most ``GUEST_TTL_SEC``,
+    and never Redis - an owner's value (memory or shared) would tell another account, by being there and by how
+    fast it answers, which tickers the owner read lately; a guest's reads never evict the owner's either.
+    ``clear`` empties both."""
 
     def __init__(self, namespace: str, local: TTLCache, local_max: float | None = None,
                  wall: Callable[[], float] = time.time) -> None:
         self.namespace, self.local = namespace, local
         self.local_max = local.ttl if local_max is None else local_max
         self._wall = wall
+        self.guest = TTLCache(min(local.max_items, GUEST_MAX), min(local.ttl, GUEST_TTL_SEC),
+                              clock=local._clock)   # the same clock as the owner's memory
 
-    # -- memory-only calls kept as they were
+    def _memory(self) -> TTLCache:
+        return self.guest if view.guest() else self.local
+
+    @staticmethod
+    def _key(key):
+        """The key in the view in hand: a guest's under view.GUEST_KEY, the owner's as it was."""
+        return (view.GUEST_KEY, key) if view.guest() else key
+
+    # -- memory-only calls kept as they were (each in the view's own memory)
     def entry(self, key, *, now: float | None = None):
-        return self.local.entry(key, now=now)
+        return self._memory().entry(self._key(key), now=now)
 
     def pop(self, key, default: Any = None):
-        return self.local.pop(key, default)
+        return self._memory().pop(self._key(key), default)
 
     def values(self, *, now: float | None = None):
-        return self.local.values(now=now)
+        return self._memory().values(now=now)
 
     def clear(self) -> None:
         self.local.clear()
+        self.guest.clear()
 
     def __len__(self) -> int:
-        return len(self.local)
+        return len(self._memory())
 
     @property
     def ttl(self) -> float:
         return self.local.ttl
 
-    # -- two tiers
+    # -- two tiers (the owner's view); a guest's stays in its own memory
+    def _guest_put(self, key, value, ttl: float | None, now: float | None) -> None:
+        life = self.guest.ttl if ttl is None else min(float(ttl), self.guest.ttl)
+        self.guest.put(self._key(key), value, life, now=now)
+
     def _keep(self, key, hit, now: float | None) -> Any:
         value, _age, left = hit
         self.local.put(key, value, min(left, self.local_max), now=now)
         return value
 
     def get(self, key, default: Any = None, *, ahead: float = 0.0, now: float | None = None):
+        if view.guest():
+            return self.guest.get(self._key(key), default, ahead=ahead, now=now)
         mine = self.local.get(key, _MISS, ahead=ahead, now=now)
         if mine is not _MISS:
             return mine
@@ -604,11 +676,16 @@ class TieredCache:
         return self._keep(key, hit, now)
 
     def put(self, key, value, ttl: float | None = None, *, now: float | None = None) -> None:
+        if view.guest():
+            self._guest_put(key, value, ttl, now)
+            return
         life = self.local.ttl if ttl is None else float(ttl)
         self.local.put(key, value, ttl, now=now)
         put(self.namespace, key, value, life)
 
     async def aget(self, key, default: Any = None, *, ahead: float = 0.0, now: float | None = None):
+        if view.guest():
+            return self.guest.get(self._key(key), default, ahead=ahead, now=now)
         mine = self.local.get(key, _MISS, ahead=ahead, now=now)
         if mine is not _MISS:
             return mine
@@ -618,6 +695,9 @@ class TieredCache:
         return self._keep(key, hit, now)
 
     async def aput(self, key, value, ttl: float | None = None, *, now: float | None = None) -> None:
+        if view.guest():
+            self._guest_put(key, value, ttl, now)
+            return
         life = self.local.ttl if ttl is None else float(ttl)
         self.local.put(key, value, ttl, now=now)
         await aput(self.namespace, key, value, life)

@@ -1,0 +1,395 @@
+"""#1335 the derived caches (support / resistance, gap odds, oscillator, the projection, the levels' line gaps) and
+the off-hours estimator's NXT · KRX after-hours trades are kept per request view (desk.view): a value the owner's
+view made is never another account's hit (its presence and how fast it answers would tell which tickers the owner
+read lately), a guest's values never reach the shared tier (Redis), live a short while and never evict the owner's,
+and a guest's source work runs a few at a time. The owner's view - and the desk's own work outside requests (the
+prewarm, the collector) - keeps the memory and the shared tier as before."""
+
+import asyncio
+import threading
+from contextlib import contextmanager
+from datetime import UTC, datetime
+
+import fakeredis
+import pytest
+
+from desk import gap_fill, oscillator, sr, view
+from desk import shared_cache as sc
+from desk.estimate import CACHE_MAX, BinanceEstimator, Overtime
+from desk.projection import Projections
+from desk.ttl_cache import TTLCache
+from tests.test_gap_fill import series
+from tests.test_sr import DAILY, WEEKLY, _source
+
+
+@contextmanager
+def _guest(guest: bool = True):
+    token = view.GUEST.set(guest)
+    try:
+        yield
+    finally:
+        view.GUEST.reset(token)
+
+
+async def _as(guest: bool, read):
+    with _guest(guest):
+        return await read()
+
+
+@pytest.fixture
+def redis():
+    server = fakeredis.FakeServer()
+    sync = fakeredis.FakeRedis(server=server, decode_responses=True)
+    sc.use(sync, fakeredis.FakeAsyncRedis(server=server, decode_responses=True))
+    yield sync
+    sc.use(None, None)
+
+
+# ------------------------------------------------------------------ TieredCache
+
+
+def test_a_tiered_cache_keeps_the_owners_values_from_a_guest_and_a_guests_from_redis(redis):
+    cache = sc.TieredCache("osc", TTLCache(8, 900))
+    cache.put("NVDA", {"zone": "hot"})                          # the owner's view (outside a request)
+    assert len(redis.keys("*")) == 1
+    with _guest():
+        assert cache.get("NVDA") is None and cache.entry("NVDA") is None       # not the owner's hit
+        assert asyncio.run(cache.aget("NVDA")) is None
+        cache.put("NVDA", {"zone": "guest"})
+        asyncio.run(cache.aput("AMD", {"zone": "guest"}))
+        assert cache.get("NVDA") == {"zone": "guest"} and len(cache) == 2
+    assert len(redis.keys("*")) == 1                            # a guest's value never reaches the shared tier
+    assert cache.get("NVDA") == {"zone": "hot"} and cache.get("AMD") is None   # nor the owner's memory
+    assert cache.local.entry("NVDA") is not None and cache.guest.entry((view.GUEST_KEY, "NVDA")) is not None
+
+    other = sc.TieredCache("osc", TTLCache(8, 900))             # another process: its memory is cold
+    with _guest():
+        assert other.get("NVDA") is None                        # the owner's shared value is no guest's hit
+    assert other.get("NVDA") == {"zone": "hot"}                 # ...and still the owner's
+    cache.clear()
+    assert len(cache.local) == 0 and len(cache.guest) == 0
+
+
+def test_a_guest_never_asks_the_shared_tier(monkeypatch):
+    asked = []
+    for name in ("get", "put", "aget", "aput"):
+        monkeypatch.setattr(sc, name, lambda *a, _n=name, **k: asked.append(_n))
+    cache = sc.TieredCache("sr", TTLCache(8, 300))
+    with _guest():
+        cache.get("X")
+        cache.put("X", 1)
+        cache.put("Y", 1, 0)            # "do not keep"
+        asyncio.run(cache.aput("Z", 1))
+        asyncio.run(cache.aget("W"))
+        assert cache.get("X") == 1 and cache.get("Y") is None
+    assert asked == []
+
+
+def test_guest_entries_are_short_lived_bounded_and_never_evict_the_owners():
+    clock = [0.0]
+    cache = sc.TieredCache("gap_fill", TTLCache(128, 1800, clock=lambda: clock[0]))
+    for i in range(128):
+        cache.put(f"O{i}", i)
+    with _guest():
+        for i in range(sc.GUEST_MAX + 10):
+            cache.put(f"G{i}", i, 1800)                         # asked for the owner's TTL: a minute at most
+        assert len(cache) == sc.GUEST_MAX
+    assert len(cache) == 128 and cache.get("O0") == 0           # every owner entry stays
+    clock[0] = sc.GUEST_TTL_SEC
+    with _guest():
+        assert cache.get(f"G{sc.GUEST_MAX + 9}") is None        # gone after GUEST_TTL_SEC
+    assert cache.get("O0") == 0
+
+
+def test_guest_slots_bound_a_guests_work_and_let_the_owner_through():
+    slots = sc.GuestSlots(2, 3)
+    running, peak, busy = [0], [0], []
+
+    async def work(guest: bool):
+        async def body():
+            try:
+                async with slots.hold():
+                    running[0] += 1
+                    peak[0] = max(peak[0], running[0])
+                    await asyncio.sleep(0.01)
+                    running[0] -= 1
+            except sc.GuestBusy:
+                busy.append(guest)
+        await _as(guest, body)
+
+    async def run():
+        await asyncio.gather(*(work(True) for _ in range(5)))
+        guests = peak[0]
+        peak[0] = 0
+        async with slots.hold():                                 # the owner's view: no gate at all
+            await asyncio.gather(*(work(False) for _ in range(5)))
+        return guests
+
+    assert asyncio.run(run()) == 2 and peak[0] == 5
+    assert busy == [True, True]                                  # 3 waiting at most: the other 2 are told busy
+
+
+# ------------------------------------------------------------------ the derived views
+
+
+def test_support_resistance_the_owner_framed_is_no_guests_hit(redis):
+    sr._CACHE.clear()
+    source, _ = _source()
+    frames = []
+    real = sr._frame
+
+    async def counted(*args, **kwargs):
+        frames.append(view.guest())
+        return await real(*args, **kwargs)
+
+    async def run():
+        owner = await _as(False, lambda: sr.support_resistance(source, "NVDA"))
+        keys = len(redis.keys("*"))
+        guest = await _as(True, lambda: sr.support_resistance(source, "NVDA"))
+        again = await _as(True, lambda: sr.support_resistance(source, "NVDA"))
+        mine = await _as(False, lambda: sr.support_resistance(source, "NVDA"))
+        return owner, guest, again, mine, keys
+
+    sr._frame = counted
+    try:
+        owner, guest, again, mine, keys = asyncio.run(run())
+    finally:
+        sr._frame = real
+    assert frames == [False, True]                   # the guest framed its own; each view's second read hit
+    assert mine is owner and again is guest and guest["levels"] == owner["levels"]   # the same answer
+    assert keys == 1 and len(redis.keys("*")) == 1   # only the owner's levels are shared
+    assert asyncio.run(_as(True, lambda: _held("NVDA")))
+    sr._CACHE.guest.clear()
+    assert sr.held("NVDA") and not asyncio.run(_as(True, lambda: _held("NVDA")))   # the owner's is no guest's
+    sr._CACHE.clear()
+
+
+async def _held(ticker):
+    return sr.held(ticker)
+
+
+def test_gap_odds_the_owner_read_are_no_guests_hit_and_its_failure_no_guests_either():
+    gap_fill._CACHE.clear()
+    fetched = []
+
+    def fetch(ticker):
+        fetched.append(view.guest())
+        return series()
+
+    owner = gap_fill.read(fetch, "QQQ")
+    with _guest():
+        assert gap_fill.cached("QQQ") is None
+        guest = gap_fill.read(fetch, "QQQ")
+        assert gap_fill.read(fetch, "QQQ") is guest
+    assert gap_fill.read(fetch, "QQQ") is owner and gap_fill.cached("QQQ") is owner
+    assert fetched == [False, True] and guest["open"] == owner["open"]
+
+    def broken(ticker):
+        raise RuntimeError("down")
+
+    with pytest.raises(RuntimeError):
+        gap_fill.read(broken, "SPY")                 # the owner's read failed a moment ago...
+    with _guest():
+        assert gap_fill.read(fetch, "SPY")["ticker"] == "SPY"    # ...which a guest's read does not tell
+    gap_fill._CACHE.clear()
+    gap_fill._failed.clear()
+
+
+def test_a_guest_never_waits_on_the_owners_gap_read():
+    gap_fill._CACHE.clear()
+    started, release = threading.Event(), threading.Event()
+
+    def slow(ticker):
+        started.set()
+        release.wait(5)
+        return series()
+
+    owner = threading.Thread(target=gap_fill.read, args=(slow, "IWM"))
+    owner.start()
+    assert started.wait(5)
+    try:
+        with _guest():
+            assert gap_fill.read(lambda t: series(), "IWM")["ticker"] == "IWM"   # not behind the owner's lock
+    finally:
+        release.set()
+        owner.join(5)
+    gap_fill._CACHE.clear()
+
+
+def test_an_oscillator_the_owner_read_is_no_guests_hit():
+    oscillator._CACHE.clear()
+    fetched = []
+
+    def fetch(ticker, interval):
+        fetched.append(view.guest())
+        return DAILY
+
+    owner = oscillator.read(fetch, "NVDA")
+    with _guest():
+        guest = oscillator.read(fetch, "NVDA")
+        assert oscillator.read(fetch, "NVDA") is guest
+    assert oscillator.read(fetch, "NVDA") is owner
+    assert fetched == [False, True] and guest["zone"] == owner["zone"]
+    oscillator._CACHE.clear()
+
+
+def test_a_projection_the_owner_built_is_no_guests_hit():
+    built = []
+    projections = Projections()
+
+    async def levels():
+        built.append(view.guest())
+        return sr.compute(DAILY, WEEKLY)
+
+    async def bars_for(_levels):
+        return DAILY, "1d"
+
+    async def run():
+        owner = await _as(False, lambda: projections.get("NVDA", "swing", 300.0, levels, bars_for))
+        guest = await _as(True, lambda: projections.get("NVDA", "swing", 300.0, levels, bars_for))
+        await _as(True, lambda: projections.get("NVDA", "swing", 300.0, levels, bars_for))
+        await _as(False, lambda: projections.get("NVDA", "swing", 300.0, levels, bars_for))
+        return owner, guest
+
+    owner, guest = asyncio.run(run())
+    assert built == [False, True] and owner["ticker"] == guest["ticker"] == "NVDA"
+    assert projections.held("NVDA", "swing", 300.0)
+    guest_entry = projections._cache.entry((view.GUEST_KEY, "NVDA", "swing"))
+    assert guest_entry is not None
+    assert projections._cache._items[(view.GUEST_KEY, "NVDA", "swing")][1] - \
+        projections._cache._items[(view.GUEST_KEY, "NVDA", "swing")][0] <= sc.GUEST_TTL_SEC
+
+
+# ------------------------------------------------------------------ the NXT · KRX after-hours trades
+
+
+def _estimator():
+    at = datetime(2026, 11, 11, 7, 30, tzinfo=UTC)
+    reads = []
+
+    def after_hours(code):
+        reads.append(("nxt", code, view.guest()))
+        return (205000.0, at, True) if code == "005930" else None
+
+    def overtime(code):
+        reads.append(("ot", code, view.guest()))
+        return Overtime(31900.0, at, 32000.0, "single")
+
+    return BinanceEstimator(after_hours=after_hours, overtime=overtime), reads
+
+
+def test_the_owners_nxt_and_after_hours_trades_are_no_guests_hits():
+    est, reads = _estimator()
+
+    async def run():
+        owner = await _as(False, lambda: est._nxt_trade("005930"))
+        ot = await _as(False, lambda: est._overtime_trade("035720"))
+        guest = await _as(True, lambda: est._nxt_trade("005930"))
+        guest_ot = await _as(True, lambda: est._overtime_trade("035720"))
+        await _as(True, lambda: est._nxt_trade("005930"))           # the guest's own hit
+        await _as(True, lambda: est._overtime_trade("035720"))
+        await _as(False, lambda: est._nxt_trade("005930"))          # the owner's still a hit
+        await _as(False, lambda: est._overtime_trade("035720"))
+        await est.aclose()
+        return owner, ot, guest, guest_ot
+
+    owner, ot, guest, guest_ot = asyncio.run(run())
+    assert owner == guest and ot == guest_ot
+    assert reads == [("nxt", "005930", False), ("ot", "035720", False),
+                     ("nxt", "005930", True), ("ot", "035720", True)]
+
+
+def test_a_code_the_owner_found_on_nxt_is_not_what_a_guest_knows():
+    """#283 a code seen on NXT skips the KRX after-hours read; the owner's sighting must not tell a guest that the
+    owner read that code (a guest's after-hours read answers as if nobody had)."""
+    est, reads = _estimator()
+
+    async def run():
+        await _as(False, lambda: est._nxt_trade("005930"))
+        assert await _as(False, lambda: est._overtime_trade("005930")) is None     # the owner's: skipped
+        found = await _as(True, lambda: est._overtime_trade("005930"))             # the guest's: read
+        await est.aclose()
+        return found
+
+    assert asyncio.run(run()) is not None and reads[-1] == ("ot", "005930", True)
+
+
+def test_a_guests_nxt_reads_never_evict_the_owners():
+    est, _ = _estimator()
+
+    async def run():
+        await _as(False, lambda: est._nxt_trade("005930"))
+        for i in range(CACHE_MAX + 5):
+            await _as(True, lambda i=i: est._nxt_trade(f"{i:06d}"))
+        await est.aclose()
+
+    asyncio.run(run())
+    assert "005930" in est._nxt and "005930" in est._nxt_listed
+    assert sum(isinstance(k, tuple) for k in est._nxt) <= CACHE_MAX
+
+
+def test_a_guests_naver_reads_are_one_at_a_time():
+    at = datetime(2026, 11, 11, 7, 30, tzinfo=UTC)
+    lock = threading.Lock()
+    now, peak = [0], [0]
+
+    def after_hours(code):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        threading.Event().wait(0.02)
+        with lock:
+            now[0] -= 1
+        return (205000.0, at, True)
+
+    est = BinanceEstimator(after_hours=after_hours)
+
+    async def run():
+        await asyncio.gather(*(_as(True, lambda i=i: est._nxt_trade(f"{i:06d}")) for i in range(4)))
+        guests = peak[0]
+        peak[0] = 0
+        await asyncio.gather(*(_as(False, lambda i=i: est._nxt_trade(f"{i + 10:06d}")) for i in range(4)))
+        await est.aclose()
+        return guests
+
+    assert asyncio.run(run()) == 1 and peak[0] > 1
+
+
+# ------------------------------------------------------------------ over HTTP
+
+
+def test_routes_keep_another_accounts_derived_reads_apart_from_the_owners(db_url):
+    """The request view reaches the derived caches: another signed-in account's oscillator read asks the source
+    itself, its levels sit in the guest memory, and the owner's second reads still hit. One client (one lifespan:
+    the broker issuer lock), accounts in turn."""
+    from tests.test_favorites import OTHER, OWNER, PASSWORD, _app, _login
+
+    oscillator._CACHE.clear()
+    sr._CACHE.clear()
+    source, yahoo = _source()
+    app = _app(db_url, prices=source)
+
+    def switch(client, username):
+        client.post("/api/auth/logout")
+        assert client.post("/api/auth/login", json={"username": username, "password": PASSWORD}).status_code == 204
+
+    def oscillator_reads():
+        return sum(1 for interval, _ in yahoo if interval == "1d")
+
+    with _login(app) as client:
+        assert client.get("/api/oscillator", params={"ticker": "NVDA"}).status_code == 200
+        assert client.get("/api/levels", params={"ticker": "NVDA"}).status_code == 200
+        owner_reads = oscillator_reads()
+        switch(client, OTHER)
+        assert client.get("/api/oscillator", params={"ticker": "NVDA"}).status_code == 200
+        assert oscillator_reads() == owner_reads + 1             # not the owner's hit
+        assert client.get("/api/oscillator", params={"ticker": "NVDA"}).status_code == 200
+        assert client.get("/api/levels", params={"ticker": "NVDA"}).status_code == 200
+        switch(client, OWNER)
+        assert client.get("/api/oscillator", params={"ticker": "NVDA"}).status_code == 200
+        assert client.get("/api/levels", params={"ticker": "NVDA"}).status_code == 200
+    assert oscillator_reads() == owner_reads + 1
+    assert len(oscillator._CACHE.local) == 1 and len(oscillator._CACHE.guest) == 1
+    assert len(sr._CACHE.local) == 1 and len(sr._CACHE.guest) == 1
+    oscillator._CACHE.clear()
+    sr._CACHE.clear()

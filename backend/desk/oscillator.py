@@ -198,7 +198,8 @@ def _reason(ticker: str, interval: str, now: dict, by_kind: dict, effect: dict, 
 
 
 CACHE_MAX = 128
-# #689 memory first, then the shared tier (api page and the analyst's notes)
+# #689 memory first, then the shared tier (api page and the analyst's notes).
+# #1335 a guest request's readings in a memory of their own, never the shared tier (desk.shared_cache.TieredCache)
 _CACHE = TieredCache("oscillator", TTLCache(CACHE_MAX, CACHE_TTL_SEC))
 
 

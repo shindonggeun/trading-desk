@@ -877,7 +877,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     # #460: the indices' primary trend (^KS11 ^NDX ^GSPC ^SOX, about ten years of dailies, cached 3 h)
     trend_cache = primary_trend.Cache(fetcher=lambda symbols: risk_regime.fetch(
         symbols, candles=prices._yahoo_candles, count=primary_trend.HISTORY_BARS))
-    gap_cache: dict[str, tuple[float, list[dict]]] = {}   # #465: ticker -> (when, desk.line_basis.find_gaps)
+    # #465: ticker -> (when, desk.line_basis.find_gaps); #1335 keyed in the request's view (desk.view.scoped): an
+    # owner's fresh gaps would answer another account without a read and tell it the owner opened the ticker's levels
+    gap_cache: dict[tuple, tuple[float, list[dict]]] = {}
     # #203: years of Yahoo bars for the RSI / Stochastic extremes and what followed them
     # (read when called: a test's price source may have no Yahoo at all)
     oscillator_fetch = oscillator.yahoo_fetch(lambda *args: prices._yahoo_candles(*args))
@@ -3273,7 +3275,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         try:
-            return await asyncio.to_thread(oscillator.view, oscillator_fetch, ticker, interval)
+            async with shared_cache.DERIVED.hold():   # #1335 a guest's: a few at a time (Yahoo's years of bars)
+                return await asyncio.to_thread(oscillator.view, oscillator_fetch, ticker, interval)
         except Exception as exc:  # noqa: BLE001 - no bars from Yahoo
             log.warning("oscillator for %s %s failed: %s", ticker, interval, exc)
             raise HTTPException(503, f"no oscillator for {ticker}") from None
@@ -3445,7 +3448,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         except Exception as exc:  # noqa: BLE001 - no bars or too few
             log.warning("levels for %s failed: %s", ticker, exc)
             raise HTTPException(503, f"no levels for {ticker}") from None
-        found_gaps, gaps_error = gap_cache.get(ticker), None
+        gaps_key = request_view.scoped((ticker,))      # #1335 the view's own
+        found_gaps, gaps_error = gap_cache.get(gaps_key), None
         if found_gaps is None or time.monotonic() - found_gaps[0] >= GAPS_TTL_SEC:
             # the daily and weekly bars whatever the horizon; kept as long as the swing levels are, so
             # a board that reads many tickers' levels asks the source no more often than before
@@ -3454,7 +3458,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 found_gaps = (time.monotonic(), line_basis.find_gaps(days, weeks, ticker))
                 if len(gap_cache) > 512:
                     gap_cache.clear()
-                gap_cache[ticker] = found_gaps
+                gap_cache[gaps_key] = found_gaps
             except Exception as exc:  # noqa: BLE001 - the levels stand without the gaps
                 log.info("gaps for %s failed: %s", ticker, exc)
                 found_gaps, gaps_error = (0.0, []), f"{type(exc).__name__}"
@@ -3808,7 +3812,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         try:
-            return await asyncio.to_thread(gap_fill.read, gap_fetch, ticker, gap_events)
+            async with shared_cache.DERIVED.hold():   # #1335 a guest's: a few at a time (eight years of bars)
+                return await asyncio.to_thread(gap_fill.read, gap_fetch, ticker, gap_events)
         except Exception as exc:  # noqa: BLE001 - no bars, too few, or a source down
             log.warning("gaps for %s failed: %s", ticker, exc)
             raise HTTPException(503, f"no gap odds for {ticker}") from None
@@ -3922,7 +3927,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             if kind == "projection":
                 return [] if projections.held(ticker, h.id, h.sr_ttl_sec) else [h]
             wanted = [] if sr_held(ticker, h.id) else [h]
-            found = gap_cache.get(ticker)                 # as levels() reads it
+            found = gap_cache.get(request_view.scoped((ticker,)))   # as levels() reads it (#1335 the view's)
             if (found is None or time.monotonic() - found[0] >= GAPS_TTL_SEC) and swing not in wanted:
                 wanted.append(swing)
             return wanted
@@ -4079,21 +4084,26 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 fill_gaps_later(ticker)
         return {**got, "gap_warning": warning} if isinstance(got, dict) else got
 
-    gap_filling: set[str] = set()
+    gap_filling: set[tuple] = set()
 
     def fill_gaps_later(ticker: str) -> None:
-        """#577 one background read per ticker at a time; a failure only logs."""
-        if ticker in gap_filling or len(gap_filling) >= GAP_FILL_MAX:
+        """#577 one background read per ticker at a time; a failure only logs. #1335 per view (desk.view.scoped):
+        a guest's read neither waits on the owner's nor takes the owner's GAP_FILL_MAX."""
+        mine = request_view.scoped((ticker,))
+        guest = request_view.guest()
+        if mine in gap_filling or sum((k[0] == request_view.GUEST_KEY) == guest
+                                      for k in gap_filling) >= GAP_FILL_MAX:
             return
-        gap_filling.add(ticker)
+        gap_filling.add(mine)
 
         async def fill():
             try:
-                await asyncio.to_thread(gap_fill.read, gap_fetch, ticker, gap_events)
+                async with shared_cache.DERIVED.hold():   # #1335 a guest's: a few at a time
+                    await asyncio.to_thread(gap_fill.read, gap_fetch, ticker, gap_events)
             except Exception as exc:  # noqa: BLE001 - asked again on the next entry summary
                 log.info("gap odds for %s failed: %s", ticker, type(exc).__name__)
             finally:
-                gap_filling.discard(ticker)
+                gap_filling.discard(mine)
 
         task = asyncio.create_task(fill())
         gap_tasks.add(task)

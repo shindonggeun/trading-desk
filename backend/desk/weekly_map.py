@@ -622,13 +622,13 @@ class Maps:
     def all(self, ahead: float = 0.0) -> dict:
         """Every target; one that fails answers its error and the others still come. #536: the targets'
         bars are fetched side by side (each one a Yahoo request), the maps keep the targets' order. #1306 only
-        the targets whose bars are not cached are fetched, on desk.pools.SOURCE (not a pool made per call; never
-        call this from a SOURCE thread), and the maps are built here - a warm call starts no thread at all."""
+        the targets whose bars are not cached are fetched, on desk.pools.WEEKLY (not a pool made per call; never
+        call this from a WEEKLY thread), and the maps are built here - a warm call starts no thread at all."""
         symbols = [symbol for symbol, _name, _f in TARGETS]
         cold = [symbol for symbol in symbols if not self.fresh(symbol, ahead)]
         got: dict[str, tuple[str, list[dict]] | BaseException] = {}
         if len(cold) > 1:
-            futures = {symbol: pools.SOURCE.submit(self.bars, symbol, ahead) for symbol in cold}
+            futures = {symbol: pools.WEEKLY.submit(self.bars, symbol, ahead) for symbol in cold}
             for symbol, future in futures.items():
                 try:
                     got[symbol] = future.result()

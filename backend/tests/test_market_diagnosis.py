@@ -371,3 +371,14 @@ def test_pending_marks_a_source_not_connected_yet_but_not_a_damaged_file(tmp_pat
     path.write_text("{broken", encoding="utf-8")
     damaged = market_diagnosis.Diagnosis(path).read("kospi", "1y", AFTER_RELEASE)
     assert damaged["breadth"]["status"] == "missing" and not damaged["breadth"]["pending"]   # a fault, not "not yet"
+
+
+def test_unconfigured_us_index_explains_its_missing_license_instead_of_a_synthetic_value(tmp_path):
+    # #1034 원천 확인 표: 승인 스냅숏이 없는 미국 지수는 값 없이 지수별 사유만 돌려준다
+    reader = market_diagnosis.Diagnosis(tmp_path / "kospi.json")
+    for index in ("nasdaq100", "sp500"):
+        got = reader.read(index, "3y", AFTER_RELEASE)
+        for name in ("breadth", "pbr"):
+            assert got[name]["status"] == "unsupported" and got[name]["pending"]
+            assert got[name]["reason"] == market_diagnosis.UNSUPPORTED_REASONS[index]
+            assert got[name]["series"] == [] and got[name]["latest"] is None

@@ -458,6 +458,57 @@ def test_the_owners_batches_never_wait_behind_a_guests():
     assert time.perf_counter() - start < 60
 
 
+def test_a_guests_yahoo_only_batch_reads_as_many_at_once_as_its_yahoo_bound():
+    """#1366 a guest's Yahoo-only candles items (the favourites' sparks) wait under its lane's Yahoo gate - as many
+    as a guest's Yahoo reads may be under way (desk.prices.GUEST_YAHOO_PARALLEL), not half of them (a cold 24-ticker
+    spark batch took 2.1 s, 1.0 s now) - and never more: the bound that keeps a guest off the owner's threads."""
+    from desk import api, prices
+    from tests.cold_burst_profile import FAVORITES, _Origin
+    from tests.owner_guest_batch_profile import desk
+
+    assert api.GUEST_YAHOO_BATCH == prices.GUEST_YAHOO_PARALLEL > api.GUEST_BATCH_PARALLEL
+    origin = _Origin(5)
+    lock, now, peak = threading.Lock(), [0], [0]
+    release = threading.Event()
+
+    def held(ticker, interval, count):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        try:
+            release.wait(30)
+        finally:
+            with lock:
+                now[0] -= 1
+        return origin.yahoo_candles(ticker, interval, count)
+
+    async def run():
+        async with desk(origin, guests=1, guest_yahoo=held) as (_owner, (guest,), reset):
+            reset()
+            sparks = asyncio.ensure_future(guest.get("/api/batch/candles", params={
+                "tickers": ",".join(FAVORITES[:12]), "interval": "5m", "count": 78}))
+            try:
+                for _ in range(200):
+                    if peak[0] >= prices.GUEST_YAHOO_PARALLEL:
+                        break
+                    await asyncio.sleep(0.01)
+                await asyncio.sleep(0.2)                             # a fifth would have started by now
+                seen = peak[0]
+            finally:
+                release.set()
+            response = await asyncio.wait_for(sparks, 30)
+            return seen, response
+
+    try:
+        seen, response = asyncio.run(run())
+    finally:
+        release.set()
+    assert seen == prices.GUEST_YAHOO_PARALLEL
+    items = response.json()["items"]
+    assert response.status_code == 200 and len(items) == 12
+    assert all(len(item["bars"]) == 78 for item in items.values())
+
+
 def test_a_guests_yahoo_reads_take_a_few_source_threads_and_the_owners_all_it_had():
     """#1335 security review: a guest's blocking Yahoo reads (any route: a single chart too) run on desk.pools.SOURCE
     beside the owner's - GUEST_YAHOO_PARALLEL at a time, so they never take its 14 threads; the owner's as before."""

@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext, suppres
 from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as dtime
 from functools import partial
+from types import SimpleNamespace
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -234,6 +235,10 @@ BATCH_READ_AHEAD = 3 * pools.SOURCE_WORKERS
 # The quote board is not under it (BOARD_PARALLEL; in the session its rows are async reads and cached closes), nor
 # is the candles kind (BATCH_PARALLEL_CANDLES, #874)
 SCREEN_PARALLEL = 14
+# #1335 a guest request's (desk.view) batch lane: items of a kind, and over its kinds, at once in the process (the
+# owner's are the gates above, never shared with a guest's)
+GUEST_BATCH_PARALLEL = 2
+GUEST_SCREEN_PARALLEL = 4
 BATCH_MAX_COUNT = 500    # bars a ticker in one batch (the chart's own path allows more, one ticker at a time)
 # #858 /api/batch/candles takes bars up to this long past their TTL at once while a background read brings new ones
 # (desk.prices.STALE_OK): one minute's poll of the market tiles and a margin - a page back within that no longer
@@ -3925,17 +3930,32 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             await verify_full_run(request, run)
         return result
 
-    # one gate a kind for the whole app: two pages batching at once do not double the load on the sources
-    batch_gates = {k: asyncio.Semaphore(BATCH_PARALLEL_CANDLES if k == "candles"
-                                        else BATCH_PARALLEL_BARS if k == "estimate-candles" else BATCH_PARALLEL)
-                   for k in ("bottom-zone", "candles", "levels", "playbooks", "projection", "gaps", "estimate-candles")}
-    toss_daily_gate = asyncio.Semaphore(BATCH_PARALLEL_TOSS_DAILY)
-    screen_gate = asyncio.Semaphore(SCREEN_PARALLEL)     # #858 over the kinds' gates (taken last)
+    # one gate a kind for the whole app: two pages batching at once do not double the load on the sources.
+    # #1335 a lane of gates a view (desk.view): the owner's requests (and the desk's own work) take ``owner_lane``,
+    # sized as before; every other account's take ``guest_lane``, a few at a time. A guest's batch item waits for
+    # its own work's slots (desk.shared_cache.DERIVED, its own price source) inside its gates, so in the owner's
+    # gates it held the owner's items back behind it - the owner's lower section 0.8 s alone, 2.9 s beside two
+    # guests' (tests/owner_guest_batch_profile.py). Its own lane keeps the owner's gates the owner's
+    def batch_lane(parallel: int, bars: int, candles: int, toss_daily: int, screen: int, ahead: int):
+        return SimpleNamespace(
+            gates={k: asyncio.Semaphore(candles if k == "candles" else bars if k == "estimate-candles" else parallel)
+                   for k in ("bottom-zone", "candles", "levels", "playbooks", "projection", "gaps",
+                             "estimate-candles")},
+            toss_daily=asyncio.Semaphore(toss_daily),
+            screen=asyncio.Semaphore(screen),     # #858 over the kinds' gates (taken last)
+            ahead=asyncio.Semaphore(ahead))
+
+    owner_lane = batch_lane(BATCH_PARALLEL, BATCH_PARALLEL_BARS, BATCH_PARALLEL_CANDLES, BATCH_PARALLEL_TOSS_DAILY,
+                            SCREEN_PARALLEL, BATCH_READ_AHEAD)
+    guest_lane = batch_lane(*(GUEST_BATCH_PARALLEL,) * 4, GUEST_SCREEN_PARALLEL, GUEST_BATCH_PARALLEL)
+
+    def lane():
+        return guest_lane if request_view.guest() else owner_lane
+
     ahead_reads: set[asyncio.Future] = set()
-    ahead_gate = asyncio.Semaphore(BATCH_READ_AHEAD)
 
     async def yahoo_ahead(ticker: str, interval: str, count: int) -> None:
-        async with ahead_gate:
+        async with lane().ahead:
             await prices.candles(ticker, interval, count)
 
     def yahoo_only(ticker: str, interval: str, count: int) -> bool:
@@ -3979,7 +3999,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             return wanted
 
         async def toss_daily(ticker: str, count: int) -> None:
-            async with toss_daily_gate:
+            async with lane().toss_daily:
                 await prices.candles(ticker, "1d", count)
 
         async def read(ticker: str, wanted: list[horizons.Horizon]) -> None:
@@ -4039,8 +4059,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         if not 1 <= count <= BATCH_MAX_COUNT:
             raise HTTPException(422, f"count must be 1 to {BATCH_MAX_COUNT}")
         request.state.timing_note = {"kind": kind, "n": len(names)}    # #858 the slow-request line: no tickers
-        gate = batch_gates[kind]
-        screen = nullcontext() if kind == "candles" else screen_gate     # #874 its reads: SOURCE's threads
+        gates = lane()                         # #1335 the view's own
+        gate = gates.gates[kind]
+        screen = nullcontext() if kind == "candles" else gates.screen     # #874 its reads: SOURCE's threads
         toss_daily = (kind == "candles" and (not interval or interval == "1d") and count <= BROKER_MAX_COUNT
                       and getattr(getattr(prices, "broker", None), "name", None) == "toss")
 
@@ -4051,14 +4072,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         def item_gate_of(ticker: str):
             if toss_daily and not off_broker(ticker):
-                return toss_daily_gate
+                return gates.toss_daily
             if kind == "candles":
                 # #858 bars read from Yahoo alone wait under BATCH_READ_AHEAD with the read-ahead, not for this
                 # gate's rounds: gated 12 at a time, a cold first look's later rounds queued again behind every
                 # read the other batches had asked meanwhile (the 24 favourites' sparks ~1 s)
                 with suppress(ValueError):
                     if yahoo_only(resolve_ticker(ticker)[0], interval or "1d", count):
-                        return ahead_gate
+                        return gates.ahead
             return gate
 
         async def one(ticker: str) -> tuple[str, dict]:
@@ -4094,7 +4115,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             raise HTTPException(422, "days must be between 1 and 90")
 
         async def fetch(symbol: str) -> dict:
-            async with batch_gates["candles"]:            # #874 the candles kind's gate alone
+            async with lane().gates["candles"]:           # #874 the candles kind's gate alone (#1335 the view's)
                 with stale_ok(BATCH_STALE_SEC):
                     # This fixed daily count uses Yahoo through the existing PriceSource.
                     return await prices.candles(symbol, "1d", 300)

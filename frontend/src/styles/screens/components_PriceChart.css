@@ -274,9 +274,10 @@
 
 .read-tag { display: inline-block; font-size: 0.85em; padding: 0 6px; border-radius: 4px; margin-right: 4px; }
 
-.read-caution { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+/* #1363 바탕은 --surface 와 섞은 불투명 색, 글자는 자기 색 85% + --text — 부모 바탕과 무관하게 4.5:1 이상(.trend-cond-tag 와 같은 규칙) */
+.read-caution { background: color-mix(in srgb, var(--danger) 16%, var(--surface)); color: color-mix(in srgb, var(--danger) 85%, var(--text)); }
 
-.read-look { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.read-look { background: color-mix(in srgb, var(--ok) 16%, var(--surface)); color: color-mix(in srgb, var(--ok) 85%, var(--text)); }
 
 .read-conflict { margin: 6px 0 0; color: var(--warn); }
 

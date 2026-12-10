@@ -376,3 +376,67 @@ def test_over_both_inverted_lines_the_red_line_is_the_first_floor():
     assert seen[0] == "reclaimed_red" and "rebound" in seen and seen.index("rebound") > 0
     reclaim = next(r for r in rows if r["cross"] == "reclaimed_black")
     assert reclaim["position"] == "rebound" and reclaim["headline"].endswith("검정선을 되찾고 마감했다.")
+
+
+# #1306 the answers built before the memo (origin/develop's per-week loops) on the profile's ten-year walks: the
+# lines, bands, record, 52 weeks of history and the line candidates, to the last digit
+_BEFORE_1306 = "5b4a94b0c2268c2d4af73de3a13acb2f6da4875da81e2588f5d3ed89fcfdec6c"
+
+
+def test_the_memo_gives_the_same_maps_history_and_line_candidates_as_the_per_week_loops():
+    import hashlib
+    import json
+
+    from tests.weekly_loop_profile import weekly_bars
+
+    series = {s: weekly_bars(s) for s in ("SOXX", "^KS200", "NQ=F")}
+    today = date(2026, 12, 10)
+    out = {s: {"map": wm.build(s, b, today=today), "history": wm.history(s, b, 52), "earlier": wm.build(s, b, 300, today)}
+           for s, b in series.items()}
+    out["lines"] = wm.compare_lines(series)
+    assert hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest() == _BEFORE_1306
+    bars = series["SOXX"]
+    shared = wm._Series(bars)
+    for i in (wm.RED - 1, 100, 300, len(bars) - 1):                 # one memo for every week: each week's own map
+        assert wm.build("SOXX", bars, i, today, shared) == wm.build("SOXX", bars[:i + 1], None, today)
+
+
+def test_history_rows_are_built_once_for_the_same_bars(monkeypatch):
+    # #1306 52 weeks were rebuilt on every request (1.1-1.5 s of CPU) and starved the event loop
+    built, clock = [], [0.0]
+    real = wm.build
+
+    def counting(symbol, bars, *a, **kw):
+        built.append(symbol)
+        return real(symbol, bars, *a, **kw)
+    monkeypatch.setattr(wm, "build", counting)
+    maps = wm.Maps(candles=lambda s, i, c: _bars_obj(_rise(120)), clock=lambda: clock[0])
+    first = maps.history("SOXX", 8)
+    assert len(built) == 8
+    assert maps.history("SOXX", 8) == first and len(built) == 8            # warm: the rows built for these bars
+    longer = maps.history("SOXX", 52)
+    assert longer[:8] == first and len(built) == 52                        # only the 44 older weeks are new
+    assert longer == wm.history("SOXX", maps.bars("SOXX")[1], 52)        # the per-call history, as before
+    n = len(built)
+    clock[0] += maps.ttl + 1                                               # the bars expire: refetched, rebuilt
+    assert maps.history("SOXX", 8) == first and len(built) == n + 8
+
+
+def test_a_warm_weekly_map_starts_no_thread_and_a_cold_one_reads_on_the_source_pool(monkeypatch):
+    # #1306 a ThreadPoolExecutor was made on every /api/market/weekly
+    from desk import pools
+
+    submitted = []
+    real_submit = pools.SOURCE.submit
+
+    def submit(fn, *args, **kwargs):
+        submitted.append(args[0])
+        return real_submit(fn, *args, **kwargs)
+    monkeypatch.setattr(pools.SOURCE, "submit", submit)
+    maps = wm.Maps(candles=lambda s, i, c: _bars_obj(_rise(90)) if s != "QQQ" else [])
+    cold = maps.all()
+    assert submitted == [s for s, _n, _f in wm.TARGETS]
+    assert maps.all()["maps"] == cold["maps"] and len(submitted) == len(wm.TARGETS)
+    assert cold["maps"][1]["symbol"] == "QQQ" and "error" in cold["maps"][1]   # too few bars: the others still come
+    maps.one("SOXX")
+    assert len(submitted) == len(wm.TARGETS)

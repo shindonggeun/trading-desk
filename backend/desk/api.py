@@ -2857,13 +2857,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         """#202: the weekly market map - each main index's weekly trend lines, bands, ranges, this
         week's candle and the lines' record, in plain Korean. One index failing answers its
         ``error``; the others still come. ``symbol`` asks for one map: a main index or any ticker (#229)."""
+        # #1306 the maps are plain JSON: rendered in the worker thread, not by FastAPI's recursive encoder on the loop
         if symbol is None:
-            return await asyncio.to_thread(weekly.all)
+            return await asyncio.to_thread(lambda: JSONResponse(weekly.all()))
         try:
             symbol = clean_ticker(symbol)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        return {"maps": [await asyncio.to_thread(weekly.one, symbol)]}
+        return await asyncio.to_thread(lambda: JSONResponse({"maps": [weekly.one(symbol)]}))
 
     @app.get("/api/market/weekly/{symbol}/history")
     async def market_weekly_history(symbol: str, weeks: int = 8):
@@ -2872,7 +2873,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             symbol = clean_ticker(symbol)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        return {"symbol": symbol, "weeks": await asyncio.to_thread(weekly.history, symbol, min(max(weeks, 1), 52))}
+        # #1306 the rows are built once for the bars (weekly_map.Maps.history) and rendered in the worker thread.
+        # 52 weeks stay allowed: the screen asks for 2, and with the rows kept a longer ask costs one pass
+        weeks = min(max(weeks, 1), 52)
+        return await asyncio.to_thread(lambda: JSONResponse({"symbol": symbol, "weeks": weekly.history(symbol, weeks)}))
 
     bound_book: tuple[str, Portfolio] | None = None
 
@@ -3918,7 +3922,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     # This fixed daily count uses Yahoo through the existing PriceSource.
                     return await prices.candles(symbol, "1d", 300)
 
-        return await market_watchboard.read(group, days, fetch, clock=lambda: datetime.now(UTC))
+        # #1306 plain JSON: FastAPI's recursive encoder took ~8 ms of the loop for 90 days of the default group
+        return JSONResponse(await market_watchboard.read(group, days, fetch, clock=lambda: datetime.now(UTC)))
 
     @app.get("/api/entry-now")
     async def entry_now_of(ticker: str, horizon: str | None = None):

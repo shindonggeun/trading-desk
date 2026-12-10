@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from bisect import bisect_right
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache
 from types import MappingProxyType
@@ -14,6 +15,7 @@ from zoneinfo import ZoneInfo
 import holidays
 
 from . import market_calendar as cal
+from . import pools
 
 _DAY = timedelta(days=1)
 _MIDNIGHT = time()
@@ -160,7 +162,23 @@ def _expected_day(market: str, today: date, *, as_of: datetime | None = None) ->
     return None
 
 
-def _rows(market: str, rows: list, checked: datetime, now: datetime) -> dict[date, dict]:
+@dataclass(frozen=True)
+class _Parsed:
+    """#1306 one fetch's daily rows read once: per trading day (oldest first) the row and when it counts as
+    complete. Only ``now`` is left to apply, and a row's completion time grows with its day, so the completed
+    rows are always a leading run of ``days``."""
+    signature: tuple
+    days: tuple[date, ...]
+    rows: tuple[dict, ...]
+    ready: tuple[datetime, ...]
+    done: dict = field(default_factory=dict, compare=False)     # count of completed rows -> their dict
+
+
+# ticker -> its last fetch read (the groups are fixed: at most one entry per instrument)
+_PARSED: dict[str, _Parsed] = {}
+
+
+def _parse(market: str, rows: list, checked: datetime) -> tuple[list[date], list[dict], list[datetime]]:
     zone = _ZONES[market]
     by_day, duplicates = {}, set()
     for row in rows:
@@ -185,12 +203,48 @@ def _rows(market: str, rows: list, checked: datetime, now: datetime) -> dict[dat
         # both sessions can be distinguished. Otherwise leave that day out.
         if local_check.weekday() < 4 and local_check.time() >= cal.CME_OPENS and day + _DAY not in by_day:
             by_day.pop(day, None)
-    completed = {}
+    days, out, ready = [], [], []
     for day, row in sorted(by_day.items()):
         _, session = _session(market, day)
-        if session is not None and _ready_at(market, session) <= min(now, checked):
-            completed[day] = {**row, "closed_at": _utc(session.close)}
+        if session is not None:
+            days.append(day)
+            out.append({**row, "closed_at": _utc(session.close)})
+            ready.append(_ready_at(market, session))
+    return days, out, ready
+
+
+def _signature(market: str, rows: list, checked: datetime) -> tuple:
+    # exactly what _parse reads: each row's stamp and close (a later fetch with the same rows reads the same)
+    return market, checked, tuple((row.get("at"), row.get("close")) if isinstance(row, dict) else None
+                                  for row in rows)
+
+
+def _rows(market: str, rows: list, checked: datetime, now: datetime, ticker: str | None = None) -> dict[date, dict]:
+    """The completed daily rows by trading day. #1306 with ``ticker`` the fetch's reading is kept, and with it
+    the completed rows for each cut-off, until the next fetch: a warm read only applies ``now``."""
+    signature = _signature(market, rows, checked)
+    parsed = _PARSED.get(ticker) if ticker is not None else None
+    if parsed is None or parsed.signature != signature:
+        days, out, ready = _parse(market, rows, checked)
+        parsed = _Parsed(signature, tuple(days), tuple(out), tuple(ready))
+        if ticker is not None:
+            _PARSED[ticker] = parsed
+    count = bisect_right(parsed.ready, min(now, checked))
+    completed = parsed.done.get(count)
+    if completed is None:
+        completed = parsed.done[count] = dict(zip(parsed.days[:count], parsed.rows[:count], strict=True))
     return completed
+
+
+def _read_before(instrument: Instrument, data: object) -> bool:
+    """Whether ``_item`` finds this fetch's rows already read (or has none to read)."""
+    if not isinstance(data, dict) or not isinstance(rows := data.get("bars"), list):
+        return True
+    checked = _timestamp(data.get("fetched_at"))
+    if checked is None:
+        return True
+    parsed = _PARSED.get(instrument.ticker)
+    return parsed is not None and parsed.signature == _signature(instrument.market, rows, checked)
 
 
 def _percent(close: float, baseline: float) -> float:
@@ -219,7 +273,7 @@ def _item(instrument: Instrument, data: object, now: datetime, window_start: dat
         return {**item, "reason": "timestamp_unverified"}
     item["fetched_at"] = _utc(checked)
     raw_rows = data.get("bars")
-    rows = _rows(market, raw_rows, checked, now) if isinstance(raw_rows, list) else {}
+    rows = _rows(market, raw_rows, checked, now, ticker) if isinstance(raw_rows, list) else {}
     local_day = now.astimezone(_ZONES[market]).date()
     expected = _expected_day(market, local_day, as_of=now)
     if not rows:
@@ -266,6 +320,16 @@ async def read(group: str, days: int, fetch: _Fetch, *, clock: Callable[[], date
     fetched = await asyncio.gather(*(one(instrument) for instrument in instruments))
     now = clock().astimezone(UTC)
     window_start = now.date() - (days - 1) * _DAY
-    items = [_item(instrument, data, now, window_start) for instrument, data in zip(instruments, fetched, strict=True)]
-    return {"group": group, "days": days, "as_of": _utc(now), "items": items,
-            "comparison": _comparison(instruments, items)}
+
+    def answer() -> dict:
+        items = [_item(instrument, data, now, window_start)
+                 for instrument, data in zip(instruments, fetched, strict=True)]
+        return {"group": group, "days": days, "as_of": _utc(now), "items": items,
+                "comparison": _comparison(instruments, items)}
+
+    # #1306 reading a fetch's ~300 rows a ticker is 30-40 ms for a group: on desk.pools.COMPUTE, not the event
+    # loop. Once every fetch is read (until the next one) what is left is about a millisecond - answered here,
+    # never queued behind a long chart's indicators on COMPUTE.
+    if all(_read_before(instrument, data) for instrument, data in zip(instruments, fetched, strict=True)):
+        return answer()
+    return await pools.run(pools.COMPUTE, answer)

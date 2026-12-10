@@ -1,6 +1,8 @@
 """Role-specific startup uses the same schema head in SQLite and PostgreSQL."""
 
+import gc
 import traceback
+import weakref
 
 import pytest
 from alembic import command
@@ -45,6 +47,32 @@ def test_api_and_all_still_upgrade_on_startup(db_url, role):
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
     finally:
         engine.dispose()
+
+
+
+class _Cycle:
+    pass
+
+
+@pytest.mark.parametrize("role", ["all", "api", "collector", "analyst"])
+def test_startup_heap_is_frozen_once_every_role_has_started(db_url, role):
+    # #1337 what startup left alive leaves the GC (a full collection then skips it); what is made after is
+    # collected as before, and leaving the lifespan gives the frozen objects back to the GC
+    if role in ("collector", "analyst"):
+        with TestClient(_app(db_url, "api")):
+            pass                                    # the api prepares the schema a worker only checks
+    before = gc.get_freeze_count()
+    with TestClient(_app(db_url, role)) as client:
+        frozen = gc.get_freeze_count()
+        assert frozen > before
+        assert client.get("/api/health").status_code == 200
+        cycle = _Cycle()
+        cycle.me = cycle
+        dead = weakref.ref(cycle)
+        del cycle
+        gc.collect()
+        assert dead() is None
+    assert gc.get_freeze_count() < frozen
 
 
 def test_worker_start_does_not_create_a_missing_sqlite_file(tmp_path):

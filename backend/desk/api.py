@@ -5,13 +5,14 @@ Every route needs a login session except the two in OPEN_PATHS. See docs/securit
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 import os
 import re
 import time
 from collections.abc import Callable
-from contextlib import asynccontextmanager, nullcontext, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as dtime
 from functools import partial
@@ -530,6 +531,21 @@ def _account_source(prices):
         return prices
     return PriceSource(main.broker, main._yahoo_quote, main._yahoo_candles, clock=main._clock, stream=main.stream,
                        shared=False)
+
+
+@contextmanager
+def _frozen_startup_heap():
+    """#1337 what startup left alive (~220k objects: the imports' functions, tuples and dicts, then the app's own)
+    leaves the GC: a full collection walked all of it each time, 80-120 ms with the GIL held - the event loop
+    and every thread stopped. Collected once first, so no garbage is frozen with it; what is made after is
+    collected as before. Unfrozen on the way out: a process that builds apps again (the tests) frees the last
+    one's objects."""
+    gc.collect()
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
 
 
 def create_app(settings: Settings | None = None, runner=None, prices: PriceSource | None = None,
@@ -1740,7 +1756,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             # judged like a loop (starting -> fresh | error), not "running" whatever the connection does
             jobs.get("run_events").looped = True
             started.append(jobs.spawn("run_events", run_events.follow(hub, engine, listening)))
-        yield
+        with _frozen_startup_heap():     # #1337 startup is done here, whatever the role
+            yield
         if queue is not None:
             await queue.close()             # #688 first: claim nothing more, put back a claim under way, unlock
         if all_lock is not None:

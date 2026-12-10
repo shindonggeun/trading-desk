@@ -37,6 +37,8 @@ const TESTS = [
   ["market-diagnosis", "dev"],
   ["market-watchboard", "dev"],
   ["market-watchboard", "dev", "--menu"],
+  // the build: the dev server's StrictMode runs the summary poll twice, and the test counts the requests (#1309)
+  ["mobile-summary-mini", "build"],
   ["morning-brief-missing", "loopback"],
   // the build: on the dev server the lazy MarketFlowPanel chunk can stay pending after a reload under page.clock
   ["option-flow", "build"],

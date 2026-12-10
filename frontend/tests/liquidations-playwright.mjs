@@ -127,6 +127,9 @@ try {
     if (process.env.LIQ_SHOT_DIR) await page.screenshot({ path: `${process.env.LIQ_SHOT_DIR}/liquidations-dead-${width}.png`, fullPage: true });
     await page.getByRole("button", { name: "4h", exact: true }).click();
     await page.waitForFunction(() => /최근 4시간은/.test(document.querySelector('[data-liq="no-coverage"]')?.textContent ?? ""));
+    await page.waitForFunction(() => document.querySelector(".liq")?.getAttribute("data-window") === "4h");
+    assert.equal(requests.at(-1), "BTC:4h", `${width}: 4h 응답을 받아 그린다`);
+    assert.equal(await nocov.count(), 1);
 
     // API 가 아직 없음(503) → 준비 중, 다른 실패 → 사유
     mode = "pending";

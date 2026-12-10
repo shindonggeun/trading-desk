@@ -3,8 +3,8 @@ import { useState } from "react";
 import { api, ApiError } from "../api";
 import { time } from "../format";
 import {
-  DEFAULT_WINDOW, failureText, gapWarning, isLiqWindow, LIQ_WINDOWS, type LiqView, type LiqWindow, noCoverageText,
-  pctText, ratioSentence, readLiquidations, sourceLine, usdShort, WINDOW_KO,
+  DEFAULT_WINDOW, failureText, gapWarning, isLiqWindow, LIQ_WINDOWS, type LiqView, type LiqWindow, noCoverageSource,
+  noCoverageText, pctText, ratioSentence, readLiquidations, sourceLine, usdShort, WINDOW_KO,
 } from "../liquidations";
 import { usePoll } from "../poll";
 
@@ -81,7 +81,7 @@ function LiqNoCoverage({ v, win }: { v: LiqView; win: LiqWindow }) {
         <p className="liq-nocov-detail muted small">{t.detail}</p>
       </div>
       <p className="liq-source muted small">
-        <span data-liq="source">{sourceLine(v.sources, v.missing)}{asOfText(v)}</span>
+        <span data-liq="source">{noCoverageSource(v.missing)}{asOfText(v)}</span>
       </p>
     </>
   );

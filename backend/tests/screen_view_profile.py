@@ -195,6 +195,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, only: list[str] |
                     getattr(estimate, name, {}).clear()
                 for cache in (sr._CACHE, oscillator._CACHE, gap_fill._CACHE, playbook_live._CACHE):
                     cache.clear()
+                playbook_live._SINCE.clear()
                 for one in built:
                     one._cache.clear()
                     getattr(one, "_guest", {}).clear()
@@ -272,6 +273,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, only: list[str] |
         finally:
             for cache in (sr._CACHE, oscillator._CACHE, gap_fill._CACHE, playbook_live._CACHE):
                 cache.clear()
+            playbook_live._SINCE.clear()
             for source in (main, guest):
                 for task in [*source._inflight.values(), *source._queued]:
                     task.cancel()

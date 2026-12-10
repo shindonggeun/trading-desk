@@ -4,6 +4,7 @@
 // 원천 실패: 투자자 · 추정이 503 이어도 차트는 그려지고 비는 구역에 이유. 390 · 1440 모두.
 // #1321 차트 읽기 · 내 체결 픽스처: 1440 에서 탭 칸이 옆이어도 가격 캔버스가 600px 이상, 보조 칸은 차트 아래. 크게 보기는 옆 칸.
 // 1080(카드 · 크게 보기 내용 폭 1000 남짓): 쌓인 배치에서 읽기 칸은 차트 위.
+// #1361 6자리 코드(005930) 경로: 차트 머리줄 · 수동 작도 단위가 원.
 // #1340 봉 주기 줄: 1440 · 1100 · 1280 · 1040 카드 · 크게 보기에서 가로로 넘치지 않고 선택된 주기 버튼이 그룹 안에 다 보인다.
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
@@ -42,7 +43,7 @@ const fill = (day, side, price) => ({ order_id: `fx-${day}`, symbol: "005930", t
 const review = { supported: true, source: "fixture", fills: [fill(10, "BUY", 70_400), fill(20, "SELL", 70_900)], summary: null, errors: [] };
 const slots = [{ time: "09:30", foreign: 120_000, institution: -40_000 }, { time: "10:00", foreign: 310_000, institution: -20_000 }];
 
-async function scene(width, name, { failSources = false, nameless = false } = {}) {
+async function scene(width, name, { failSources = false, nameless = false, code = TICKER } = {}) {
   const sc = SCENES[name];
   const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: "block", colorScheme: width === 390 ? "light" : "dark" });
   const errors = [];
@@ -70,7 +71,7 @@ async function scene(width, name, { failSources = false, nameless = false } = {}
         basis: null, multiple: 1, beta_samples: null, beta_window: null } });
     }
     if (p === "/api/stock/investors") {
-      assert.equal(url.searchParams.get("ticker"), TICKER);
+      assert.ok([TICKER, code].includes(url.searchParams.get("ticker")), url.searchParams.get("ticker"));
       return route.fulfill({ json: { ticker: "005930", source: "kis", unit: "KRW", as_of: fetched, days: days(20) } });
     }
     if (p === "/api/stock/investors/intraday") {
@@ -86,13 +87,13 @@ async function scene(width, name, { failSources = false, nameless = false } = {}
     }
     if (p === "/api/chart-read") return route.fulfill({ json: chartRead });
     if (p === "/api/review") {
-      assert.equal(url.searchParams.get("ticker"), TICKER);
+      assert.ok([TICKER, code].includes(url.searchParams.get("ticker")), url.searchParams.get("ticker"));
       return route.fulfill({ json: review });
     }
     if (p === "/api/runs") return route.fulfill({ json: { items: [], total: 0 } });
     return route.fulfill({ status: 503, json: { detail: "fixture unavailable" } });
   });
-  await page.goto(`${origin}/#/chart/${TICKER}?${nameless ? "" : `name=${encodeURIComponent("삼성전자")}&`}interval=1d`);
+  await page.goto(`${origin}/#/chart/${code}?${nameless ? "" : `name=${encodeURIComponent("삼성전자")}&`}interval=1d`);
   const head = page.locator("header.krs-head");
   await head.waitFor();
   await head.getByText({ open: "71,200", weekend: "69,300", priceless: "70,100" }[name]).waitFor();
@@ -251,6 +252,20 @@ try {
       await page.locator(".price-chart-expanded").waitFor();
       await assertIntervalsFit(page, "1100 크게 보기", ".price-chart-expanded ");
     }
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  // #1361 접미사 없는 6자리 코드로 들어와도 차트 머리줄 · 수동 작도 단위가 원(달러가 아니다)
+  for (const width of [1440, 390]) {
+    const { page, errors } = await scene(width, "open", { code: "005930" });
+    const chartHead = page.locator(".price-chart-head");
+    await chartHead.getByText(/마지막 봉/).waitFor();
+    const headText = await chartHead.innerText();
+    assert.match(headText, /005930(\.KS)? · 원 · /, `${width}: 머리줄 단위 — ${headText}`);
+    await page.getByRole("button", { name: "수동 작도" }).click();
+    await page.getByRole("group", { name: "수동 작도 도구" }).waitFor();
+    assert.doesNotMatch(await page.locator("body").innerText(), /달러/, `${width}: 6자리 코드 화면에 달러 단위`);
+    if (shotDir) await page.locator(".price-chart").first().screenshot({ path: `${shotDir}/kr-six-digit-${width}.png` });
     assert.deepEqual(errors, []);
     await page.close();
   }

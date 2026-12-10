@@ -3,6 +3,7 @@ import type { ChartPattern, ChartReadRef, FibLevel, Fibonacci, OutlookPeriodId, 
 import { type IChartApi, type ISeriesApi, type ISeriesMarkersPluginApi, type Time } from "lightweight-charts";
 import { type Candles, type LineAlertInterval, type OscReading, type ReviewRow } from "../../api";
 import { price } from "../../format";
+import { isKrxTicker } from "../../ticker";
 import { withAlpha } from "../chartBands";
 import { type MaOn } from "../chartIndicators";
 import type { WeeklyDrawdownObservation } from "../../weeklyDrawdownTypes";
@@ -121,7 +122,8 @@ export function fillBar(f: ReviewRow, rows: { key: Key; day?: string }[], intrad
   return at;
 }
 
-export const isKorean = (ticker: string) => /\.(KS|KQ)$/i.test(ticker);
+// #1361 국장 종목 화면은 접미사 없는 6자리 코드(005930)로 그린다 — .KS · .KQ 만 보면 원화 종목을 달러 · 뉴욕 날짜로 다뤘다
+export const isKorean = isKrxTicker;
 export const KST_SEC = 9 * 3600;
 
 /** 봉 시각(UTC) → 한국 날짜. 국장 자정(KST) · 미장 자정(ET) 모두 그 거래일 날짜가 된다. */

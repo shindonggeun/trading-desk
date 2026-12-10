@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, insert, select
 
 from desk import api as api_module
-from desk import live, market_bus, morning_brief, privacy_admin, run_queue, sessions
+from desk import live, market_bus, morning_brief, privacy_admin, reports, run_queue, sessions
 from desk import prices as prices_module
 from desk.account_owner import AccountOwnerStore
 from desk.api import create_app
@@ -700,6 +700,8 @@ def test_a_second_account_cannot_change_the_owners_runs_nor_the_desks_settings(d
     assert client.put("/api/paper/settings", json={"max_positions": 1}).status_code == 403, mode
     assert client.post("/api/briefs/morning/run").status_code == 403, mode
     assert client.get("/api/briefs/morning/list").json()["generating"] is False, mode
+    assert client.post("/api/reports").status_code == 403, mode
+    assert client.get("/api/reports").json()["generating"] is False, mode
     assert client.get(f"/api/runs/{theirs}/explain?refresh=1").status_code == 200, mode   # its own analysis
     assert client.delete(f"/api/runs/{theirs}").status_code == 204, mode
 
@@ -720,6 +722,9 @@ def test_the_owner_still_changes_its_runs_and_the_desks_settings(desk, monkeypat
     assert client.get("/api/paper/settings").json()["max_positions"] == 3, mode
     monkeypatch.setattr(morning_brief, "MANUAL_PER_DAY", 0)              # past the owner check: the day's quota
     assert client.post("/api/briefs/morning/run").status_code == 429, mode
+    monkeypatch.setattr(reports, "MANUAL_GAP_SEC", 10**9)
+    monkeypatch.setattr(reports.Reports, "last_at", lambda self: datetime.now(UTC))   # past the owner check
+    assert client.post("/api/reports").status_code == 429, mode
     assert client.get(f"/api/runs/{owners}/explain?refresh=1").status_code == 200, mode
     assert client.delete(f"/api/runs/{owners}").status_code == 204, mode
 

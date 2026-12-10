@@ -556,18 +556,32 @@ def _preload(names: tuple[str, ...]) -> None:
             log.warning("%s not imported ahead of the GC freeze: %s", name, type(exc).__name__)
 
 
-def _screen_pools(loop: asyncio.AbstractEventLoop, prewarm_here: bool) -> list[ThreadPoolExecutor]:
-    """#1360 the pools a screen request (or this process's prewarm, beside them on the same loop) starts threads
-    on: asyncio.to_thread's (the loop's own default executor, its size as it is), desk.pools' and the sector
-    screen's worker. Not the collector's or the analyst's: no screen waits on their loops."""
+def _loop_default_executor(loop: asyncio.AbstractEventLoop) -> ThreadPoolExecutor:
+    """#1360 the executor asyncio.to_thread runs on in this loop, to fill at the end of startup. asyncio's is
+    visible once made; uvloop (uvicorn[standard], production) keeps its own out of sight, so a loop that shows
+    none is given one here, on the loop at the lifespan's start (before any to_thread), of the size either would
+    make (``ThreadPoolExecutor()``'s default)."""
     default = getattr(loop, "_default_executor", None)
-    if default is None:   # what asyncio makes on first use, made now (startup's to_thread made it already); on the loop
+    if default is None:
         default = ThreadPoolExecutor(thread_name_prefix="asyncio")
         loop.set_default_executor(default)
+    return default
+
+
+def _screen_pools(default: ThreadPoolExecutor, prewarm_here: bool) -> list[ThreadPoolExecutor]:
+    """#1360 the pools a screen request (or this process's prewarm, beside them on the same loop) starts threads
+    on: the loop's default executor (asyncio.to_thread, its size as it is), desk.pools' and the sector screen's
+    worker. Not the collector's or the analyst's: no screen waits on their loops. Not anyio's own workers either
+    (a sync ``def`` route's thread, started on the loop and let go after 10 s idle)."""
     picked = [default, pools.SOURCE, pools.COMPUTE, pools.ADMISSION, day_sectors.SCREEN_WORKER]
     if prewarm_here:
         picked.append(pools.PREWARM)
     return picked
+
+
+def _prestart(picked: list[ThreadPoolExecutor]) -> None:
+    filled = [f"{pool._thread_name_prefix}={pools.prestart(pool)}/{pool._max_workers}" for pool in picked]
+    log.info("thread pools started ahead: %s", " ".join(filled))
 
 
 @contextmanager
@@ -1070,6 +1084,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             raise PolicyChanged("process privacy mode changed")
         if approved_binding is not None and owners.binding() != approved_binding:
             raise PolicyChanged("process privacy approval unavailable")
+        default_executor = _loop_default_executor(asyncio.get_running_loop())   # #1360 before any to_thread
         lag_task = asyncio.create_task(lag.run())
         await net.warm()                   # #859 the shared TLS context, built off the loop before any client
         try:
@@ -1802,10 +1817,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         # #1337 startup is done here, whatever the role: the lazy imports first (off the loop), then the freeze
         runs_here = settings.role in ("all", "analyst") and not settings.fake_runs
         await asyncio.to_thread(_preload, FREEZE_PRELOAD + (FREEZE_PRELOAD_RUNS if runs_here else ()))
-        # #1360 then the screens' thread pools, full (desk.pools.prestart): no request starts a thread on the loop
+        # #1360 then the screens' thread pools, full (desk.pools.prestart): a screen's to_thread / pools.run
+        # starts no thread on the loop
         if settings.role in ("all", "api"):
-            screen_pools = _screen_pools(asyncio.get_running_loop(), here("prewarm") and feeds_on)
-            await asyncio.to_thread(lambda: [pools.prestart(pool) for pool in screen_pools])
+            await asyncio.to_thread(_prestart, _screen_pools(default_executor, here("prewarm") and feeds_on))
         with _frozen_startup_heap():
             yield
         if queue is not None:

@@ -3,8 +3,10 @@
 import asyncio
 import gc
 import sys
+import threading
 import traceback
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from alembic import command
@@ -168,3 +170,22 @@ def test_only_the_screen_roles_start_their_pools_full(db_url, role, monkeypatch)
             assert client.get("/api/health").status_code == 200
             assert client.get("/api/runs").status_code in (200, 401)
         assert [len(pool._threads) for pool in screens] == full
+
+
+def test_the_executor_to_thread_runs_on_is_full_under_uvloop(db_url):
+    # #1360 production's loop (uvicorn[standard] picks uvloop) keeps its default executor out of sight: the one
+    # the lifespan sets is the one to_thread uses, and it is full
+    uvloop = pytest.importorskip("uvloop")
+    with TestClient(_app(db_url, "api")):
+        pass                                        # the schema, as the other roles' tests prepare it
+
+    async def go():
+        app = _app(db_url, "api")
+        async with app.router.lifespan_context(app):
+            name = await asyncio.to_thread(lambda: threading.current_thread().name)
+            started = [t.name for t in threading.enumerate() if t.name.startswith("asyncio_")]
+        return name, started
+
+    name, started = uvloop.run(go())
+    assert name.startswith("asyncio_")
+    assert len(started) == ThreadPoolExecutor()._max_workers

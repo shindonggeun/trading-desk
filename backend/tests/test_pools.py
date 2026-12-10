@@ -109,8 +109,9 @@ def test_prestart_starts_every_thread_of_the_pool_and_holds_none():
     """#1360 기동 때 풀을 max_workers 만큼 채운다: 그 뒤 제출은 새 스레드를 띄우지 않는다(루프 위 Thread.start 없음)."""
     pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="prestart-test")
     try:
-        for _ in range(5):                     # one thread, its idle count ahead of it (5 > 1 idle thread)
-            pool.submit(lambda: None).result()
+        pool.submit(lambda: None).result()
+        for _ in range(10):                    # its idle count ahead of its one idle thread: a submit may start none
+            pool._idle_semaphore.release()
         assert len(pool._threads) == 1
         release = threading.Event()
         busy = pool.submit(release.wait, 5)    # a thread busy with real work stays so
@@ -134,20 +135,29 @@ def test_prestart_leaves_a_pool_shut_down_as_it_is():
 def test_the_screen_pools_are_the_loops_default_executor_and_the_desks():
     """#1360 화면이 스레드를 띄우는 풀: 루프 기본 executor(크기 그대로) · SOURCE · COMPUTE · ADMISSION · 섹터 화면,
     이 프로세스가 미리 읽기를 돌리면 PREWARM 도."""
-    async def go(prewarm_here):
+    default = ThreadPoolExecutor(max_workers=1)
+    try:
+        assert api._screen_pools(default, False) == [default, pools.SOURCE, pools.COMPUTE, pools.ADMISSION,
+                                                     api.day_sectors.SCREEN_WORKER]
+        assert api._screen_pools(default, True)[-1] is pools.PREWARM
+    finally:
+        default.shutdown()
+
+
+def test_the_loops_default_executor_is_the_one_to_thread_runs_on():
+    """asyncio 루프는 이미 만든 기본 executor 를 그대로, 보이는 것이 없는 루프(uvloop)는 같은 크기로 지금 단다."""
+    async def made_first():
         await asyncio.to_thread(lambda: None)
         loop = asyncio.get_running_loop()
-        return loop._default_executor, api._screen_pools(loop, prewarm_here)
+        return loop._default_executor, api._loop_default_executor(loop)
 
-    default, picked = asyncio.run(go(False))
-    assert picked == [default, pools.SOURCE, pools.COMPUTE, pools.ADMISSION, api.day_sectors.SCREEN_WORKER]
-    default, picked = asyncio.run(go(True))
-    assert picked[0] is default and picked[-1] is pools.PREWARM
+    made, kept = asyncio.run(made_first())
+    assert made is kept
 
-    async def fresh():                            # no to_thread yet: the default asyncio would make, made now
-        loop = asyncio.get_running_loop()
-        picked = api._screen_pools(loop, False)
-        return picked[0], loop._default_executor
+    async def none_yet():
+        default = api._loop_default_executor(asyncio.get_running_loop())
+        name = await asyncio.to_thread(lambda: threading.current_thread().name)
+        return default, name
 
-    made, kept = asyncio.run(fresh())
-    assert made is kept and made._max_workers == ThreadPoolExecutor()._max_workers
+    default, name = asyncio.run(none_yet())
+    assert name.startswith("asyncio_") and default._max_workers == ThreadPoolExecutor()._max_workers

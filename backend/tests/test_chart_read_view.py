@@ -87,6 +87,10 @@ def test_a_guests_entries_are_bounded_short_lived_and_never_clear_the_owners(des
     for ticker in ("AMD", "INTC", "MU", "AVGO"):            # the guest's view fills and clears twice
         _get(client, CHART, ticker)
         _get(client, LINES, ticker)
+    before = (len(reads), len(lines))
+    _get(client, CHART, "AMD")                              # cleared with the guest's first two
+    _get(client, LINES, "AMD")
+    assert (len(reads), len(lines)) == (before[0] + 1, before[1] + 1)
     monkeypatch.setattr(sc, "GUEST_TTL_SEC", 0.0)           # kept no longer than this
     _get(client, CHART, "TSM")
     _get(client, LINES, "TSM")
@@ -116,3 +120,6 @@ def test_the_owners_full_view_clears_its_own_entries_only(desk, monkeypatch):
     before = len(reads)
     _get(client, CHART, "NVDA")
     assert len(reads) == before                             # the guest's entry stayed
+    switch(client, OWNER)
+    _get(client, CHART, "AMD")
+    assert len(reads) == before + 1                         # the owner's own were cleared at CHART_MEMO_MAX

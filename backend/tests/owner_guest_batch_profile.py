@@ -132,6 +132,7 @@ async def desk(origin: _Origin, guests: int, guest_yahoo: Callable | None = None
                 guest_source()
                 for cache in (sr._CACHE, oscillator._CACHE, gap_fill._CACHE, playbook_live._CACHE):
                     cache.clear()
+                playbook_live._SINCE.clear()         # the live playbooks' state transitions, process-wide
                 for one in built:
                     one._cache.clear()
                     one._guest.clear()
@@ -141,6 +142,7 @@ async def desk(origin: _Origin, guests: int, guest_yahoo: Callable | None = None
         finally:
             for cache in (sr._CACHE, oscillator._CACHE, gap_fill._CACHE, playbook_live._CACHE):
                 cache.clear()                    # the synthetic reports never reach a later test
+            playbook_live._SINCE.clear()         # nor their state transitions (a later test's state_since)
             for source in (main, guest):
                 for task in [*source._inflight.values(), *source._queued]:
                     task.cancel()

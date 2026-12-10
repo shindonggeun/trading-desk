@@ -120,6 +120,11 @@ def test_the_whole_read_skips_a_failed_timeframe_and_says_it_is_no_advice():
 
 
 def test_api_chart_read(db_url):
+    import gc
+    from inspect import getclosurevars
+
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.responses import JSONResponse
     from fastapi.testclient import TestClient
 
     from desk.api import create_app
@@ -141,8 +146,8 @@ def test_api_chart_read(db_url):
         return [Bar(b["at"], b["open"], b["high"], b["low"], b["close"], b["volume"]) for b in src][-count:]
 
     settings = Settings(database_url=db_url, fake_delay=0, fake_runs=True)
-    client = TestClient(create_app(settings, runner=make_fake_runner(0),
-                                   prices=PriceSource(MockBroker(), yahoo_candles=yahoo)), base_url="https://testserver")
+    app = create_app(settings, runner=make_fake_runner(0), prices=PriceSource(MockBroker(), yahoo_candles=yahoo))
+    client = TestClient(app, base_url="https://testserver")
     engine = make_engine(db_url)
     Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
     engine.dispose()
@@ -155,5 +160,12 @@ def test_api_chart_read(db_url):
         assert body["timeframes"][1]["error"] == "RuntimeError" and body["summary"].endswith("예측 · 추천 아님.")
         assert "1w" in asked                                              # the weekly gaps beside the daily
         n = len(asked)
-        again = client.get("/api/chart-read?ticker=NQ=F&tf=5m,15m,1h,1d").json()
-        assert again == body and len(asked) == n                          # one cached answer
+        again = client.get("/api/chart-read?ticker=NQ=F&tf=5m,15m,1h,1d")
+        assert again.json() == body and len(asked) == n                   # one cached answer
+        # #1359 kept as its JSON body: the bytes FastAPI's own rendering gives, untracked by the GC
+        assert again.headers["content-type"] == "application/json"
+        assert again.content == JSONResponse(jsonable_encoder(body)).body
+        endpoint = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/chart-read")
+        kept = getclosurevars(endpoint).nonlocals["chart_reads"]
+        assert [v[1] for v in kept.values()] == [again.content]
+        assert not any(gc.is_tracked(v[1]) for v in kept.values())

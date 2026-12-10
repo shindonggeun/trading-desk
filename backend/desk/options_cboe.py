@@ -13,6 +13,8 @@ Terms-minded use (the response and the screen say "지연 견적 · 원천 Cboe"
 - concurrent askers share one download (single flight), and downloads start at least MIN_INTERVAL_SEC
   apart, so a burst over many tickers does not hammer the CDN;
 - nothing is stored or redistributed: the desk shows aggregates to its one owner.
+- #1355 a request that is not the owner's (desk.view) has its own snapshots, GUEST_TTL_SEC at most, and at most
+  GUEST_FLIGHTS downloads under way; the spacing above still holds the CDN rate for every asker.
 
 Field meaning:
 
@@ -55,6 +57,9 @@ CACHE_SEC = 10 * 60
 FAIL_SEC = 3 * 60
 MIN_INTERVAL_SEC = 2.0
 MAX_TICKERS = 8
+# #1355 a guest's downloads under way (or queued for their turn) at most: a request that gave up leaves its shielded
+# download queued, so without a bound a guest could stack turns ahead of the owner's next download
+GUEST_FLIGHTS = 2
 
 _SYMBOL = re.compile(r"(?P<root>[A-Z0-9]{1,8})(?P<expiry>[0-9]{6})(?P<side>[CP])(?P<strike>[0-9]{8})")
 
@@ -151,6 +156,7 @@ class CboeOptions:
         self._guest_cache: TTLCache[str, Snapshot | str] = TTLCache(
             min(MAX_TICKERS, GUEST_MAX), min(CACHE_SEC, GUEST_TTL_SEC), clock)
         self._flights = Flights()
+        self._guest_flights: set[tuple] = set()   # guest flight keys under way (#1355)
         self._spacing = asyncio.Lock()
         self._last_start: float | None = None
 
@@ -183,6 +189,12 @@ class CboeOptions:
         cache.put(ticker, snapshot)
         return snapshot
 
+    async def _guest_load(self, key: tuple, ticker: str, cache: TTLCache[str, Snapshot | str]) -> Snapshot | str:
+        try:
+            return await self._load(ticker, cache)
+        finally:
+            self._guest_flights.discard(key)
+
     async def snapshot(self, ticker: str) -> Snapshot | None:
         """The parsed file, None when the underlying has no listed options; raises on a failure."""
         if not positioning.is_us_ticker(ticker):
@@ -190,7 +202,14 @@ class CboeOptions:
         cache = self._view_cache()
         got = cache.get(ticker)
         if got is None:
-            got = await self._flights.run(view.scoped((ticker,)), lambda: self._load(ticker, cache))
+            key = view.scoped((ticker,))
+            if view.guest():
+                if key not in self._guest_flights and len(self._guest_flights) >= GUEST_FLIGHTS:
+                    raise RuntimeError("too many guest Cboe downloads under way")   # not held: asked again next time
+                self._guest_flights.add(key)
+                got = await self._flights.run(key, lambda: self._guest_load(key, ticker, cache))
+            else:
+                got = await self._flights.run(key, lambda: self._load(ticker, cache))
         if got == _NOT_LISTED:
             return None
         if got == _FAILED:

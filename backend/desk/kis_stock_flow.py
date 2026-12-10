@@ -36,7 +36,9 @@ investor trend through ``call``, the board's favorites) before the back (the boa
 order. A cold board books about 150 calls at once; without turns the stock screen's one call waited behind all of
 them (15 s). Pacing, the gate's size, the guest slot and the calls made are unchanged. A flight joined by a request
 that wants it at the front moves to the front. After ``FRONT_STREAK`` front grants in a row while the back waits, the
-back's oldest goes next, so a busy screen slows the fill but never stops it.
+back's oldest goes next, so a busy screen slows the fill but never stops it. A guest view's calls are ordered by
+turn in its own guest slot only: in the shared gate they are all at the back, so they never pass the owner's fill and
+their wait shows no more of the owner's queue than before (docs/security.md #1230: how busy KIS is, not which stock).
 """
 
 from __future__ import annotations
@@ -318,6 +320,7 @@ class _Turn:
 
 
 _FRONT = _Turn(True)    # ``call``'s (the stock screen's reads)
+_BACK = _Turn(False)    # a guest view's place in the shared gate (never stored in a flight, never moved up)
 
 
 class _Queue:
@@ -522,12 +525,14 @@ class KisStockFlow:
     async def _call(self, path: str, tr_id: str, params: dict, turn: _Turn) -> tuple[dict, datetime]:
         if not view.guest():
             return await self._gated_call(path, tr_id, params, turn)
-        # #1334 a guest view's call (the board's or the investors') holds a guest slot before the shared gate,
-        # #1338 in the same turns: a guest's screen read is not queued behind its own board's fill either
+        # #1334 a guest view's call (the board's or the investors') holds a guest slot before the shared gate.
+        # #1338 turns order the guest slot (a guest's screen read is not queued behind its own board's fill), but in
+        # the shared gate every guest call is at the back: never ahead of the owner's fill, and its wait there does
+        # not tell how many front calls (the owner's uncached favorites) are queued
         slot = self._guest_slot()
         await slot.acquire(turn)
         try:
-            return await self._gated_call(path, tr_id, params, turn)
+            return await self._gated_call(path, tr_id, params, _BACK)
         finally:
             slot.release()
 

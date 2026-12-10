@@ -50,6 +50,7 @@ from desk import (
     kis_stock_flow,
     kis_stock_investors,
     levels,
+    live_bars,
     oscillator,
     sessions,
     shared_cache,
@@ -258,6 +259,9 @@ def reset(app, prices: PriceSource, estimator: estimate.BinanceEstimator, flow, 
                 continue
             if isinstance(value, dict) and value and all(isinstance(k, (str, tuple)) for k in list(value)[:3]):
                 value.clear()
+            elif isinstance(value, live_bars.LiveBars):     # /api/candles/live keeps its answer TTL_SEC
+                value._cache.clear()
+                value._source_bars.clear()
 
 
 async def _get(client, path, params) -> tuple[float, int]:

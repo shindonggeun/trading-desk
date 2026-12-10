@@ -80,6 +80,8 @@ const RELATIVE_REASON: Record<Exclude<FearRelativePoint["status"], "available">,
   history_delayed: "KRX 종가 누락·지연",
   insufficient_history: "종가 표본 부족",
   no_krx_key: "KRX 키 없음 · 수집 꺼짐 (한투 이력도 부족)",
+  // #1319 한투 이력 페이징이 중간에 끊김 — 읽은 부분만 쓰고 다음 VKOSPI 갱신(수 분~15분) 때 다시 받는다
+  kis_history_partial: "한투 이력 일부만 받음 · 곧 다시 받음",
 };
 
 // #1267 백분위 기준 이력의 출처 — KRX 키가 없으면 한국투자증권 일별 종가로 채운다

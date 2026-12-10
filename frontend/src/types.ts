@@ -2009,7 +2009,8 @@ export interface FuturesCandles {
 export type FearBand = "extreme_fear" | "fear" | "neutral" | "greed" | "extreme_greed";
 export interface FearRelativePoint {
   as_of: string | null;
-  status: "available" | "missing_value" | "estimate" | "unconfirmed_source" | "stale" | "history_delayed" | "insufficient_history" | "no_krx_key";
+  status: "available" | "missing_value" | "estimate" | "unconfirmed_source" | "stale" | "history_delayed" | "insufficient_history" | "no_krx_key"
+    | "kis_history_partial";
   percentile: number | null;
   samples: number;
   baseline_from: string | null;

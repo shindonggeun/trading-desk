@@ -19,6 +19,17 @@ for KOSPI and KOSDAQ codes alike.
 Cached per (code, latest closed session) in memory and in the sealed shared tier (``kr_stock_flow``: public market
 data, docs/security.md 5.2). A board request waits at most ``BUDGET_SEC``; fetches still running finish in the
 background and serve the next request.
+
+#1334 the memory cache and the flights are kept per request view (``desk.view.scoped``, as the stock investors'
+#1320): the board reads the requesting account's favorites first, so a shared hit (no KIS call, its ``confirmed`` and
+its speed) on a stock outside the Top 50 would tell another account that the owner starred it and opened the board.
+Only the owner's view reads and writes the shared tier (as the prewarm and the collector, docs/security.md §3); a
+guest's entry lives ``PENDING_TTL`` at most (non-owner accounts share the one guest key) and is never served past its
+TTL - not as the stale answer whose refresh runs in the background, not as the previous session's fallback, not as
+the base a partly failed fetch is merged into. Every KIS call a guest view makes through this module (the board's and
+desk.kis_stock_investors') takes a guest slot first: ``GUEST_PARALLEL`` (1) of the shared ``KIS_PARALLEL`` (2), so the
+owner always has one. Guest flights are ``GUEST_FLIGHTS`` at most and owner flights ``MAX_FLIGHTS``, each counted on
+its own, and the LRU bound is per view: guests cannot crowd out or evict the owner's.
 """
 
 from __future__ import annotations
@@ -33,7 +44,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from . import market_calendar, shared_cache
+from . import market_calendar, shared_cache, view
 from .futures_flow import _short as kis_reason
 from .kr_flow_board import ForeignFlow, Ownership, Turnover
 from .universe import KR_SUFFIX
@@ -50,7 +61,9 @@ SHARED_NS = "kr_stock_flow"
 # Every KIS call of this module at once, under the app key's rate (kr_short_sales uses the same)
 KIS_PARALLEL = 2
 # Fetches queued at once (favorites + a Top 50 are about 100): past this a request serves what is cached
-MAX_FLIGHTS = 120
+MAX_FLIGHTS = 120       # the owner's view's (#1334: guests' are GUEST_FLIGHTS on their own)
+GUEST_PARALLEL = max(1, KIS_PARALLEL - 1)   # #1334 a guest view's KIS calls at a time: a slot left for the owner
+GUEST_FLIGHTS = 60      # #1334 guest fetches queued at once (a cold Top 50 board); past this a guest's are pending
 # A cold Top 50 board is about 150 calls: paced to at most 10 a second so the app key's per-second limit
 # (shared with the collector's KIS work) keeps headroom
 MIN_GAP_SEC = 0.1
@@ -62,7 +75,7 @@ OWNERSHIP_LAG_SESSIONS = 1
 FINAL_TTL = 6 * 3600
 PENDING_TTL = 10 * 60
 FAILURE_TTL = 60
-CACHE_LIMIT = 256
+CACHE_LIMIT = 256     # per view (#1334)
 # Won, thousand won, million won. Scales 1000 apart cannot both fit one day's range (that needs high > 800 x low).
 SCALES = (1, 1_000, 1_000_000)
 # After-hours single-price trades may sit up to 10% off the close, so outside the regular low / high
@@ -79,6 +92,10 @@ _SERIES = ("trades", "holding", "exhaustion")
 log = logging.getLogger(__name__)
 
 Rows = tuple[list[Turnover] | None, list[ForeignFlow] | None, list[Ownership] | None]
+
+
+def _guest_key(key: tuple) -> bool:
+    return bool(key) and key[0] == view.GUEST_KEY
 
 
 def _uint(value) -> int | None:
@@ -298,13 +315,17 @@ class KisStockFlow:
         self._clock = clock
         self._now = now          # wall time of each KIS call: finality and the holding's session are judged on it
         self._gate = asyncio.Semaphore(KIS_PARALLEL)
-        self._cache: OrderedDict[tuple[str, str], _Entry] = OrderedDict()
-        self._flights: dict[tuple[str, str], asyncio.Task] = {}
+        self._guest_gate: asyncio.Semaphore | None = None      # per loop, as kis_stock_investors' (#1334)
+        self._guest_loop: asyncio.AbstractEventLoop | None = None
+        self._cache: OrderedDict[tuple, _Entry] = OrderedDict()     # keys are view.scoped((code, session))
+        self._flights: dict[tuple, asyncio.Task] = {}
         self._background: set[asyncio.Task] = set()
 
     async def collect(self, codes: Sequence[str], market: str, latest_session: date, *,
                       budget_sec: float = BUDGET_SEC) -> Rows | None:
-        """Rows for ``codes`` (in priority order) that are cached or fetched within ``budget_sec``."""
+        """Rows for ``codes`` (in priority order) that are cached or fetched within ``budget_sec``.
+
+        Read in the view in hand (#1334): a guest's request neither hits, joins nor shares the owner's."""
         if self._rest is None:
             return None
         ordered = [code for code in dict.fromkeys(codes) if _CODE.fullmatch(code)]
@@ -316,8 +337,8 @@ class KisStockFlow:
         waiting: dict[asyncio.Task, str] = {}
         pending = False
         for code in ordered:
-            key = (code, session)
-            entry = self._cache.get(key)
+            key = view.scoped((code, session))
+            entry = self._live(key)
             if entry is not None:
                 self._cache.move_to_end(key)
                 found[code] = entry.data
@@ -339,7 +360,7 @@ class KisStockFlow:
                 else:
                     pending = pending or task not in done
         for code in ordered:
-            if code not in found and (last := self._cache.get((code, previous))) is not None:
+            if code not in found and (last := self._live(view.scoped((code, previous)))) is not None:
                 found[code] = last.data   # the previous session's history until this session's answer lands
         rows = board_rows([found[code] for code in ordered if code in found], market)
         if pending:
@@ -347,40 +368,56 @@ class KisStockFlow:
             rows = tuple([] if part is None else part for part in rows)
         return rows
 
+    def _live(self, key: tuple) -> _Entry | None:
+        """The entry under ``key``; a guest's only within its TTL (#1334: dropped once past it, never served)."""
+        entry = self._cache.get(key)
+        if entry is not None and _guest_key(key) and entry.expires_at <= self._clock():
+            del self._cache[key]
+            return None
+        return entry
+
     def _flight(self, code: str, session: date) -> asyncio.Task | None:
-        """One fetch per (code, session) however many requests want it at once; None past ``MAX_FLIGHTS``."""
-        key = (code, session.isoformat())
+        """One fetch per (view, code, session) however many requests want it at once; None past the view's bound
+        (``MAX_FLIGHTS`` for the owner's, ``GUEST_FLIGHTS`` for guests')."""
+        key = view.scoped((code, session.isoformat()))
         task = self._flights.get(key)
         if task is None:
-            if len(self._flights) >= MAX_FLIGHTS:
+            guest = _guest_key(key)
+            if sum(_guest_key(k) == guest for k in self._flights) >= (GUEST_FLIGHTS if guest else MAX_FLIGHTS):
                 return None
-            task = asyncio.create_task(self._load(code, session))
+            # The task runs in a copy of this context: its KIS calls are made in the requesting view
+            task = asyncio.create_task(self._load(code, session, key))
             self._flights[key] = task
 
             def landed(done: asyncio.Task, key=key) -> None:
                 if self._flights.get(key) is done:
                     del self._flights[key]
                 if not done.cancelled() and (exc := done.exception()) is not None:
-                    log.error("KIS stock flow %s failed", key[0], exc_info=exc)
+                    log.error("KIS stock flow %s failed", key[-2], exc_info=exc)
 
             task.add_done_callback(landed)
         return task
 
-    async def _load(self, code: str, session: date) -> dict:
-        key = (code, session.isoformat())
-        hit = await shared_cache.aget(SHARED_NS, key)
-        data = _checked(hit[0], code, session) if hit else None
-        if data is not None:
-            self._store(key, data, min(hit[2], self._ttl(data, failed=False)))
-            return data
+    async def _load(self, code: str, session: date, key: tuple) -> dict:
+        """``key`` is the view's (``view.scoped``); only the owner's reads and writes the shared tier (#1334)."""
+        guest = _guest_key(key)
+        shared = (code, session.isoformat())
+        if not guest:
+            hit = await shared_cache.aget(SHARED_NS, shared)
+            data = _checked(hit[0], code, session) if hit else None
+            if data is not None:
+                self._store(key, data, min(hit[2], self._ttl(data, failed=False)))
+                return data
         data, failed = await self._fetch(code, session)
-        old = self._cache.get(key)
+        old = self._live(key)
         if failed and old is not None:
             data = self._merged(data, old.data)
         ttl = self._ttl(data, failed)
+        if guest:
+            ttl = min(ttl, PENDING_TTL)     # the guests' shared key: no 6 h window on another account's read
         self._store(key, data, ttl)
-        if not failed:
-            share = asyncio.create_task(shared_cache.aput(SHARED_NS, key, data, ttl))
+        if not failed and not guest:
+            share = asyncio.create_task(shared_cache.aput(SHARED_NS, shared, data, ttl))
             self._background.add(share)
             share.add_done_callback(self._background.discard)
         return data
@@ -402,6 +439,19 @@ class KisStockFlow:
         return await self._call(path, tr_id, params)
 
     async def _call(self, path: str, tr_id: str, params: dict) -> tuple[dict, datetime]:
+        if view.guest():
+            # #1334 a guest view's call (the board's or the investors') holds a guest slot before the shared gate
+            async with self._guest_slot():
+                return await self._gated_call(path, tr_id, params)
+        return await self._gated_call(path, tr_id, params)
+
+    def _guest_slot(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        if self._guest_loop is not loop:
+            self._guest_gate, self._guest_loop = asyncio.Semaphore(GUEST_PARALLEL), loop
+        return self._guest_gate
+
+    async def _gated_call(self, path: str, tr_id: str, params: dict) -> tuple[dict, datetime]:
         async with self._gate:
             async with self._pace:
                 # Spaced from the previous call's actual start: an overslept wait cannot release a burst
@@ -453,11 +503,13 @@ class KisStockFlow:
         left = (_next_open(fetched_at) - self._now()).total_seconds()
         return max(1.0, min(FINAL_TTL if final else PENDING_TTL, left))
 
-    def _store(self, key: tuple[str, str], data: dict, ttl: float) -> None:
+    def _store(self, key: tuple, data: dict, ttl: float) -> None:
         self._cache[key] = _Entry(self._clock() + ttl, data)
         self._cache.move_to_end(key)
-        while len(self._cache) > CACHE_LIMIT:
-            self._cache.popitem(last=False)
+        guest = _guest_key(key)
+        same = [k for k in self._cache if _guest_key(k) == guest]
+        for old in same[:max(0, len(same) - CACHE_LIMIT)]:
+            del self._cache[old]    # CACHE_LIMIT per view, oldest first: a guest's reads never evict the owner's
 
     async def aclose(self) -> None:
         """Stop fetches and shared writes still running (shutdown, before the KIS client and Redis close)."""

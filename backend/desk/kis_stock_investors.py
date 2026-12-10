@@ -19,7 +19,8 @@ estimator's): an answer carries the time KIS was read (``as_of``), so a shared h
 stock the owner opened and when, and a shared failure that the owner's read failed. A guest view's KIS calls are
 capped as the guest price pool's broker calls are (``prices.PRIVATE_BROKER_PARALLEL``), but below the shared KIS
 gate (``kis_stock_flow.KIS_PARALLEL``, 2): ``GUEST_PARALLEL`` 1, so guests' investor reads hold one slot of it at
-most (the flow board's calls do not look at the view), and at most ``GUEST_FLIGHTS`` guest reads wait for it. Non-owner
+most; #1334 ``KisStockFlow.call`` also takes its guest slot (one for the board's and these guest calls together),
+and at most ``GUEST_FLIGHTS`` guest reads wait for it. Non-owner
 accounts share the one guest key, so a guest entry lives ``PENDING_TTL`` at most (not the confirmed 6 h) and is
 never served past its TTL, not even as the fallback of a failed or busy read. The LRU
 bound is per view, so guests' reads cannot evict the owner's.

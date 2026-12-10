@@ -209,7 +209,7 @@ This deployment is specific to the owner's homelab. A generic self-hosting path 
 
 - **To keep taking upstream.** TradingAgents releases every week or two. Mixing web, DB and broker code into a fork would make every release a conflict.
 - **The library boundary already exists.** Calling `TradingAgentsGraph.stream_run()` · `create_run_state()` · `save_reports()` in the same order as its CLI is enough.
-- **When something needs fixing**, it is fixed on a branch of the fork (`shindonggeun/TradingAgents`) and only the commit SHA in `backend/pyproject.toml` moves. The current SHA is the tip of fork branch `feat/parallel-openings` (#171).
+- **When something needs fixing**, it is fixed on a branch of the fork (`shindonggeun/TradingAgents`) and only the commit SHA in `backend/pyproject.toml` moves (then `bash scripts/lock-backend.sh` regenerates the dependency locks). The current SHA is the tip of fork branch `feat/parallel-openings` (#171).
 - **Secrets stay apart.** Toss keys and DB passwords live only in this app's server env (Vault).
 
 ## Execution (orders) — not yet, and what comes first

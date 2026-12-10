@@ -23,7 +23,7 @@ RUN sh install-locked.sh requirements.lock
 COPY desk ./desk
 # pip check: pyproject 에 새 의존성 · 하한을 넣고 잠금을 다시 만들지 않았으면 여기서 실패한다.
 # 빌드 도구(setuptools)는 빌드에만 쓰므로 런타임 이미지로 넘기지 않는다
-RUN pip install --no-deps --no-build-isolation . && pip check && pip uninstall -y setuptools
+RUN pip install --no-deps --no-build-isolation . && pip check && pip uninstall -y setuptools && pip check
 
 FROM ${PYTHON_IMAGE}
 # root 로 돌리지 않는다. 쓰는 곳은 ~/.tradingagents(ChatGPT 로그인 · 리포트 · 캐시, compose 볼륨) 하나다.

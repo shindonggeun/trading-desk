@@ -17,7 +17,7 @@
 | 지수 · 입력 | 원천 | 범위 · 집계 | 갱신 | 이용 조건 | 상태 |
 | --- | --- | --- | --- | --- | --- |
 | 코스피 구성 | KRX 정보데이터시스템 [11006] 지수구성종목(`MDCSTAT00601`, `indIdx=1`, `indIdx2=001`) | 조회일(`trdDd`) 하루의 구성 종목. 날짜마다 받으면 편입 · 편출 이력이 된다. 식별자는 단축코드 `ISU_SRT_CD` | 미확인 — 승인 계정으로 확인. 앱은 다음 거래일 08:30 KST부터 기대 | KRX 회원 로그인 필요([pykrx README](https://github.com/sharebook-kr/pykrx)). KRX 자료는 사전 허락 없이 복제 · 전송 · 제3자 배포 · 게시 불가([고지](https://data.krx.co.kr/templets/mdc/disclaimer_p1.jsp)) | 계약 고정, 앱 표시 승인 전 → `missing` |
-| 코스피 조정 일봉 | 같은 시스템 [12003] 개별종목 시세 추이(`MDCSTAT01701`, `adjStkPrc=2` 수정주가) | 종목(ISIN)별 기간 일봉 고가 · 저가. 단축코드는 ISIN 4~9번째 자리 | 같음 | 같음 | 계약 고정, 승인 전 |
+| 코스피 조정 일봉 | 같은 시스템 [12003] 개별종목 시세 추이(`MDCSTAT01701`, `adjStkPrc=2` 수정주가) | 종목(ISIN)별 기간 일봉 고가 · 저가. 보통주 단축코드는 ISIN 4~9번째 자리(우선주 등은 달라 가격 없는 구성으로 드러난다) | 같음 | 같음 | 계약 고정, 승인 전 |
 | 코스피 PBR | 같은 시스템 [11007] 지수 PER/PBR/배당수익률 개별지수(`MDCSTAT00702`, `indTpCd=1`, `indTpCd2=001`) | 거래일별 공식 지수 PBR(`WT_STKPRC_NETASST_RTO`). 값이 없는 날은 `-` | 같음 | 같음 | 계약 고정, 승인 전 |
 | 코스피 (참고) | KRX OPEN API | 지수 시세 이력([서비스 목록](https://openapi.krx.co.kr/contents/OPP/INFO/service/OPPINFO004.cmd)). 지수 구성 · 지수 PBR 서비스 없음, 종목 일봉은 수정주가가 아님 | 다음 거래일 아침 | [API 이용 약관](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO005.jsp) | 이 진단의 원천 아님 |
 | 나스닥100 | Nasdaq Global Index Data Service · Global Index Watch | 지수 값 · 구성 · 기업행위. 공개 자료에 공식 NDX 일별 PBR 없음 | — | 2024-08-01부터 장 마감 · 과거 데이터는 Nasdaq 과 직접 라이선스, 재배포는 사전 승인([안내](https://www.nasdaqtrader.com/TraderNews.aspx?id=DN2024-5)) | `unsupported` |
@@ -32,7 +32,7 @@
 
 승인된 계정으로 받은 응답을 `{"request": {요청 파라미터와 "bld"}, "output": [응답 행]}` 한 줄씩 JSONL 로 저장하고 사전 점검 입력으로 바꾼다.
 모듈은 KRX 에 요청하지 않는다. 요청 파라미터로 코스피 지수 · 수정주가를 확인하므로 다른 지수(코스피 200, KRX 300 …), 다른 서비스, 단순 종가 응답, 검증 숫자가 틀린 ISIN은 거절한다.
-같은 날 같은 값의 겹침은 허용하고 값이 다르면 거절한다. KRX 휴장일 행도 거절한다. `-`, 빈 값, 0 이하 PBR, 저가 > 고가는 결측(`null`), 구성이 빈 응답은 구성 0 이 아니라 결측이다. 기준일 뒤 행은 버린다.
+같은 날 같은 값의 겹침은 허용하고 값이 다르면 거절한다. 수정주가는 받은 시점 기준으로 다시 계산되므로 한 종목을 나눠 받을 때 다음 조각은 이미 받은 유효 일봉과 하루 이상 겹쳐야 한다(분할 전후 기준이 섞이면 겹친 날 값이 달라 거절된다). `[--from(bars 는 준비 구간 시작), --as-of]` 안의 KRX 휴장일 행은 거절한다. `-`, 빈 값, 문자열이 아닌 값, 0 이하 PBR, 저가 > 고가는 결측(`null`), 구성이 빈 응답은 구성 0 이 아니라 결측이다. 기준일 뒤 행은 버린다.
 
 ```sh
 python -m desk.market_diagnosis_krx members --capture members.capture.jsonl --from 2026-11-02 --as-of 2026-11-26 --out members.jsonl
@@ -40,7 +40,7 @@ python -m desk.market_diagnosis_krx bars --capture bars.capture.jsonl --from 202
 python -m desk.market_diagnosis_krx pbr --capture pbr.capture.jsonl --from 2026-11-02 --as-of 2026-11-26 --baseline-start 2026-11-02 --out pbr.jsonl
 ```
 
-`bars`는 `--from` 앞 251거래일 준비 구간부터 달력을 적는다. 이어서 아래 "세 입력 사전 점검" → "로컬 스냅숏" → "공식 표본 대조" 순서를 그대로 쓴다.
+`bars`는 `--from` 앞 251거래일 준비 구간부터 달력을 적는다. `--baseline-start`는 `--from`과 `--as-of` 사이여야 한다. 이어서 아래 "세 입력 사전 점검" → "로컬 스냅숏" → "공식 표본 대조"를 쓰되, 사전 점검의 `--from`은 변환과 같게, `--as-of`는 변환의 `--as-of` 이하로 준다(늦으면 `source_as_of_before_window_end`).
 
 ### 고정 데이터 시험 대응
 
@@ -54,7 +54,7 @@ python -m desk.market_diagnosis_krx pbr --capture pbr.capture.jsonl --from 2026-
 | 공식 · 승인 원천 대조 | `test_market_diagnosis_accept.py` 전체, KRX 녹화 흐름 시험의 독립 재계산 기준 대조 |
 | 미제공 시장을 합성하지 않음 | `test_unconfigured_us_index_explains_its_missing_license_instead_of_a_synthetic_value` |
 
-남은 일: 승인된 계정으로 받은 실제 코스피 응답과 같은 기준일 공식 화면 값의 대조, 앱 표시 권한 기록, 미국 두 지수의 라이선스 결정. 이 셋은 사람의 계약 판단이 필요하다.
+남은 일: KRX 세 화면의 과거 제공 범위(조회 가능한 가장 이른 날짜)와 갱신 시각 확인, 승인된 계정으로 받은 실제 코스피 응답과 같은 기준일 공식 화면 값의 대조, 앱 표시 권한 기록, 미국 두 지수의 라이선스 결정. 계정과 계약 판단이 필요한 일이라 이 저장소 작업으로는 닫지 않는다.
 
 ## 승인 파일 집계
 

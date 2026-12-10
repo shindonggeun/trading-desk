@@ -218,3 +218,44 @@ def test_cli_reports_invalid_capture_without_writing(tmp_path, capsys):
     assert code == 2
     assert json.loads(capsys.readouterr().out)["reason"].endswith("duplicate_json_key")
     assert not out.exists()
+
+
+def test_split_adjusted_pieces_must_overlap_on_the_same_basis(tmp_path):
+    # 1:50 분할 전에 받은 조각(500/400)과 분할 뒤 다시 계산된 수정주가 조각(10/8)이 섞이면 거짓 신저가가 된다.
+    history = _sessions(HISTORY, AS_OF)
+    cut = history.index(date(2026, 11, 16))
+    before = _bars_capture(SAMSUNG, [_bar(d, 500, 400) for d in history[:cut]], last=history[cut - 1])
+    after = _bars_capture(SAMSUNG, [_bar(d, 10, 8) for d in history[cut:]], first=history[cut])
+    with pytest.raises(InvalidExport, match="adjusted_pieces_do_not_overlap"):
+        _convert_one(tmp_path, "bars", [before, after])
+    overlapping = _bars_capture(SAMSUNG, [_bar(d, 10, 8) for d in history[cut - 1:]], first=history[cut - 1])
+    with pytest.raises(InvalidExport, match="conflicting_duplicate_observation"):
+        _convert_one(tmp_path, "bars", [before, overlapping])
+    same_basis = _bars_capture(SAMSUNG, [_bar(d, 500, 400) for d in history[cut - 1:]], first=history[cut - 1])
+    rows = [json.loads(line) for line in _convert_one(tmp_path, "bars", [before, same_basis])]
+    assert len(rows) == 1 + len(history)
+
+
+def test_non_string_numbers_inverted_bars_and_rows_after_as_of_are_not_observations(tmp_path):
+    flagged = _pbr_capture([(START, "1.00")])
+    flagged["output"][0]["WT_STKPRC_NETASST_RTO"] = True
+    assert json.loads(_convert_one(tmp_path, "pbr", [flagged])[1]) == {"date": START.isoformat(), "pbr": None}
+    inverted = _bars_capture(SAMSUNG, [_bar(START, 8, 10), _bar(AS_OF + timedelta(days=1), 10, 8)],
+                             last=AS_OF + timedelta(days=1))
+    rows = [json.loads(line) for line in _convert_one(tmp_path, "bars", [inverted])]
+    assert rows[1:] == [{"date": START.isoformat(), "bars": {"005930": None}}]
+
+
+@pytest.mark.parametrize(("options", "reason"), [
+    (("--baseline-start", "2027-01-04"), "invalid_window"),
+    (("--baseline-start", "2026-10-01"), "invalid_window"),
+    (("--as-of", "9999-12-31"), "invalid_capture_or_window"),
+])
+def test_cli_rejects_windows_outside_the_capture_contract(tmp_path, capsys, options, reason):
+    capture = _write(tmp_path / "capture.jsonl", [_pbr_capture([(START, "1.00")])])
+    out = tmp_path / "pbr.jsonl"
+    args = ["pbr", "--capture", str(capture), "--from", START.isoformat(), "--as-of", AS_OF.isoformat(),
+            "--out", str(out), *options]
+    assert krx_main(args) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == reason
+    assert not out.exists()

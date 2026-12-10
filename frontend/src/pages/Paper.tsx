@@ -2,7 +2,6 @@ import "../styles/screens/pages_Paper.css"; // #1236 이 화면만 쓰는 전역
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import { krwShort, money, percent, price, tone } from "../format";
-import { sampleEquity, sampleSettings, sampleSummary, sampleTrades } from "../paperSample";
 import type { PaperEquity, PaperSettings, PaperStatus, PaperSummary, PaperTrade, PaperTrades } from "../types";
 
 /**
@@ -39,6 +38,7 @@ async function loadAll(status: string, direction: string, ticker: string): Promi
   } catch (e) {
     // 개발 모드에서 API(#527)가 아직 없으면 계약 모양의 예시로(운영 빌드는 오류를 그대로 보인다)
     if (import.meta.env.DEV && e instanceof ApiError && e.status === 404) {
+      const { sampleEquity, sampleSettings, sampleSummary, sampleTrades } = await import("../paperSample");   // #1309 예시는 개발 분기 안에서만 받는다 — 운영 번들에 싣지 않는다
       const t = sampleTrades(status);
       const items = t.items.filter((x) => (!direction || x.direction === direction)
         && (!ticker || x.ticker.toUpperCase().includes(ticker.toUpperCase())));

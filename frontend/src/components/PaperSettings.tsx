@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "../api";
-import { sampleSettings } from "../paperSample";
 import type { PaperSettings as Settings, PaperSettingsPatch } from "../types";
 
 /**
@@ -55,8 +54,10 @@ export default function PaperSettings() {
     api.paperSettings().then((s) => { setSaved(s); setForm(toForm(s)); })
       .catch((e: unknown) => {
         if (import.meta.env.DEV && e instanceof ApiError && e.status === 404) {   // API(#527) 전 개발 모드
-          const s = sampleSettings();
-          setSaved(s); setForm(toForm(s)); setSample(true);
+          void import("../paperSample").then(({ sampleSettings }) => {   // #1309 개발 분기 안에서만 받는다
+            const s = sampleSettings();
+            setSaved(s); setForm(toForm(s)); setSample(true);
+          });
         } else {
           setMsg({ ok: false, text: `모의 투자 설정을 불러오지 못했습니다: ${e instanceof Error ? e.message : ""}` });
         }

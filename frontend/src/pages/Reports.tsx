@@ -4,7 +4,6 @@ import { api, ApiError } from "../api";
 import ExplainArticle, { MiniLevels } from "../components/ExplainArticle";
 import WhenVisible from "../components/WhenVisible";
 import { clearLatestReport } from "../latestReport";
-import { FAKE_REPORTS, fakeList } from "../reportsFake";
 import type { ExplainChart, ReportDetail, ReportList, ReportSummary } from "../types";
 
 // #682 캔들 차트는 차트 라이브러리를 쓰니 따로 받는다 — 리포트 목록 · 글은 먼저 보인다
@@ -20,6 +19,8 @@ const fmtDay = (iso: string) => {
 const KIND_KO: Record<string, string> = { index: "지수", favorite: "즐겨찾기", topic: "순환 주제", weekly: "주간", next_week: "다음 주" };
 // 개발 서버에서 #495 API 가 없으면(404) 예시로 화면을 본다 — 운영은 오류를 그대로
 const fakeable = (e: unknown) => import.meta.env.DEV && e instanceof ApiError && e.status === 404;
+// #1309 예시 글은 개발 분기(fakeable) 안에서만 받는다 — 운영 빌드는 DEV 가 false 라 import 자체가 빠진다
+const fakes = () => (import.meta.env.DEV ? import("../reportsFake") : Promise.reject(new Error("개발 서버 전용 예시")));
 
 function Subject({ r }: { r: ReportSummary }) {
   return <span className="muted small">{r.subject.name} <span className="rp-sym">{r.subject.symbol}</span> · {KIND_KO[r.subject.kind] ?? r.subject.kind}</span>;
@@ -45,7 +46,7 @@ function useReportList() {
       return v;
     })
     .catch((e) => {
-      if (fakeable(e)) { setFake(true); setList(fakeList()); return null; }
+      if (fakeable(e)) return fakes().then(({ fakeList }) => { setFake(true); setList(fakeList()); return null; });
       setFailed(e instanceof Error ? e.message : "불러오지 못했습니다");
       return false;
     });
@@ -128,9 +129,13 @@ function DetailView({ id }: { id: string }) {
       .then((v) => alive && (setR(v), setFake(false)))
       .catch((e) => {
         if (!alive) return;
-        const f = fakeable(e) ? FAKE_REPORTS.find((x) => x.id === id) : undefined;
-        if (f) { setR(f); setFake(true); return; }
-        setFailed(e instanceof ApiError && e.status === 404 ? "이 리포트를 찾지 못했습니다." : e instanceof Error ? e.message : "불러오지 못했습니다");
+        const fail = () => setFailed(e instanceof ApiError && e.status === 404 ? "이 리포트를 찾지 못했습니다." : e instanceof Error ? e.message : "불러오지 못했습니다");
+        if (!fakeable(e)) { fail(); return; }
+        void fakes().then(({ FAKE_REPORTS }) => {
+          if (!alive) return;
+          const f = FAKE_REPORTS.find((x) => x.id === id);
+          if (f) { setR(f); setFake(true); } else fail();
+        });
       });
     window.scrollTo({ top: 0 });
     return () => { alive = false; };
@@ -139,13 +144,16 @@ function DetailView({ id }: { id: string }) {
   // 다음(더 새) 글은 첫 페이지에 이 글이 있을 때만(대개 최근 글이라 충분하다)
   useEffect(() => {
     let alive = true;
-    const fakeAt = () => { const items = fakeList().items; return { items, at: items.findIndex((x) => x.id === id) }; };
+    const fakeAt = (use: (items: ReportSummary[], at: number) => void) => void fakes().then(({ fakeList }) => {
+      const items = fakeList().items;
+      if (alive) use(items, items.findIndex((x) => x.id === id));
+    });
     api.reports(id)
       .then((v) => alive && setOlder(v.items[0] ?? null))
-      .catch((e) => { if (alive && fakeable(e)) { const { items, at } = fakeAt(); setOlder(at >= 0 ? items[at + 1] ?? null : null); } });
+      .catch((e) => { if (alive && fakeable(e)) fakeAt((items, at) => setOlder(at >= 0 ? items[at + 1] ?? null : null)); });
     api.reports()
       .then((v) => { const at = v.items.findIndex((x) => x.id === id); if (alive) setNewer(at > 0 ? v.items[at - 1] : null); })
-      .catch((e) => { if (alive && fakeable(e)) { const { items, at } = fakeAt(); setNewer(at > 0 ? items[at - 1] : null); } });
+      .catch((e) => { if (alive && fakeable(e)) fakeAt((items, at) => setNewer(at > 0 ? items[at - 1] : null)); });
     return () => { alive = false; };
   }, [id]);
   const nav = (

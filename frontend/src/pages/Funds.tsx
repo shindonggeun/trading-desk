@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, ApiError } from "../api";
 import { usdKo } from "../format";
-import { FAKE_FUNDS, fakeFund } from "../fundsFake";
 import type { FundBrief, FundChange, FundDetail, FundHolding } from "../types";
 
 /** #537 보유 종목 표를 한 번에 그리는 줄 수 — 비중 큰 순이라 앞쪽이 중요한 줄이다 */
@@ -49,11 +48,18 @@ function Detail({ id, quarter, onQuarter }: { id: string; quarter: string | null
       .then((v) => { if (alive) { setD(v); setFake(false); } })
       .catch((e) => {
         if (!alive) return;
-        const f = fakeable(e) ? fakeFund(id, quarter ?? undefined) : null;
-        if (f) { setD(f); setFake(true); return; }
-        setD(null);
-        // 서버가 이유를 준다: 미제출 분기(404) · 다른 요청이 SEC 에서 받는 중(503) · SEC 연락처(UA) 거절 등
-        setFailed(e instanceof Error && e.message ? e.message : "불러오지 못했습니다");
+        const fail = () => {
+          setD(null);
+          // 서버가 이유를 준다: 미제출 분기(404) · 다른 요청이 SEC 에서 받는 중(503) · SEC 연락처(UA) 거절 등
+          setFailed(e instanceof Error && e.message ? e.message : "불러오지 못했습니다");
+        };
+        if (!fakeable(e)) { fail(); return; }
+        // #1309 예시는 개발 분기 안에서만 받는다 — 운영 번들에 싣지 않는다
+        void import("../fundsFake").then(({ fakeFund }) => {
+          if (!alive) return;
+          const f = fakeFund(id, quarter ?? undefined);
+          if (f) { setD(f); setFake(true); } else fail();
+        });
       });
     return () => { alive = false; };
   }, [id, quarter]);
@@ -148,7 +154,10 @@ export default function Funds({ query }: { query: URLSearchParams }) {
       .then((v) => { if (alive) { setFunds(v.funds); setChecked(v.checked_at); } })
       .catch((e) => {
         if (!alive) return;
-        if (fakeable(e)) { setFunds(FAKE_FUNDS); setFake(true); return; }
+        if (fakeable(e)) {
+          void import("../fundsFake").then(({ FAKE_FUNDS }) => { if (alive) { setFunds(FAKE_FUNDS); setFake(true); } });   // #1309 예시는 개발 분기 안에서만 받는다 — 운영 번들에 싣지 않는다
+          return;
+        }
         setFailed(e instanceof Error ? e.message : "불러오지 못했습니다");
       });
     return () => { alive = false; };

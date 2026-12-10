@@ -2,7 +2,6 @@ import "../styles/screens/components_PaperCard.css"; // #1236 이 화면만 쓰�
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import { money, percent, tone } from "../format";
-import { sampleSummary } from "../paperSample";
 import type { PaperSummary } from "../types";
 
 /** #528 대시보드의 작은 모의 투자 카드 — 모의 잔고 · 총손익 · 이번 달. 누르면 #/paper. 실제 주문 없음 */
@@ -11,7 +10,7 @@ export default function PaperCard() {
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     api.paperSummary().then(setS).catch((e: unknown) => {
-      if (import.meta.env.DEV && e instanceof ApiError && e.status === 404) setS(sampleSummary());   // API(#527) 전 개발 모드
+      if (import.meta.env.DEV && e instanceof ApiError && e.status === 404) void import("../paperSample").then(({ sampleSummary }) => setS(sampleSummary()));   // API(#527) 전 개발 모드(#1309 개발 분기 안에서만 받는다)
       else setFailed(true);
     });
   }, []);

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "./api";
-import { fakeHalving } from "./halvingFake";
 import type { Halving } from "./types";
 
 /**
@@ -14,7 +13,10 @@ let cache: { at: number; p: Promise<Got> } | null = null;
 function load(): Promise<Got> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.p;
   const p = api.halving().then((data) => ({ data, fake: false }), (e: unknown) => {
-    if (import.meta.env.DEV && e instanceof ApiError && e.status === 404) return { data: fakeHalving(), fake: true };
+    // #1309 예시는 개발 분기 안에서만 받는다 — 운영 빌드는 DEV 가 false 라 import 자체가 빠진다
+    if (import.meta.env.DEV && e instanceof ApiError && e.status === 404) {
+      return import("./halvingFake").then(({ fakeHalving }) => ({ data: fakeHalving(), fake: true }));
+    }
     throw e;
   });
   cache = { at: Date.now(), p };

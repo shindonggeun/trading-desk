@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
-import { fakeMorningBrief, fakeMorningBriefs } from "../briefsFake";
 import { kstStamp } from "../dayCall";
 import type { MorningBrief, MorningBriefItem } from "../types";
 
@@ -34,17 +33,23 @@ export default function MorningBriefCard({ date: wanted, open = false, onDateCha
   useEffect(() => {
     let alive = true;
     setState("loading");
+    // #1309 개발 서버 예시는 이 분기 안에서만 받는다 — 운영 빌드는 DEV 가 false 라 import 자체가 빠진다
+    const showFake = () => {
+      if (import.meta.env.DEV) {
+        void import("../briefsFake").then(({ fakeMorningBrief }) => { if (alive) { setBrief(fakeMorningBrief(date)); setState("ok"); } });
+      }
+    };
     api.morningBrief(date)
       .then((b) => {
         if (!alive) return;
         // #1219 없음은 200 + empty — dev 는 예전 404 때처럼 예시 브리핑을 보여 준다
         if ("empty" in b) {
-          if (import.meta.env.DEV) { setBrief(fakeMorningBrief(date)); setState("ok"); } else setState("none");
+          if (import.meta.env.DEV) showFake(); else setState("none");
         } else { setBrief(b); setState("ok"); }
       })
       .catch((e: unknown) => {
         if (!alive) return;
-        if (dev404(e)) { setBrief(fakeMorningBrief(date)); setState("ok"); }
+        if (dev404(e)) showFake();
         else if (e instanceof ApiError && e.status === 404) setState("none");
         else setState("failed");
       });
@@ -54,7 +59,9 @@ export default function MorningBriefCard({ date: wanted, open = false, onDateCha
   useEffect(() => {
     let alive = true;
     api.morningBriefs(20).then((l) => alive && setList(l.items))
-      .catch((e: unknown) => { if (alive && dev404(e)) setList(fakeMorningBriefs().items); });
+      .catch((e: unknown) => {
+        if (import.meta.env.DEV && alive && dev404(e)) void import("../briefsFake").then(({ fakeMorningBriefs }) => { if (alive) setList(fakeMorningBriefs().items); });
+      });
     return () => { alive = false; };
   }, []);
 

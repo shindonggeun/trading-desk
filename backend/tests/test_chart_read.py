@@ -155,7 +155,8 @@ def test_api_chart_read(db_url):
         assert client.get("/api/chart-read?ticker=NQ=F").status_code == 401
         client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})
         assert client.get("/api/chart-read?ticker=NQ=F&tf=3h").status_code == 422
-        body = client.get("/api/chart-read?ticker=NQ=F&tf=5m,15m,1h,1d").json()
+        first = client.get("/api/chart-read?ticker=NQ=F&tf=5m,15m,1h,1d")
+        body = first.json()
         assert [f["timeframe"] for f in body["timeframes"]] == ["5m", "15m", "60m", "1d"]
         assert body["timeframes"][1]["error"] == "RuntimeError" and body["summary"].endswith("예측 · 추천 아님.")
         assert "1w" in asked                                              # the weekly gaps beside the daily
@@ -163,9 +164,11 @@ def test_api_chart_read(db_url):
         again = client.get("/api/chart-read?ticker=NQ=F&tf=5m,15m,1h,1d")
         assert again.json() == body and len(asked) == n                   # one cached answer
         # #1359 kept as its JSON body: the bytes FastAPI's own rendering gives, untracked by the GC
-        assert again.headers["content-type"] == "application/json"
+        assert first.content == again.content
+        assert first.headers["content-type"] == again.headers["content-type"] == "application/json"
         assert again.content == JSONResponse(jsonable_encoder(body)).body
         endpoint = next(r.endpoint for r in app.routes if getattr(r, "path", None) == "/api/chart-read")
         kept = getclosurevars(endpoint).nonlocals["chart_reads"]
         assert [v[1] for v in kept.values()] == [again.content]
-        assert not any(gc.is_tracked(v[1]) for v in kept.values())
+        gc.collect()
+        assert not any(gc.is_tracked(v) for v in kept.values())       # (expiry, bytes): nothing for the GC to walk

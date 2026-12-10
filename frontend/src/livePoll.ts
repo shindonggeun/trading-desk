@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { latencyMode, recordRest, recordStream, type LatencyStamp } from "./marketLatency";
-import { lastMessage, streamConnected, streamCovers, streamOpenedAt, useMarketStream, type StreamChannel, type StreamMessage } from "./marketStream";
+import { lastMessage, streamConnected, streamConnecting, streamConnectingFor, streamCovers, streamReadyAt, useMarketStream, watchStream, type StreamChannel, type StreamMessage } from "./marketStream";
 import { pending, remember, replayOver, type Applied } from "./liveReplay";
 import { pollRestFrom, pushPollData, usePoll, type PollOptions, type PollSnapshot } from "./poll";
 
@@ -32,16 +32,15 @@ export type LiveSpec<T> = {
   received?: (data: T | undefined, m: StreamMessage) => boolean;
 };
 
-/** #1308 연결을 열기 전 이 안에 보낸 REST 는 그 연결이 이어 받는다고 본다 — 첫 진입은 구독을 모으는 0.3초(marketStream
- *  REOPEN_DEBOUNCE_MS) 뒤에 연결이 열린다. 끊겼다 다시 여는 것은 백오프가 1.5초 이상이고 그 REST 는 끊긴 때 보내므로 들지 않는다 */
-export const LIVE_REREAD_GRACE_MS = 1000;
+/** #1308 연결 중(ready 전)에는 이만큼까지 폴링 차례를 미룬다 — 탭 복귀 때 밀린 차례가 ready 직전에 읽고, live 가 되어 또 읽지 않게.
+ *  그보다 오래 걸리면(멈춘 서버) 원래대로 읽는다 */
+export const CONNECT_WAIT_MS = 5_000;
 
-/** #1308 live 가 됐을 때 다시 읽지 않아도 되나 — live 를 잃은 뒤(downAt) 새로 연 연결이고, 마지막 REST 를 보낸 시각(restFrom)이
- *  그 연결을 연 뒤(탭 복귀: 연결을 먼저 연다)나 연 직전 LIVE_REREAD_GRACE_MS 안(첫 진입)이다. 그 틈(최대 1초 + 연결 지연)에 난
- *  알림(스냅숏 없음)은 reconcileMs(5분) 맞춤이 채운다. 같은 연결이 degraded · 무소식에서 돌아온 것이나 REST 를 더 전에 보낸 것
- *  (끊긴 동안 받은 값)은 그대로 다시 읽는다 */
-export function skipReread(restFrom: number, openedAt: number | null, downAt: number): boolean {
-  return openedAt != null && openedAt >= downAt && restFrom > 0 && restFrom >= openedAt - LIVE_REREAD_GRACE_MS;
+/** #1308 live 가 됐을 때 다시 읽지 않아도 되나 — live 를 잃은 뒤(downAt) ready 를 받은 연결이고, 마지막 REST 를 그 ready
+ *  뒤에(서버가 구독을 시작한 뒤) 보냈다. 그 전에 보낸 REST(첫 진입 · 끊긴 동안 · 같은 연결의 degraded 회복)는 그 사이 버스가
+ *  보낸 알림을 놓쳤을 수 있어 그대로 다시 읽는다(#866) */
+export function skipReread(restFrom: number, readyAt: number | null, downAt: number): boolean {
+  return readyAt != null && readyAt >= downAt && restFrom > 0 && restFrom >= readyAt;
 }
 
 export function useLivePoll<T>(
@@ -53,6 +52,11 @@ export function useLivePoll<T>(
     const l = liveRef.current;
     return !!l && streamCovers(l.channel, l.keys) && (l.pauseWhen?.(data) ?? true) &&
       !(l.reconcileMs && Date.now() - restAt >= l.reconcileMs);
+  };
+  const waiting = (): boolean => {
+    const l = liveRef.current;
+    const t = streamConnectingFor();
+    return !!l && latencyMode() !== "poll" && t != null && t < CONNECT_WAIT_MS;
   };
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -77,7 +81,8 @@ export function useLivePoll<T>(
       const out = before.length ? replayOver(d, before, l.apply, l.stamps, true) : d;
       return after.length ? replayOver(out, after, l.apply, l.stamps) : out;
     },
-    paused: (data, restAt) => covered(data, restAt) || !!options.paused?.(data, restAt),
+    // #1308 연결 중이면 ready 까지 기다린다 — live 가 되면 아래 효과가, 연결이 실패하면 connecting 효과가 바로 읽는다
+    paused: (data, restAt) => covered(data, restAt) || waiting() || !!options.paused?.(data, restAt),
   });
   const dataRef = useRef(poll.data);
   dataRef.current = poll.data;
@@ -111,7 +116,7 @@ export function useLivePoll<T>(
   // #866 · #705 키가 있는 채널(시세 · 수급 · 선물)은 처음 live 가 될 때 다시 읽지 않는다: live 는 그 키의 메시지(새 연결의
   // 스냅숏 = 최신값)를 받은 뒤에야 켜지고, 첫 REST 가 그보다 늦게 와도 reconcile 이 그 메시지를 다시 얹는다. 알림(스냅숏
   // 없음)과 끊겼다 살아날 때(그 사이 버스가 놓친 것)는 그대로 읽는다 — 대시보드 첫 방문 요청이 하나 준다
-  // #1308 downAt: live 가 아니게 된 시각(처음 붙을 때는 그때) — 그 뒤에 연 연결만 skipReread 로 다시 읽기를 건너뛴다
+  // #1308 downAt: live 가 아니게 된 시각(처음 붙을 때는 그때) — 그 뒤에 ready 를 받은 연결만 skipReread 로 다시 읽기를 건너뛴다
   const was = useRef<{ key: string | null; live: boolean; once: boolean; downAt: number } | null>(null);
   const refresh = poll.refresh;
   const isLive = coveredKeys && (live?.pauseWhen?.(poll.data) ?? true);
@@ -121,11 +126,18 @@ export function useLivePoll<T>(
     let downAt = same ? was.current!.downAt : Date.now();
     if (same && was.current!.live !== isLive) {
       const firstLive = isLive && !once && liveRef.current?.keys != null;
-      if (!firstLive && !(isLive && skipReread(pollRestFrom(key!), streamOpenedAt(), downAt))) refresh(true);
+      if (!firstLive && !(isLive && skipReread(pollRestFrom(key!), streamReadyAt(), downAt))) refresh(true);
       if (!isLive) downAt = Date.now();
     }
     was.current = { key, live: isLive, once: once || isLive, downAt };
   }, [isLive, key, refresh]);
+  // #1308 연결 중(그동안 폴링 차례를 미뤘다)이 live 없이 끝나면(연결 실패 · 그 키가 스냅숏에 없음) 바로 한 번 읽는다
+  const connecting = useSyncExternalStore(watchStream, streamConnecting, () => false) && !!live && !!key;
+  const wasConnecting = useRef(false);
+  useEffect(() => {
+    if (wasConnecting.current && !connecting && !isLive) refresh(true);
+    wasConnecting.current = connecting;
+  }, [connecting, isLive, refresh]);
   return { ...poll, live: isLive };
 }
 

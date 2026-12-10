@@ -40,7 +40,7 @@ async function fixture(t) {
   globalThis.EventSource = FixtureSource;
   const module = new URL("./marketStream.ts", import.meta.url);
   module.searchParams.set("test", t.name);
-  const { setEventSourceFactory, streamCovers, streamOpenedAt, subscribe } = await import(module);
+  const { setEventSourceFactory, streamConnecting, streamCovers, streamReadyAt, subscribe } = await import(module);
   const connections = [];
   setEventSourceFactory((url) => {
     const connection = new FixtureSource(url);
@@ -52,7 +52,7 @@ async function fixture(t) {
     document.dispatchEvent(new Event("visibilitychange"));
     t.mock.timers.tick(300);
   };
-  return { connections, changeVisibility, streamCovers, streamOpenedAt, subscribe };
+  return { connections, changeVisibility, streamConnecting, streamCovers, streamReadyAt, subscribe };
 }
 
 test("a retained quote snapshot reaches the replacement subscription after a hidden-tab reconnect", async (t) => {
@@ -109,8 +109,8 @@ test("a repeated alert ID after reconnect is still delivered only once", async (
   assert.deepEqual(seen, ["alert-event"]);
 });
 
-test("#1308 a visible tab reopens the stream at once (no gathering pause) and stamps the open time", async (t) => {
-  const { connections, streamOpenedAt, subscribe } = await fixture(t);
+test("#1308 a visible tab reopens the stream at once (no gathering pause); connecting until ready, then ready is stamped", async (t) => {
+  const { connections, streamConnecting, streamReadyAt, subscribe } = await fixture(t);
   t.after(subscribe("alert", [], () => {}));
   t.mock.timers.tick(300);
   assert.equal(connections.length, 1);
@@ -119,11 +119,16 @@ test("#1308 a visible tab reopens the stream at once (no gathering pause) and st
   assert.equal(connections[0].closed, false, "hidden: gathered for 0.3s (a quick return keeps the connection)");
   t.mock.timers.tick(300);
   assert.equal(connections[0].closed, true);
-  assert.equal(streamOpenedAt(), null);
+  assert.equal(streamConnecting(), false);
+  assert.equal(streamReadyAt(), null);
   document.visibilityState = "visible";
   document.dispatchEvent(new Event("visibilitychange"));
   assert.equal(connections.length, 2, "visible: reopened in the same task, before any timer");
-  assert.equal(typeof streamOpenedAt(), "number");
+  assert.equal(streamConnecting(), true);
+  assert.equal(streamReadyAt(), null);
+  connections[1].emit("ready", { degraded: [] });
+  assert.equal(streamConnecting(), false);
+  assert.equal(typeof streamReadyAt(), "number");
 });
 
 test("#1308 hidden and back within 0.3s keeps the same connection", async (t) => {

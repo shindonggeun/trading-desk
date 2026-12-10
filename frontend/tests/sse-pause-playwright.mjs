@@ -86,7 +86,8 @@ try {
     await page.waitForFunction(() => window.__streams.some((s) => s.path === "/api/portfolio/stream"), null, { timeout: 15_000 });
     await page.waitForFunction(() => window.__streams.some((s) => s.path === "/api/stream/market"), null, { timeout: 15_000 });
     await page.waitForTimeout(1_500);
-    assert.equal(count(reads, "/api/alerts/today"), 1, "first entry reads today's alerts once (no second read when the stream goes live)");
+    // #866 첫 진입은 REST(먼저) + live 뒤 맞춤(알림은 스냅숏이 없다) 두 번 — 그대로 둔다
+    assert.equal(count(reads, "/api/alerts/today"), 2, "first entry: the first read and the catch-up after ready");
     assert.equal(await live(page, "/api/portfolio/stream"), 1);
     assert.equal(await live(page, "/api/stream/market"), 1);
 
@@ -102,7 +103,7 @@ try {
     assert.equal(await live(page, "/api/portfolio/stream"), 1, "visible: the portfolio stream is open again");
     assert.equal(await made(page, "/api/portfolio/stream"), portfolioMade + 1, "visible: one new portfolio stream");
     assert.equal(await live(page, "/api/stream/market"), 1, "visible: the market stream is open again");
-    assert.equal(count(reads, "/api/alerts/today"), alertsBefore + 1, "tab return reads today's alerts once");
+    assert.equal(count(reads, "/api/alerts/today"), alertsBefore + 1, "tab return reads today's alerts once (after the stream's ready)");
     await page.close();
   }
   // 실시간 차트(#/live): 숨기면 닫고, 보이면 다시 연다

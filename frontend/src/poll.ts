@@ -126,7 +126,11 @@ function run(e: Entry<unknown>, force = false) {
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     if (hidden()) return;
-    for (const e of entries.values()) if (e.missed && !e.inflight) run(e);
+    // #1308 한 차례 뒤에 — 같은 이벤트의 다른 처리(시장 스트림 다시 열기, marketStream.ts)가 먼저 끝나 paused 가 그것을 보게
+    window.setTimeout(() => {
+      if (hidden()) return;
+      for (const e of entries.values()) if (e.missed && !e.inflight) run(e);
+    }, 0);
   });
 }
 

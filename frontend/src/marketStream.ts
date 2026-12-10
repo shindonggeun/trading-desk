@@ -51,8 +51,10 @@ type State = {
   seenQuoteIds: Set<string>;
   seenIds: Set<string>;
   fails: number;
-  /** #1308 지금 연결을 연 시각(ms) — 이 뒤에 끝난 REST 는 이 연결이 놓친 것이 없다(livePoll.ts) */
+  /** #1308 지금 연결을 연 시각(ms) */
   openedAt: number;
+  /** #1308 지금 연결이 ready 를 받은 시각(ms) — 서버가 구독을 시작한 뒤. 이 뒤에 보낸 REST 는 이 연결이 놓친 것이 없다(livePoll.ts) */
+  readyAt: number;
   retryTimer?: number;
   reopenTimer?: number;
   watchdog?: number;
@@ -61,7 +63,7 @@ type State = {
 const subs = new Set<Sub>();
 const watchers = new Set<() => void>();
 const st: State = { es: null, url: null, ready: false, degraded: new Set(), lastAt: 0, seenKeys: new Set(), last: new Map(),
-  seenQuoteIds: new Set(), seenIds: new Set(), fails: 0, openedAt: 0 };
+  seenQuoteIds: new Set(), seenIds: new Set(), fails: 0, openedAt: 0, readyAt: 0 };
 
 /** 테스트 · 개발용: EventSource 를 바꿔 끼운다(가짜 스트림) */
 let makeSource: (url: string) => EventSource = (url) => new EventSource(url, { withCredentials: true });
@@ -195,6 +197,7 @@ function open(url: string): void {
     if (!d) return;
     st.lastAt = Date.now();
     st.ready = true;
+    st.readyAt = Date.now();
     st.fails = 0;
     st.degraded = new Set(Array.isArray(d.degraded) ? (d.degraded as unknown[]).map(String) : []);
     notify();
@@ -229,8 +232,8 @@ function wantOpen(): void {
 }
 
 if (typeof document !== "undefined") {
-  // #1308 다시 보일 때는 모으지 않고 바로 연다. 다시 보일 때 연결이 폴링의 밀린 차례(poll.ts)보다
-  // 먼저 열려야 그 REST 가 연결 뒤에 끝나고, live 전환의 다시 읽기를 건너뛸 수 있다(livePoll.ts)
+  // #1308 다시 보일 때는 모으지 않고 바로 연다 — 폴링의 밀린 차례(poll.ts, 한 차례 뒤에 돈다)가 "연결 중" 을 보고
+  // ready 까지 기다렸다 한 번만 읽는다(livePoll.ts)
   // 숨길 때는 그대로 모은다 — 0.3초 안에 돌아오면 닫지 않는다
   document.addEventListener("visibilitychange", () => { if (typeof window !== "undefined") (hidden() ? wantOpen() : sync()); });
 }
@@ -258,9 +261,19 @@ export function streamCovers(channel: StreamChannel, keys: string[] | null): boo
   return keys.length > 0 && keys.every((key) => streamLive(channel, key));
 }
 
-/** #1308 지금 연결을 연 시각(ms). 연결이 없으면 null */
-export function streamOpenedAt(): number | null {
-  return st.es ? st.openedAt : null;
+/** #1308 지금 연결이 ready 를 받은 시각(ms). 연결이 없거나 아직이면 null */
+export function streamReadyAt(): number | null {
+  return st.es && st.ready ? st.readyAt : null;
+}
+
+/** #1308 연결을 열었고 ready 를 기다리는 중(이 탭에서 쓰는 화면이 있을 때만 연다) */
+export function streamConnecting(): boolean {
+  return !!st.es && !st.ready;
+}
+
+/** #1308 연결을 연 지 얼마나 됐나(ms). 연결이 없으면 null */
+export function streamConnectingFor(): number | null {
+  return st.es && !st.ready ? Date.now() - st.openedAt : null;
 }
 
 /** 그 채널 · 키의 마지막 메시지(지연 표시용) */

@@ -14,6 +14,12 @@ Measured:
 - the same full ``gc.collect()`` after the burst (the caches hold the bursts' answers then).
 
 ``--unfreeze`` undoes the app's ``gc.freeze()`` right after startup: the state before #1337, on the same code.
+
+Production imports its heaviest libraries on first use (yfinance and pandas on the first Yahoo read, the LLM
+clients on the first model call, the analysis graph on the first run), which this offline app never does.
+``--import-after MODULE ...`` imports them right after startup, the way the first minutes of a process would:
+the production-like steady state. ``--as-runner`` makes the app preload as an all / analyst process does
+(api.FREEZE_PRELOAD_RUNS too; the profile's app is an api with scripted runs).
 """
 
 from __future__ import annotations
@@ -21,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import gc
+import importlib
 import json
 import math
 import platform
@@ -100,8 +107,11 @@ async def _heartbeat(stop: asyncio.Event, gaps: list[float]) -> None:
         last = now
 
 
+PRODUCTION_IMPORTS = ("yfinance", "tradingagents.llm_clients.openai_client", "tradingagents.graph.trading_graph")
+
+
 async def profile(samples: int = 20, burst: int = 8, origin_ms: float = 170.0, unfreeze: bool = False,
-                  default_workers: int = 20) -> dict:
+                  default_workers: int = 20, import_after: tuple[str, ...] = (), as_runner: bool = False) -> dict:
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=default_workers, thread_name_prefix="asyncio"))
     origin = _LeanOrigin(origin_ms)
@@ -114,13 +124,16 @@ async def profile(samples: int = 20, burst: int = 8, origin_ms: float = 170.0, u
                                  hl=Hyperliquid(http=hl, clock=clock))
     times = _GcTimes()
     report: dict = {"python": platform.python_version(), "samples": samples, "burst": burst,
-                    "origin_ms": origin_ms, "unfreeze": unfreeze, "threshold": gc.get_threshold()}
+                    "origin_ms": origin_ms, "unfreeze": unfreeze, "threshold": gc.get_threshold(),
+                    "import_after": list(import_after), "as_runner": as_runner}
     with ExitStack() as patches:
         patches.enter_context(_block_network())
         patches.enter_context(_isolated_app_state())
         patches.enter_context(patch.object(sessions, "session", _regular))
         patches.enter_context(patch.object(estimate, "_yahoo_rows", origin.yahoo_closes))
         patches.enter_context(patch.object(estimate, "_clock", clock))
+        if as_runner and hasattr(api, "FREEZE_PRELOAD_RUNS"):
+            patches.enter_context(patch.object(api, "FREEZE_PRELOAD", api.FREEZE_PRELOAD + api.FREEZE_PRELOAD_RUNS))
         temp = patches.enter_context(TemporaryDirectory(prefix="desk-gc-profile-"))
         settings = _settings(Path(temp) / "desk.db")
         app = api.create_app(settings, prices=source, estimator=estimator)
@@ -133,6 +146,11 @@ async def profile(samples: int = 20, burst: int = 8, origin_ms: float = 170.0, u
                 gc.unfreeze()
             report["tracked_after_startup"] = len(gc.get_objects())
             report["collect_after_startup_ms"] = _full_collect()
+            if import_after:
+                for name in import_after:
+                    importlib.import_module(name)
+                report["tracked_after_imports"] = len(gc.get_objects())
+                report["collect_after_imports_ms"] = _full_collect()
             shared_cache.use(None, None)
             engine = db.make_engine(settings.database_url)
             try:
@@ -200,9 +218,13 @@ def main() -> None:
     parser.add_argument("--origin-ms", type=float, default=170.0)
     parser.add_argument("--unfreeze", action="store_true", help="undo the app's gc.freeze() (before #1337)")
     parser.add_argument("--default-workers", type=int, default=20)
+    parser.add_argument("--import-after", nargs="*", metavar="MODULE",
+                        help=f"import these after startup (none given: {' '.join(PRODUCTION_IMPORTS)})")
+    parser.add_argument("--as-runner", action="store_true", help="preload as an all / analyst process does")
     args = parser.parse_args()
+    after = () if args.import_after is None else tuple(args.import_after) or PRODUCTION_IMPORTS
     print(json.dumps(asyncio.run(profile(args.samples, args.burst, args.origin_ms, args.unfreeze,
-                                         args.default_workers)), indent=2))
+                                         args.default_workers, after, args.as_runner)), indent=2))
 
 
 if __name__ == "__main__":

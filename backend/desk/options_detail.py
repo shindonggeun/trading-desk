@@ -262,7 +262,7 @@ class OptionsDetail:
             except Exception as exc:  # noqa: BLE001 - a source failure must not masquerade as no listing
                 log.info("option detail source failed (%s)", type(exc).__name__)
                 # #887 a timeout is not held: the source's own shielded download may still land in its cache
-                cache.put(key, None, ttl=0 if isinstance(exc, TimeoutError) else FAILURE_SECONDS)
+                cache.put(key, None, ttl=0 if isinstance(exc, TimeoutError) else min(FAILURE_SECONDS, cache.ttl))
                 return None
             cache.put(key, value)
             return value

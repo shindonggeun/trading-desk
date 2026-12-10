@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -584,6 +585,32 @@ def _screen_pools(default: ThreadPoolExecutor, prewarm_here: bool) -> list[Threa
     if prewarm_here:
         picked.append(pools.PREWARM)
     return picked
+
+
+# #1380 the GIL switch interval of a process that serves the screens (roles all · api), CPython's 5 ms otherwise.
+# The event loop gives the GIL up in every select and takes it back after: while worker threads compute (the lines'
+# maths, the sources' parsing) it waits. A waiting thread asks the holder to let go only after an interval in which
+# the GIL did not change hands, so with two or more threads computing - handing it to each other every interval -
+# the loop waited 25-50 ms after a select(timeout ~1.5 ms) that had nothing (tests/loop_profile.py, the lines
+# burst: GIL busy the whole gap, run-queue wait ~0.4 ms). At 1 ms it asks sooner and more often; with the lines'
+# maths on desk.pools.COMPUTE a burst's longest gap went p50 27 -> 20 ms, p90 37 -> 28 ms (either change alone: no
+# better), at ~11% more CPU in the burst and its wall time ~1% longer.
+SCREEN_SWITCH_SEC = 0.001
+
+
+@contextmanager
+def _switch_interval(seconds: float | None):
+    """#1380 ``sys.setswitchinterval(seconds)`` while the app serves (None: left as it is), the previous value back
+    on the way out (a process that builds apps again - the tests - keeps its own)."""
+    if seconds is None:
+        yield
+        return
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(seconds)
+    try:
+        yield
+    finally:
+        sys.setswitchinterval(before)
 
 
 def _prestart(picked: list[ThreadPoolExecutor]) -> None:
@@ -1828,7 +1855,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         # starts no thread on the loop
         if settings.role in ("all", "api"):
             await asyncio.to_thread(_prestart, _screen_pools(default_executor, here("prewarm") and feeds_on))
-        with _frozen_startup_heap():
+        # #1380 a screen-serving process lets its loop take the GIL back sooner (SCREEN_SWITCH_SEC)
+        with _frozen_startup_heap(), _switch_interval(SCREEN_SWITCH_SEC if settings.role in ("all", "api") else None):
             yield
         if queue is not None:
             await queue.close()             # #688 first: claim nothing more, put back a claim under way, unlock
@@ -3608,7 +3636,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         live = channels.is_live(bars, interval)
         stamp = (bars[-1]["at"], round(bars[-1]["close"] * 1e4), live) if bars else ("", 0, False)
         if memo is None or memo[1:4] != stamp:
-            found = await asyncio.to_thread(channels.lines, bars, interval, lines_bt.rates(ticker, interval), live)
+            # #1380 on the compute pool (two threads), not the default executor: a burst's 16 lines computed on 16
+            # threads at once kept the GIL among them and the event loop waited for it 40-50 ms at a time
+            found = await pools.run(pools.COMPUTE, channels.lines, bars, interval, lines_bt.rates(ticker, interval), live)
             # #679 a daily chart also gets the lines of months (daily) and years (weekly): long_lines
             found["long_lines"] = []
             weekly_ok = True
@@ -3619,7 +3649,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     log.warning("weekly bars for %s failed: %s", ticker, type(exc).__name__)
                     weeks, weekly_ok = [], False
                 try:
-                    found["long_lines"] = await asyncio.to_thread(long_lines.for_chart, bars, weeks, live)
+                    found["long_lines"] = await pools.run(pools.COMPUTE, long_lines.for_chart, bars, weeks, live)
                 except Exception as exc:  # noqa: BLE001 - the chart stands without them
                     log.warning("long lines for %s failed: %s", ticker, type(exc).__name__)
             # without the weekly bars this answer is not kept: the next call tries them again

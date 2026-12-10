@@ -535,7 +535,8 @@ def main() -> None:
     parser.add_argument("--default-workers", type=int, default=20)
     parser.add_argument("--anyio-idle", type=float, default=None,
                         help="sleep this many seconds before each burst, with anyio's idle-worker expiry at half of it")
-    parser.add_argument("--switch-ms", type=float, default=None, help="sys.setswitchinterval for this run")
+    parser.add_argument("--switch-ms", type=float, default=None,
+                        help="sys.setswitchinterval for this run (role api: the lifespan sets desk.api.SCREEN_SWITCH_SEC while serving)")
     args = parser.parse_args()
     if args.switch_ms is not None:
         sys.setswitchinterval(args.switch_ms / 1000)

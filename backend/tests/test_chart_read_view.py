@@ -123,3 +123,29 @@ def test_the_owners_full_view_clears_its_own_entries_only(desk, monkeypatch):
     switch(client, OWNER)
     _get(client, CHART, "AMD")
     assert len(reads) == before + 1                         # the owner's own were cleared at CHART_MEMO_MAX
+
+
+def test_the_lines_are_computed_on_the_compute_pool_in_the_requests_view(desk, monkeypatch):
+    # #1380 the lines' maths runs on desk.pools.COMPUTE, not the default executor - and still in the request's
+    # view (desk.view), as asyncio.to_thread carried it: the owner's computes as the owner, another account's as a guest
+    from desk import channels, view
+
+    client, _owner_yahoo, _guest_yahoo, _reads, _lines, switch = desk
+    seen = []
+    real_channels, real_long = channels.lines, long_lines.for_chart
+
+    def where(fn, name):
+        def wrapped(*args):
+            import threading
+            seen.append((name, threading.current_thread().name.rsplit("_", 1)[0], view.guest()))
+            return fn(*args)
+        return wrapped
+
+    monkeypatch.setattr(channels, "lines", where(real_channels, "channels"))
+    monkeypatch.setattr(long_lines, "for_chart", where(real_long, "long"))
+    _get(client, LINES, "AMD")
+    assert seen == [("channels", "desk-compute", False), ("long", "desk-compute", False)]
+    switch(client, OTHER)
+    seen.clear()
+    _get(client, LINES, "AMD")
+    assert seen == [("channels", "desk-compute", True), ("long", "desk-compute", True)]

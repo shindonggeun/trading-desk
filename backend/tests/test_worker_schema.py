@@ -189,3 +189,18 @@ def test_the_executor_to_thread_runs_on_is_full_under_uvloop(db_url):
     name, started = uvloop.run(go())
     assert name.startswith("asyncio_")
     assert len(started) == ThreadPoolExecutor()._max_workers
+
+
+@pytest.mark.parametrize("role", ["all", "api", "collector", "analyst"])
+def test_only_the_screen_roles_shorten_the_gil_switch_interval_while_they_serve(db_url, role):
+    # #1380 api · all let the event loop take the GIL back sooner from computing threads; the collector and the
+    # analyst keep CPython's interval. The process's own value comes back when the app stops.
+    if role in ("collector", "analyst"):
+        with TestClient(_app(db_url, "api")):
+            pass                                    # the api prepares the schema a worker only checks
+    before = sys.getswitchinterval()
+    with TestClient(_app(db_url, role)) as client:
+        assert client.get("/api/health").status_code == 200
+        serving = client.portal.call(sys.getswitchinterval)
+    assert serving == (api.SCREEN_SWITCH_SEC if role in ("all", "api") else before)
+    assert sys.getswitchinterval() == before

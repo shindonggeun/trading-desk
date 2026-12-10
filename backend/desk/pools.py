@@ -9,8 +9,9 @@ blocking reads (Yahoo ~0.2-1 s each, dozens at once) took its threads and every 
   bounds it is how many reads Yahoo takes at once. The quote board's daily closes (desk.estimate) stay on the
   default executor: here they queued behind the burst's bars (the board's cold p95 0.92 -> 1.07 s, measured as
   below), there they are a few at a time (desk.api BOARD_PARALLEL) and the bars no longer crowd them.
-- ``COMPUTE``: CPU work big enough to stall the event loop (a long chart's indicators). Under the GIL more
-  threads would not run it faster; two keep one long job from holding up the next.
+- ``COMPUTE``: CPU work big enough to stall the event loop (a long chart's indicators, the lines screen's channels
+  and trendlines - #1380). Under the GIL more threads would not run it faster; two keep one long job from holding
+  up the next. Many threads computing at once also keep the GIL among themselves and starve the loop (#1380).
 - ``PREWARM``: desk.prewarm's passes (#864) - a slow pass never takes the pages' threads.
 - ``ADMISSION``: each request's policy and session checks (#858) - never behind a source read.
 - ``WEEKLY``: desk.weekly_map's cold weekly bars for its few targets (#1306), side by side - a pool made once

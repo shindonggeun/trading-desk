@@ -698,13 +698,16 @@ def test_a_second_account_cannot_change_the_owners_runs_nor_the_desks_settings(d
     assert client.get(f"/api/runs/{owners}").status_code == 200, mode       # it reads the run ...
     assert client.delete(f"/api/runs/{owners}").status_code == 404, mode    # ... as one it cannot delete
     assert client.get(f"/api/runs/{owners}/explain?refresh=1").status_code == 403, mode
-    assert client.get(f"/api/runs/{owners}/explain").status_code == 200, mode   # a fresh one, not kept
+    fresh = client.get(f"/api/runs/{owners}/explain")
+    assert fresh.status_code == 200, mode                              # a fresh one, not kept
+    assert fresh.json()["can_refresh"] is False, mode                  # #1341 the rewrite button follows
     assert client.put("/api/paper/settings", json={"max_positions": 1}).status_code == 403, mode
     assert client.post("/api/briefs/morning/run").status_code == 403, mode
     assert client.get("/api/briefs/morning/list").json()["generating"] is False, mode
     assert client.post("/api/reports").status_code == 403, mode
     assert client.get("/api/reports").json()["generating"] is False, mode
-    assert client.get(f"/api/runs/{theirs}/explain?refresh=1").status_code == 200, mode   # its own analysis
+    mine = client.get(f"/api/runs/{theirs}/explain?refresh=1")
+    assert mine.status_code == 200 and mine.json()["can_refresh"] is True, mode   # its own analysis
     assert client.delete(f"/api/runs/{theirs}").status_code == 204, mode
 
     _login(client, OWNER)
@@ -717,7 +720,7 @@ def test_a_second_account_cannot_change_the_owners_runs_nor_the_desks_settings(d
 
 
 def test_the_owner_still_changes_its_runs_and_the_desks_settings(desk, monkeypatch):
-    mode, client, _engine = desk
+    mode, client, engine = desk
     _login(client, OWNER)
     owners = _post_run(client, SHARED)
     assert client.put("/api/paper/settings", json={"max_positions": 3}).status_code == 200, mode
@@ -728,6 +731,17 @@ def test_the_owner_still_changes_its_runs_and_the_desks_settings(desk, monkeypat
     monkeypatch.setattr(reports.Reports, "last_at", lambda self: datetime.now(UTC))   # past the owner check
     assert client.post("/api/reports").status_code == 429, mode
     assert client.get(f"/api/runs/{owners}/explain?refresh=1").status_code == 200, mode
+    kept = client.get(f"/api/runs/{owners}/explain").json()            # the kept one, for the owner
+    assert kept["can_refresh"] is True, mode
+    with engine.connect() as conn:                                     # #1341 the answer's, never the kept event's
+        saved = conn.execute(select(events.c.data).where(events.c.run_id == owners, events.c.type == "explain")
+                             .order_by(events.c.seq.desc())).scalars().first()
+    saved = json.loads(saved) if isinstance(saved, str) else saved
+    assert "can_refresh" not in saved, mode
+    _login(client, OTHER)
+    seen = client.get(f"/api/runs/{owners}/explain").json()           # the same kept text, not changeable here
+    assert seen["can_refresh"] is False and {k: v for k, v in seen.items() if k != "can_refresh"} == saved, mode
+    _login(client, OWNER)
     assert client.delete(f"/api/runs/{owners}").status_code == 204, mode
 
 

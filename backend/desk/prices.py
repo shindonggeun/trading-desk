@@ -34,8 +34,10 @@ from .single_flight import Flights
 log = logging.getLogger(__name__)
 
 # #1230 a source that does not share (the guests' requests) calls the broker this many at a time: its reads share
-# no cache with the owner's, and the broker's rate limit (Toss' 429 cooldown) is the whole process's
-PRIVATE_BROKER_PARALLEL = 2
+# no cache with the owner's, and the broker's rate limit (Toss' 429 cooldown) is the whole process's. #1367 3, half
+# the owner's Toss daily reads at once (desk.api.BATCH_PARALLEL_TOSS_DAILY 6): at 2 a guest's 12 playbooks' daily
+# bars took 6 rounds of the broker (cold 1.2 s with their quotes primed, 0.6 s the owner's)
+PRIVATE_BROKER_PARALLEL = 3
 # #1335 a guest request's (desk.view) blocking Yahoo reads under way at once in the process, whichever route asks:
 # they run on desk.pools.SOURCE's threads beside the owner's, and unbounded a guest's single chart reads took all 14
 # (security review). The owner's view and the desk's own work pass straight through

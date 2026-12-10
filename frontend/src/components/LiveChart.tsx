@@ -166,6 +166,11 @@ function LiveChartInner({ ticker, plan, onPrice }: {
           },
           (s: StreamState) => {
             if (!alive) return;
+            // #1308 숨은 탭에서 쉰 것(paused)도 그 사이 봉이 빠진다 — 표시는 그대로 두고 다시 이어지면 채운다
+            if (s === "paused") {
+              wasLost = true;
+              return;
+            }
             if (s === "lost") wasLost = true;
             else if (wasLost) {
               wasLost = false;

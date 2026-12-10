@@ -197,6 +197,11 @@ export function usePoll<T>(key: string | null, fetch: () => Promise<T>, ms: numb
   return { ...snap, refresh };
 }
 
+/** #1308 key 를 마지막으로 REST 로 받은 시각(ms, 스트림이 밀어 넣은 값은 세지 않는다). 받은 적 없으면 0 */
+export function pollRestAt(key: string): number {
+  return entries.get(key)?.restAt ?? 0;
+}
+
 /**
  * #764 key 의 값을 밖에서(실시간 스트림) 바꾼다 — 구독자 모두에게 onData · 새 값. update 가 undefined 나 같은 값을 주면 그대로.
  * 아직 받은 값이 없으면 바꾸지 않는다(첫 값은 REST 가 맞춘다).

@@ -497,9 +497,10 @@ async def _nosleep(_):
 
 
 def _kis_fear(kis, history=None, **kw):
+    kw.setdefault("now", lambda: datetime(2026, 11, 18, 9, tzinfo=fear.KST))
     return fear.Fear(candles=lambda *a: (_ for _ in ()).throw(AssertionError("no estimate")),
                      get=_get({fear.CNN_URL: CNN, fear.CRYPTO_URL: CRYPTO}), kis=lambda: kis, history=history,
-                     now=lambda: datetime(2026, 11, 18, 9, tzinfo=fear.KST), sleep=_nosleep, **kw)
+                     sleep=_nosleep, **kw)
 
 
 def test_kis_history_pages_back_through_the_rate_limit_to_a_year_of_closes():
@@ -538,11 +539,13 @@ def test_kis_history_keeps_what_it_read_when_a_later_page_fails_and_raises_when_
 
 
 def test_without_a_krx_key_kis_closes_give_the_percentile_and_say_where_they_came_from():
-    kis = PagedKis(dict(_hist(300)), now="24.51")
+    rows = _hist(300)
+    kis = PagedKis(dict(rows), now=str(rows[-1][1]))
     item = _vkospi(_kis_fear(kis, krx_no_key=True))
     basis = item["relative"]
     assert basis["history_origin"] == "kis"
-    assert basis["points"]["value"]["status"] in ("available", "unconfirmed_source")
+    assert basis["points"]["value"]["status"] == "available"                # #1323 not held to KRX's 08:30
+    assert item["percentile_1y"] == basis["points"]["value"]["percentile"] is not None
     assert basis["points"]["prev_day"]["status"] == "available"
     assert basis["points"]["prev_day"]["percentile"] is not None
 
@@ -597,7 +600,7 @@ def test_kis_paging_cut_short_is_kept_briefly_said_as_partial_and_paged_again():
     kis = StormKis(dict(_hist(300)), now="24.51")
     f = _kis_fear(kis, krx_no_key=True, clock=lambda: t[0])
     item = _vkospi(f)
-    expires, rows, partial = f._kis_cache
+    expires, rows, partial, _settled = f._kis_cache
     assert partial and 30 < len(rows) <= 60
     assert expires - t[0] == fear.FAIL_TTL_SEC                              # not KIS_HISTORY_TTL_SEC
     assert item["relative"]["points"]["prev_day"]["status"] == "kis_history_partial"
@@ -613,7 +616,7 @@ def test_kis_paging_cut_short_is_kept_briefly_said_as_partial_and_paged_again():
     n = len(kis.calls)
     again = _vkospi(f)
     assert len(kis.calls) > n + 1                                          # the year paged again, not just the quote
-    expires, rows, partial = f._kis_cache
+    expires, rows, partial, _settled = f._kis_cache
     assert not partial and expires - t[0] == fear.KIS_HISTORY_TTL_SEC
     assert again["relative"]["points"]["prev_day"]["status"] == "available"
 
@@ -623,3 +626,92 @@ def test_a_complete_kis_history_is_kept_for_the_long_ttl():
     f = _kis_fear(PagedKis(dict(_hist(300))), krx_no_key=True, clock=lambda: t[0])
     _vkospi(f)
     assert f._kis_cache[0] - t[0] == fear.KIS_HISTORY_TTL_SEC and f._kis_cache[2] is False
+
+
+# #1323 a KIS close is confirmed once its session settled; KRX's publishing time is only for KRX closes
+FRIDAY = date(2026, 11, 20)
+
+
+@pytest.mark.parametrize("at", [
+    datetime(2026, 11, 20, 16, 0, tzinfo=fear.KST),     # Friday after the close
+    datetime(2026, 11, 21, 11, 0, tzinfo=fear.KST),     # Saturday
+    datetime(2026, 11, 23, 8, 0, tzinfo=fear.KST),      # Monday before KRX publishes Friday (08:30)
+    datetime(2026, 11, 23, 8, 40, tzinfo=fear.KST),
+])
+def test_kis_history_ranks_the_last_close_from_the_bell_through_the_weekend(at):
+    rows = _hist(300, last=FRIDAY)
+    kis = PagedKis(dict(rows), now=str(rows[-1][1]))
+    item = _vkospi(_kis_fear(kis, krx_no_key=True, now=lambda: at))
+    current = item["relative"]["points"]["value"]
+    assert item["as_of"] == current["as_of"] == FRIDAY.isoformat()
+    expected = fear.percentile(rows[-1][1], [c for _, c in rows[:-1]])
+    assert (current["status"], current["percentile"], current["samples"]) == ("available", expected, 251)
+    assert current["baseline_to"] == "2026-11-19" and item["percentile_1y"] == expected
+    assert item["relative"]["points"]["prev_day"]["status"] == "available"
+
+
+def test_a_kis_value_while_the_session_trades_is_provisional_against_the_confirmed_closes():
+    rows = dict(_hist(300, last=FRIDAY))
+    rows[FRIDAY.isoformat()] = 25.0                     # the day's row while it trades is its intraday value
+    clock, at = [1000.0], [datetime(2026, 11, 20, 14, 0, tzinfo=fear.KST)]
+    kis = PagedKis(rows, now="25.00")
+    f = _kis_fear(kis, krx_no_key=True, now=lambda: at[0], clock=lambda: clock[0])
+    item = _vkospi(f)
+    current = item["relative"]["points"]["value"]
+    closes = [c for d, c in sorted(rows.items()) if d < FRIDAY.isoformat()]
+    assert item["value"] == 25.0 and current["as_of"] == FRIDAY.isoformat()
+    assert (current["status"], current["percentile"]) == ("provisional", fear.percentile(25.0, closes))
+    assert current["samples"] == 251 and current["baseline_to"] == "2026-11-19"
+    assert item["percentile_1y"] is None                # only a confirmed close is the year's percentile
+    assert item["relative"]["points"]["prev_day"]["status"] == "available"
+
+    # after the bell the year is paged again (the cached Friday row was intraday) and the close is ranked
+    rows[FRIDAY.isoformat()] = 26.0
+    kis.rows = dict(rows)
+    kis.now = "26.00"
+    at[0] = datetime(2026, 11, 20, 16, 5, tzinfo=fear.KST)
+    clock[0] += 2 * 60 * 60 + 5 * 60                     # well within KIS_HISTORY_TTL_SEC
+    f._cache.clear()
+    n = len(kis.calls)
+    item = _vkospi(f)
+    assert len(kis.calls) > n + 1
+    current = item["relative"]["points"]["value"]
+    assert (current["status"], current["percentile"]) == ("available", fear.percentile(26.0, closes))
+    assert item["percentile_1y"] == current["percentile"]
+
+
+def test_krx_history_keeps_krx_publishing_time_but_the_trading_session_is_provisional():
+    krx_rows = _hist(270, last=date(2026, 11, 17))
+    kis_rows = dict(krx_rows)
+    kis_rows["2026-11-18"] = 30.0
+    item = _vkospi(_kis_fear(PagedKis(kis_rows, now="30.00"), history=lambda: krx_rows,
+                             now=lambda: datetime(2026, 11, 18, 10, 0, tzinfo=fear.KST)))
+    current = item["relative"]["points"]["value"]
+    assert item["relative"]["history_origin"] == "krx"
+    assert (current["as_of"], current["status"]) == ("2026-11-18", "provisional")
+    assert current["percentile"] == fear.percentile(30.0, [c for _, c in krx_rows])
+    # after the bell, before KRX publishes the day: still KRX's to confirm
+    item = _vkospi(_kis_fear(PagedKis(kis_rows, now="30.00"), history=lambda: krx_rows,
+                             now=lambda: datetime(2026, 11, 18, 17, 0, tzinfo=fear.KST)))
+    assert item["relative"]["points"]["value"]["status"] == "unconfirmed_source"
+
+
+def test_kis_paging_refused_from_the_first_page_does_not_blame_krx_over_the_weekend():
+    rows = _hist(300, last=FRIDAY)
+    kis = PagedKis(dict(rows), refuse=fear.KIS_RATE_TRIES, now=str(rows[-1][1]))   # the year fails, the quote not
+    item = _vkospi(_kis_fear(kis, krx_no_key=True, now=lambda: datetime(2026, 11, 21, 11, tzinfo=fear.KST)))
+    points = item["relative"]["points"]
+    assert item["relative"]["history_origin"] is None
+    assert points["value"]["status"] == points["prev_day"]["status"] == "no_krx_key"
+
+
+def test_the_settled_session_follows_the_derivatives_close_and_holidays():
+    def at(*a):
+        return datetime(*a, tzinfo=fear.KST)
+    assert fear._settled_close(at(2026, 11, 20, 15, 59)) == date(2026, 11, 19)
+    assert fear._settled_close(at(2026, 11, 20, 16, 0)) == FRIDAY
+    assert fear._settled_close(at(2026, 11, 22, 23, 0)) == FRIDAY
+    assert fear._settled_close(at(2026, 11, 23, 8, 0)) == FRIDAY
+    assert fear._settled_close(at(2026, 12, 25, 18, 0)) == date(2026, 12, 24)      # Christmas: KRX closed
+    assert fear._settled_close(at(2026, 11, 19, 16, 59)) == date(2026, 11, 18)     # CSAT day closes an hour late
+    assert fear._settled_close(at(2026, 11, 19, 17, 0)) == date(2026, 11, 19)

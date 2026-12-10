@@ -20,7 +20,10 @@ back as that item's ``error`` (the others are still served).
   day and week before KIS lacks come from KRX before the estimate; without KIS (no keys, or failing) the
   last KRX close stands in, dated its session. The estimate is left for when neither has a value.
   ``origin`` says where each of value · prev_day · prev_week came from (kis · krx · estimate) and
-  ``relative`` compares each period only with published KRX closes, with a reason when it cannot.
+  ``relative`` compares each period only with confirmed closes, with a reason when it cannot. #1323 a KRX
+  close is confirmed when KRX publishes it (krx.ready_at, the next session's 08:30), a KIS close once the
+  session's derivatives close plus KIS_SETTLE has passed; today's value while the session trades is ranked
+  against the confirmed closes as ``provisional``.
 - Crypto Fear & Greed: alternative.me (0-100, daily).
 """
 
@@ -91,6 +94,8 @@ KIS_MAX_PAGES = 14
 KIS_RATE_CODE = "EGW00201"
 KIS_RATE_TRIES = 4
 KIS_RATE_RETRY_SEC = 1.0
+# #1323 a KIS daily close is final once the session's derivatives (the VKOSPI's options) close and this has passed
+KIS_SETTLE = timedelta(minutes=15)
 
 BANDS = ("extreme_fear", "fear", "neutral", "greed", "extreme_greed")
 BAND_KO = {"extreme_fear": "극단적 공포", "fear": "공포", "neutral": "중립", "greed": "탐욕",
@@ -400,8 +405,18 @@ def fill_missing(item: dict, estimate: dict) -> dict:
 
 
 def _published_close(now: datetime) -> date:
+    """The last session KRX has published (krx.ready_at): what a KRX close is confirmed through."""
     previous = _previous_sessions(now.astimezone(KST).date(), 1)[0]
     return previous if now >= krx.ready_at(previous) else _previous_sessions(previous, 1)[0]
+
+
+def _settled_close(now: datetime) -> date:
+    """#1323 the last session whose derivatives close plus KIS_SETTLE has passed: what a KIS daily close is
+    confirmed through. A Friday close stays settled through the weekend and the next session's morning."""
+    today = now.astimezone(KST).date()
+    if market_calendar.is_open("kr", today) and now >= market_calendar.kr_derivatives_bounds(today)[1] + KIS_SETTLE:
+        return today
+    return _previous_sessions(today, 1)[0]
 
 
 def _published_history(rows: list[tuple[str, float]], published: date) -> dict[date, float]:
@@ -418,7 +433,9 @@ def _published_history(rows: list[tuple[str, float]], published: date) -> dict[d
 
 
 def _relative_point(item: dict, key: str, day: date | None, history: dict[date, float], published: date,
-                    no_key: bool = False, partial: bool = False) -> dict:
+                    no_key: bool = False, partial: bool = False, settled: date | None = None) -> dict:
+    """``published``: the last session the history's source has confirmed. ``settled`` (#1323): the last session
+    that has closed - a value dated later is the trading session's and is ranked as ``provisional``."""
     origin = (item.get("origin") or {}).get(key)
     value = item.get(key)
     point = {"as_of": day.isoformat() if day else None, "status": "missing_value", "percentile": None,
@@ -429,11 +446,12 @@ def _relative_point(item: dict, key: str, day: date | None, history: dict[date, 
         point["as_of"] = item["_estimate_dates"][key]
         point["status"] = "estimate"
         return point
-    if day is None or day > published:
+    live = key == "value" and day is not None and settled is not None and day > settled
+    if day is None or (day > published and not live):
         point["status"] = "unconfirmed_source"
         return point
 
-    official = history.get(day)
+    official = value if live else history.get(day)
     prior_days = _previous_sessions(day, PCT_WINDOW - 1)
     observations = [d for d in reversed(prior_days) if d in history]
     point.update(samples=len(observations),
@@ -445,24 +463,26 @@ def _relative_point(item: dict, key: str, day: date | None, history: dict[date, 
         point["status"] = "stale"
     elif official is None or prior_days[0] not in history:
         point["status"] = "history_delayed" if history else short
-    elif round(official, 2) != value:
+    elif not live and round(official, 2) != value:
         point["status"] = "unconfirmed_source"
     else:
         result = percentile(official, [history[d] for d in observations])
-        point.update(status="available" if result is not None else short, percentile=result)
+        point.update(status=("provisional" if live else "available") if result is not None else short,
+                     percentile=result)
     return point
 
 
 def _with_relative(item: dict, history: dict[date, float], published: date, origin: str | None = None,
-                   no_key: bool = False, partial: bool = False) -> dict:
+                   no_key: bool = False, partial: bool = False, settled: date | None = None) -> dict:
     as_of = item.get("as_of")
     field_days = _field_days(date.fromisoformat(as_of)) if as_of else {}
     if item.get("_undated_current"):
         field_days.pop("value", None)
-    points = {k: _relative_point(item, k, field_days.get(k), history, published, no_key, partial)
+    points = {k: _relative_point(item, k, field_days.get(k), history, published, no_key, partial, settled)
               for k in FIELDS}
     out = {k: v for k, v in item.items() if k not in {"_estimate_dates", "_undated_current"}}
-    return {**out, "percentile_1y": points["value"]["percentile"],
+    current = points["value"]
+    return {**out, "percentile_1y": current["percentile"] if current["status"] == "available" else None,
             "relative": {"window_sessions": PCT_WINDOW, "min_history": PCT_MIN, "history_origin": origin,
                          "points": points}}
 
@@ -510,7 +530,7 @@ class Fear:
         self._history_cache: tuple[float, list[tuple[str, float]]] | None = None
         self._krx_no_key = krx_no_key            # #1267 the KRX collector is off for want of a key
         self._sleep = sleep
-        self._kis_cache: tuple[float, list[tuple[str, float]], bool] | None = None
+        self._kis_cache: tuple[float, list[tuple[str, float]], bool, date] | None = None
         self._cache: dict[str, tuple[float, dict]] = {}
         self._lock = asyncio.Lock()
 
@@ -550,14 +570,15 @@ class Fear:
         self._history_cache = (now + ttl, got)
         return got
 
-    async def _kis_closes(self, today: date) -> tuple[list[tuple[str, float]], bool]:
+    async def _kis_closes(self, today: date, settled: date) -> tuple[list[tuple[str, float]], bool]:
         """#1267 the KIS-paged closes, one pass a KIS_HISTORY_TTL_SEC (FAIL_TTL_SEC after a failure). #1319 paging
-        cut short is kept only for FAIL_TTL_SEC too - the part read is used meanwhile - and said as partial."""
+        cut short is kept only for FAIL_TTL_SEC too - the part read is used meanwhile - and said as partial.
+        #1323 paged again once another session has settled: a page read while it traded holds its intraday value."""
         rest = self._kis()
         if rest is None:
             return [], False
         now = self._clock()
-        if self._kis_cache and self._kis_cache[0] > now:
+        if self._kis_cache and self._kis_cache[0] > now and self._kis_cache[3] == settled:
             return self._kis_cache[1], self._kis_cache[2]
         try:
             got, complete = await kis_history(rest, today, sleep=self._sleep)
@@ -567,22 +588,27 @@ class Fear:
         except Exception as exc:  # noqa: BLE001 - no KIS history: the card says why
             log.info("fear: vkospi kis history failed: %s", type(exc).__name__)
             got, partial, ttl = [], False, FAIL_TTL_SEC
-        self._kis_cache = (now + ttl, got, partial)
+        self._kis_cache = (now + ttl, got, partial, settled)
         return got, partial
 
     async def _vkospi(self) -> tuple[dict, float]:
         now = self._now()
         today = now.astimezone(KST).date()
-        published = _published_close(now)
+        published, settled = _published_close(now), _settled_close(now)
         krx_rows = await self._krx()
         history = _published_history(krx_rows, published)
-        merged, origin, partial = history, "krx" if history else None, False
+        merged, origin, partial, confirmed = history, "krx" if history else None, False, published
         if len(history) <= PCT_MIN:                   # #1267 KRX has not a year (or no key): KIS fills, KRX first
-            kis_rows, partial = await self._kis_closes(today)
-            rows, origin = merge_history([(d.isoformat(), c) for d, c in history.items()], kis_rows)
-            merged = _published_history(rows, published)
+            kis_rows, partial = await self._kis_closes(today, settled)
+            # #1323 a KIS close is confirmed once its session settled, not when KRX publishes it
+            kis_closes = _published_history(kis_rows, settled)
+            rows, origin = merge_history([(d.isoformat(), c) for d, c in history.items()],
+                                         [(d.isoformat(), c) for d, c in kis_closes.items()])
+            merged = _published_history(rows, settled)
+            if origin != "krx":                       # kis · mixed, or KIS paged nothing: KRX was not the source
+                confirmed = settled
         item, ttl = await self._vkospi_value(history, today)
-        return _with_relative(item, merged, published, origin, self._krx_no_key, partial), ttl
+        return _with_relative(item, merged, confirmed, origin, self._krx_no_key, partial, settled), ttl
 
     async def _vkospi_value(self, history: dict[date, float], today: date) -> tuple[dict, float]:
         """KIS first, the day and week before it lacks from KRX (#602); without KIS keys, or when KIS

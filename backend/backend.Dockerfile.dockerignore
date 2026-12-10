@@ -1,5 +1,8 @@
 # 컨텍스트는 backend/ 다. 이미지에 들어갈 것만 보낸다 (venv · 테스트 · 로컬 DB · .env* 는 보내지 않는다)
 **
 !pyproject.toml
+!requirements-build.lock
+!requirements.lock
+!install-locked.sh
 !desk/**
 desk/**/__pycache__

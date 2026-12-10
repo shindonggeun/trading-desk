@@ -1,0 +1,4 @@
+# #1301 잠금 설치(--no-build-isolation)에서 sdist 를 빌드하는 도구. 이 파일을 바꾸면 bash scripts/lock-backend.sh
+# - trading-desk 자신, TradingAgents(git), http-ece(pywebpush 의존, wheel 없음)가 모두 setuptools 로 빌드한다
+# - pyproject.toml [build-system] 의 하한과 맞춘다
+setuptools>=77.0

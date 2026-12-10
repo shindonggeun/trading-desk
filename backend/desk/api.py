@@ -3283,6 +3283,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 raise ValueError(f"interval must be one of {', '.join(oscillator.INTERVALS)}")
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+        if request_view.guest() and (held := oscillator.cached_view(ticker, interval)) is not None:
+            return held                               # #1335 a guest's held view: no slot to wait for
         try:
             async with shared_cache.DERIVED.hold():   # #1335 a guest's: a few at a time (Yahoo's years of bars)
                 return await asyncio.to_thread(oscillator.view, oscillator_fetch, ticker, interval)
@@ -3826,6 +3828,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             ticker = clean_ticker(ticker)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+        if request_view.guest() and (held := gap_fill.cached(ticker)) is not None:
+            return held                               # #1335 a guest's held report: no slot to wait for
         try:
             async with shared_cache.DERIVED.hold():   # #1335 a guest's: a few at a time (eight years of bars)
                 return await asyncio.to_thread(gap_fill.read, gap_fetch, ticker, gap_events)
@@ -3944,7 +3948,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         frame unless its gaps are fresh (the handler reads it for them then). The levels' shared tier is not asked:
         one held there but not here has its bars read ahead (a read already cached in desk.prices costs nothing). A
         KRX minute frame (its Toss tail) is left to its item. A read that fails here gives its item the same error
-        (desk.prices.FAILED_READS), not a second read. The Yahoo reads wait under BATCH_READ_AHEAD for the whole app."""
+        (desk.prices.FAILED_READS), not a second read. The Yahoo reads wait under the read-ahead gate of the view's
+        lane (#1335; the owner's: BATCH_READ_AHEAD for the whole app)."""
         if kind not in ("levels", "playbooks", "projection") or (horizon is not None
                                                                  and horizon not in horizons.HORIZONS):
             return
@@ -4001,7 +4006,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         """#705 one call for a page that asked the same per-ticker path for many tickers (the dashboard's
         first visit: bottom zones, the market tiles' bars, levels and futures gaps, the today strip's
         playbooks and projections, the favourites' sparks - about 60 of its ~100 requests). ``kind``:
-        bottom-zone · candles · levels · playbooks · projection · gaps · estimate-candles; up to MAX_BOARD tickers, BATCH_PARALLEL at a time, each
+        bottom-zone · candles · levels · playbooks · projection · gaps · estimate-candles; up to MAX_BOARD tickers, BATCH_PARALLEL at a time
+        (#1335 the view's lane: a guest's GUEST_BATCH_PARALLEL), each
         answered by the same handler as its own path (same caches, same validation). ``items`` is keyed by
         the ticker as asked; a ticker that fails is ``{"error": status, "detail": ...}`` and the others
         still come - like /api/estimates."""

@@ -226,6 +226,22 @@ def view(fetch: Fetch, ticker: str, interval: str = "1d") -> dict:
     return {"ticker": ticker.upper(), "interval": interval, "own": own, "underlying": base}
 
 
+def cached_view(ticker: str, interval: str = "1d", clock: Callable[[], float] = time.monotonic) -> dict | None:
+    """``view`` from the cache alone (the view in hand's memory), None unless every reading in it is held - never
+    fetches. #1335 a guest's held view answers without waiting for desk.shared_cache.DERIVED's slots."""
+    own = _CACHE.get((ticker.upper(), interval), now=clock())
+    if own is None:
+        return None
+    lever = under.leverage_of(ticker)
+    base = None
+    if lever:
+        held = _CACHE.get((lever[0].upper(), interval), now=clock())
+        if held is None:
+            return None
+        base = {**held, "leverage": lever[1]}
+    return {"ticker": ticker.upper(), "interval": interval, "own": own, "underlying": base}
+
+
 def prompt_note(result: dict | None) -> str | None:
     """One line for the deciding agents: the zone and the record behind it (daily bars)."""
     if not result or not result.get("zone"):

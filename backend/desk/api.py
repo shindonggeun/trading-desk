@@ -13,6 +13,7 @@ import os
 import re
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as dtime
@@ -553,6 +554,20 @@ def _preload(names: tuple[str, ...]) -> None:
             importlib.import_module(name)
         except Exception as exc:  # noqa: BLE001 - then imported on first use, as before: never a failed start
             log.warning("%s not imported ahead of the GC freeze: %s", name, type(exc).__name__)
+
+
+def _screen_pools(loop: asyncio.AbstractEventLoop, prewarm_here: bool) -> list[ThreadPoolExecutor]:
+    """#1360 the pools a screen request (or this process's prewarm, beside them on the same loop) starts threads
+    on: asyncio.to_thread's (the loop's own default executor, its size as it is), desk.pools' and the sector
+    screen's worker. Not the collector's or the analyst's: no screen waits on their loops."""
+    default = getattr(loop, "_default_executor", None)
+    if default is None:   # what asyncio makes on first use, made now (startup's to_thread made it already); on the loop
+        default = ThreadPoolExecutor(thread_name_prefix="asyncio")
+        loop.set_default_executor(default)
+    picked = [default, pools.SOURCE, pools.COMPUTE, pools.ADMISSION, day_sectors.SCREEN_WORKER]
+    if prewarm_here:
+        picked.append(pools.PREWARM)
+    return picked
 
 
 @contextmanager
@@ -1787,6 +1802,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         # #1337 startup is done here, whatever the role: the lazy imports first (off the loop), then the freeze
         runs_here = settings.role in ("all", "analyst") and not settings.fake_runs
         await asyncio.to_thread(_preload, FREEZE_PRELOAD + (FREEZE_PRELOAD_RUNS if runs_here else ()))
+        # #1360 then the screens' thread pools, full (desk.pools.prestart): no request starts a thread on the loop
+        if settings.role in ("all", "api"):
+            screen_pools = _screen_pools(asyncio.get_running_loop(), here("prewarm") and feeds_on)
+            await asyncio.to_thread(lambda: [pools.prestart(pool) for pool in screen_pools])
         with _frozen_startup_heap():
             yield
         if queue is not None:

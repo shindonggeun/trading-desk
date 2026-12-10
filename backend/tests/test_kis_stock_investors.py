@@ -10,7 +10,7 @@ from desk import kis_stock_flow as ksf
 from desk import kis_stock_investors as ksi
 from desk.futures_flow import KisError
 from tests.test_favorites import _app, _login
-from tests.test_kis_stock_flow import SEC, TUE, WED, Clock, Wall, kst
+from tests.test_kis_stock_flow import HYNIX, SEC, TUE, WED, Clock, Wall, kst
 
 FIX = json.loads((Path(__file__).parent / "fixtures" / "kis_stock_investors.json").read_text(encoding="utf-8"))
 
@@ -122,3 +122,141 @@ def test_routes_say_the_reason_when_the_source_is_off(db_url):
         assert body["days"] == [] and "KIS" in body["error"]
         body = client.get("/api/stock/investors/intraday", params={"ticker": "005930.KS"}).json()
         assert body["slots"] == [] and body["provisional"] is True and "error" in body
+
+
+def _views(rest, at):
+    """#1320 one service whose wall and monotonic clocks the test moves together."""
+    wall, clock = Wall(at), Clock()
+    flow = ksf.KisStockFlow(rest, clock=clock, now=wall, min_gap_sec=0)
+    return ksi.KisStockInvestors(flow, clock=clock, now=wall), wall, clock
+
+
+async def _as(guest: bool, read):
+    from desk import view
+    token = view.GUEST.set(guest)
+    try:
+        return await read()
+    finally:
+        view.GUEST.reset(token)
+
+
+def test_the_owners_reads_are_not_a_guests_hits():
+    """#1320 the issue's reproduction: a guest neither hits the owner's entries (their ``as_of`` is when the owner
+    opened the stock) nor the owner the guest's, and each view's own entries still hit."""
+    rest = Rest()
+    svc, wall, clock = _views(rest, kst(TUE, 10))
+
+    async def run():
+        owner = [await _as(False, lambda: svc.daily(SEC, 5)), await _as(False, lambda: svc.intraday(SEC))]
+        assert {o["as_of"] for o in owner} == {kst(TUE, 10).isoformat()} and len(rest.calls) == 2
+        wall.at, clock.t = kst(TUE, 10, 4), clock.t + 240
+        guest = [await _as(True, lambda: svc.daily(SEC, 5)), await _as(True, lambda: svc.intraday(SEC))]
+        assert {g["as_of"] for g in guest} == {kst(TUE, 10, 4).isoformat()} and len(rest.calls) == 4
+        again = await _as(True, lambda: svc.daily(SEC, 5))       # the guest's own entry hits
+        mine = await _as(False, lambda: svc.daily(SEC, 5))       # and the owner's own entry is untouched
+        assert again["as_of"] == kst(TUE, 10, 4).isoformat() and mine["as_of"] == kst(TUE, 10).isoformat()
+        assert len(rest.calls) == 4
+        # a confirmed (6 h) owner entry from the evening is no guest hit the next night either
+        wall.at = kst(TUE, 20, 30)
+        await _as(False, lambda: svc.daily(HYNIX, 5))
+        wall.at, clock.t = kst(WED, 2), clock.t + 5.5 * 3600
+        late = await _as(True, lambda: svc.daily(HYNIX, 5))
+        assert late["as_of"] == kst(WED, 2).isoformat() and len(rest.calls) == 6
+    asyncio.run(run())
+    from desk import view
+    assert all(key[0] in ("daily", "intraday", view.GUEST_KEY) for key in svc._cache)
+
+
+def test_a_failure_is_kept_per_view():
+    """#1320 the owner's failed read is not answered to a guest from the failure memo, nor a guest's to the owner."""
+    rest = Rest(daily=KisError("FHPTJ04160001 HTTP 500"))
+    svc, _, clock = _views(rest, kst(TUE, 10))
+
+    async def run():
+        with pytest.raises(ksi.SourceError):
+            await _as(False, lambda: svc.daily(SEC, 5))
+        rest.answers[ksi.DAILY_TR] = FIX["daily"]
+        clock.t += 10
+        assert (await _as(True, lambda: svc.daily(SEC, 5)))["days"]     # the guest asked KIS itself
+        assert len(rest.calls) == 2
+        with pytest.raises(ksi.SourceError):                             # the owner's memo still holds
+            await _as(False, lambda: svc.daily(SEC, 5))
+        assert len(rest.calls) == 2
+        rest.answers[ksi.DAILY_TR] = KisError("FHPTJ04160001 HTTP 500")
+        with pytest.raises(ksi.SourceError):
+            await _as(True, lambda: svc.daily(HYNIX, 5))
+        rest.answers[ksi.DAILY_TR] = FIX["daily"]
+        assert (await _as(False, lambda: svc.daily(HYNIX, 5)))["days"]  # a guest's failure is not the owner's
+        assert len(rest.calls) == 4
+    asyncio.run(run())
+
+
+def test_guest_kis_calls_leave_the_owner_a_slot():
+    """#1320 guests' KIS calls are GUEST_PARALLEL at a time, below the shared KIS gate, so the owner's read
+    starts while guests' reads are in flight."""
+    assert ksi.GUEST_PARALLEL < ksf.KIS_PARALLEL
+
+    class Slow(Rest):
+        def __init__(self):
+            super().__init__()
+            self.open = self.peak_guests = 0
+            self.release = asyncio.Event()
+
+        async def get(self, path, tr_id, params):
+            from desk import view
+            guest = view.guest()
+            self.open += guest
+            self.peak_guests = max(self.peak_guests, self.open)
+            self.calls.append((tr_id, dict(params), guest))
+            if guest:
+                await self.release.wait()
+            self.open -= guest
+            return self.answers[tr_id]
+
+    rest = Slow()
+    svc, _, _ = _views(rest, kst(TUE, 10))
+
+    async def run():
+        guests = [asyncio.ensure_future(_as(True, lambda code=code: svc.daily(code, 5)))
+                  for code in (SEC, HYNIX, "005380", "035420")]
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert rest.peak_guests == ksi.GUEST_PARALLEL
+        owner = await asyncio.wait_for(_as(False, lambda: svc.daily(SEC, 5)), 1)    # not queued behind guests
+        assert owner["days"]
+        rest.release.set()
+        await asyncio.gather(*guests)
+        assert rest.peak_guests == ksi.GUEST_PARALLEL and len(rest.calls) == 5
+    asyncio.run(run())
+
+
+def test_guests_never_evict_the_owners_entries(monkeypatch):
+    """#1320 the LRU bound is per view: a guest walking many stocks cannot push the owner's entries out."""
+    monkeypatch.setattr(ksi, "CACHE_LIMIT", 2)
+    rest = Rest()
+    svc, _, _ = _views(rest, kst(TUE, 10))
+
+    async def run():
+        await _as(False, lambda: svc.daily(SEC, 5))
+        for code in (HYNIX, "005380", "035420"):
+            await _as(True, lambda code=code: svc.daily(code, 5))
+        await _as(False, lambda: svc.daily(SEC, 5))
+        assert len(rest.calls) == 4     # the owner's entry still hit
+        assert sum(key[0] == "guest" for key in svc._cache) == 2
+    asyncio.run(run())
+
+
+def test_routes_keep_another_accounts_reads_apart_from_the_owners(db_url):
+    """#1320 over HTTP: the request view reaches the cache, so another signed-in account's read asks KIS itself
+    instead of answering the owner's ``as_of``, and the owner's second read still hits."""
+    from tests.test_favorites import OTHER
+    rest = Rest()
+    app = _app(db_url, stock_flow=ksf.KisStockFlow(rest, min_gap_sec=0))
+    params = {"ticker": "005930.KS", "days": 1}
+    with _login(app) as owner:
+        assert owner.get("/api/stock/investors", params=params).json()["days"]
+        with _login(app, OTHER) as other:
+            assert other.get("/api/stock/investors", params=params).json()["days"]
+            assert other.get("/api/stock/investors", params=params).json()["days"]
+        assert owner.get("/api/stock/investors", params=params).json()["days"]
+    assert [call[0] for call in rest.calls] == [ksi.DAILY_TR, ksi.DAILY_TR]

@@ -13,6 +13,13 @@ gate and pacing with the board's (the collector's KIS budget). Market code ``J``
   individual column. Quantities only. Outside the session it answers the last session's slots.
 
 Final rule of the daily rows as the board's: fetched at or after the close + ``FINAL_DELAY`` (20:10 KST).
+
+#1320 the caches (value, flight, failure) are kept per request view (``desk.view.scoped``, as the off-hours
+estimator's): an answer carries the time KIS was read (``as_of``), so a shared hit would tell another account which
+stock the owner opened and when, and a shared failure that the owner's read failed. A guest view's KIS calls are
+capped as the guest price pool's broker calls are (``prices.PRIVATE_BROKER_PARALLEL``), but below the shared KIS
+gate (``kis_stock_flow.KIS_PARALLEL``, 2): ``GUEST_PARALLEL`` 1, so guests always leave the owner's reads and the
+board a slot. The LRU bound is per view, so guests' reads cannot evict the owner's.
 """
 
 from __future__ import annotations
@@ -25,9 +32,9 @@ from collections import OrderedDict
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 
-from . import market_calendar
+from . import market_calendar, view
 from .futures_flow import _short as kis_reason
-from .kis_stock_flow import FINAL_DELAY, SCALES, _kis_day, _uint, started_session, won
+from .kis_stock_flow import FINAL_DELAY, KIS_PARALLEL, SCALES, _kis_day, _uint, started_session, won
 
 DAILY_PATH = "/uapi/domestic-stock/v1/quotations/investor-trade-by-stock-daily"
 DAILY_TR = "FHPTJ04160001"
@@ -41,7 +48,8 @@ FINAL_TTL = 6 * 3600
 PENDING_TTL = 5 * 60
 INTRADAY_TTL = 60
 FAILURE_TTL = 30
-CACHE_LIMIT = 128
+CACHE_LIMIT = 128     # per view (#1320)
+GUEST_PARALLEL = max(1, KIS_PARALLEL - 1)   # #1320 a guest view's KIS calls at a time: a slot left for the owner
 _CODE = re.compile(r"[0-9][0-9A-Z]{5}")
 _INT = re.compile(r"-?[0-9]{1,18}")
 _WHO = (("individual", "prsn"), ("foreign", "frgn"), ("institution", "orgn"))
@@ -103,6 +111,10 @@ def parse_intraday(body: dict) -> list[dict]:
     return [slots[k] for k in sorted(slots)]
 
 
+def _guest_key(key: tuple) -> bool:
+    return bool(key) and key[0] == view.GUEST_KEY
+
+
 def _final(day: date, fetched_at: datetime) -> bool:
     return market_calendar.is_open("kr", day) and fetched_at >= market_calendar.session_close("kr", day) + FINAL_DELAY
 
@@ -118,6 +130,8 @@ class KisStockInvestors:
         self._cache: OrderedDict[tuple, tuple[float, dict]] = OrderedDict()
         self._flights: dict[tuple, asyncio.Task] = {}
         self._failed: dict[tuple, tuple[float, str]] = {}
+        self._guest_gate: asyncio.Semaphore | None = None      # per loop, as prices.PriceSource._broker_gate
+        self._guest_loop: asyncio.AbstractEventLoop | None = None
 
     @property
     def on(self) -> bool:
@@ -126,7 +140,8 @@ class KisStockInvestors:
     async def daily(self, code: str, days: int) -> dict:
         at = self._now()
         session = started_session(at)
-        data = await self._read(("daily", code, session.isoformat()), lambda: self._fetch_daily(code, session))
+        data = await self._read(view.scoped(("daily", code, session.isoformat())),
+                                lambda: self._fetch_daily(code, session))
         rows = data["rows"][:days]
         final_at = datetime.fromisoformat(data["fetched_at"])
         return {"ticker": data["ticker"], "source": SOURCE, "unit": "KRW", "as_of": data["fetched_at"],
@@ -135,11 +150,13 @@ class KisStockInvestors:
     async def intraday(self, code: str) -> dict:
         at = self._now()
         session = started_session(at)
-        data = await self._read(("intraday", code, session.isoformat()), lambda: self._fetch_intraday(code, session))
+        data = await self._read(view.scoped(("intraday", code, session.isoformat())),
+                                lambda: self._fetch_intraday(code, session))
         return {"ticker": data["ticker"], "source": SOURCE, "provisional": True, "session": session.isoformat(),
                 "as_of": data["fetched_at"], "unit": "shares", "slots": data["slots"]}
 
     async def _read(self, key: tuple, fetch) -> dict:
+        """``key`` is already the view's (``view.scoped``): a guest's never meets the owner's."""
         if not self.on:
             raise SourceError("KIS 키가 없어 투자자 동향을 읽지 않습니다")
         now = self._clock()
@@ -154,14 +171,19 @@ class KisStockInvestors:
             raise SourceError(failed[1])
         task = self._flights.get(key)
         if task is None:
+            if view.guest():
+                fetch = self._gated(fetch)
             task = self._flights[key] = asyncio.ensure_future(self._store(key, fetch))
             task.add_done_callback(lambda done, key=key: self._flights.pop(key, None) if self._flights.get(key) is done else None)
         try:
             return await asyncio.shield(task)
         except Exception as exc:    # noqa: BLE001 - served from the last good value, else said
             reason = kis_reason(exc)
-            log.warning("KIS stock investors %s failed: %s", key[:2], reason)
-            self._failed[key] = (self._clock() + FAILURE_TTL, reason)
+            log.warning("KIS stock investors %s failed: %s", key[:-1], reason)
+            now = self._clock()
+            for stale in [k for k, (until, _) in self._failed.items() if until <= now]:
+                del self._failed[stale]     # bounded by what failed in the last FAILURE_TTL
+            self._failed[key] = (now + FAILURE_TTL, reason)
             if hit is not None:
                 return hit[1]
             raise SourceError(reason) from None
@@ -171,9 +193,20 @@ class KisStockInvestors:
         self._failed.pop(key, None)
         self._cache[key] = (self._clock() + ttl, data)
         self._cache.move_to_end(key)
-        while len(self._cache) > CACHE_LIMIT:
-            self._cache.popitem(last=False)
+        same = [k for k in self._cache if _guest_key(k) == _guest_key(key)]
+        for old in same[:max(0, len(same) - CACHE_LIMIT)]:
+            del self._cache[old]    # CACHE_LIMIT per view, oldest first: a guest's reads never evict the owner's
         return data
+
+    def _gated(self, fetch):
+        """#1320 a guest view's KIS call: GUEST_PARALLEL at a time (per loop)."""
+        async def gated():
+            loop = asyncio.get_running_loop()
+            if self._guest_loop is not loop:
+                self._guest_gate, self._guest_loop = asyncio.Semaphore(GUEST_PARALLEL), loop
+            async with self._guest_gate:
+                return await fetch()
+        return gated
 
     async def _fetch_daily(self, code: str, session: date) -> tuple[dict, float]:
         params = {"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": code,

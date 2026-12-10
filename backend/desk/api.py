@@ -3645,6 +3645,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
     async def _investors(read, ticker: str, empty: dict):
         # Public market data (as the flow board's): any signed-in account; a source failure is said, not a 5xx
+        # #1320 the cache under it is per request view (desk.view): another account never hits the owner's as_of
         try:
             body = {**await read(), "ticker": ticker}
         except kis_stock_investors.SourceError as exc:

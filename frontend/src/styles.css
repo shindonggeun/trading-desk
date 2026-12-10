@@ -857,6 +857,10 @@ button.secondary { background: none; color: var(--text); border: 1px solid var(-
 .page-loading { padding: 24px 16px; }
 .cw-loading { padding: 16px; }
 .chunk-failed { display: grid; gap: 8px; justify-items: start; padding: 12px 0; }
+/* #1309 작은 창(#/mini) 띠 — 한 줄: 안내(두 줄까지, 넘치면 말줄임) + 새로 고침. 화면 청크 CSS 없이도 그려지게 여기(첫 CSS)에 둔다 */
+.chunk-failed-compact { display: flex; align-items: center; gap: 8px; padding: 0; flex: 1; min-width: 0; }
+.chunk-failed-compact p { margin: 0; min-width: 0; flex: 1; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.chunk-failed-compact button { flex-shrink: 0; }
 
 .empty-state { margin: 0; padding: 16px; border: 1px dashed var(--border); border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 13px; }
 

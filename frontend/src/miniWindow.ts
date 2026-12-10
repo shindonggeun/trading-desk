@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useState } from "react";
+import ChunkFailed from "./components/ChunkFailed";
 import { TICKER } from "./markets";
 import { sameTicker } from "./ticker";
 
@@ -42,23 +43,31 @@ export async function openMini(): Promise<"pip" | "popup" | "blocked"> {
   const api = pipApi();
   if (api && typeof api.requestWindow === "function") {
     if (api.window) { api.window.focus(); return "pip"; }   // 이미 떠 있으면 그 창
+    let win: Window | null = null;
     try {
-      const win = await api.requestWindow(STRIP);
+      win = await api.requestWindow(STRIP);
       copyStyles(win.document);
       win.document.title = "Trading Desk · 작은 창";
       const host = win.document.createElement("div");
       host.id = "mini-root";
       win.document.body.append(host);
       // 화면 코드는 창을 연 뒤에 받는다(창 열기에 사용자 동작이 필요해 먼저 연다)
-      const [{ createRoot }, { default: MiniWindow }, { createElement }] = await Promise.all([
-        import("react-dom/client"), import("./pages/MiniWindow"), import("react"),
-      ]);
+      const [{ createRoot }, { createElement }] = await Promise.all([import("react-dom/client"), import("react")]);
       const root = createRoot(host);
-      root.render(createElement(MiniWindow, { pip: true }));
       win.addEventListener("pagehide", () => root.unmount(), { once: true });
+      try {
+        const { default: MiniWindow } = await import("./pages/MiniWindow");
+        root.render(createElement(MiniWindow, { pip: true }));
+      } catch {
+        // #1309 화면 코드를 받지 못했다(배포 직후 옛 청크 404) — 빈 창 대신 그 창 안에 새로 고침 안내.
+        // 팝업으로 넘기지 않는다: requestWindow 가 클릭의 사용자 동작을 써 버려 팝업은 막힌다.
+        // 안내의 새로 고침은 이 탭(창을 연 탭)을 다시 읽는다 — PiP 는 함께 닫히고, 다시 띄우면 새 청크로 열린다
+        root.render(createElement("div", { className: "mini" }, createElement(ChunkFailed, { compact: true })));
+      }
       return "pip";
     } catch {
-      /* PiP 를 열지 못했다 — 팝업으로 */
+      // PiP 를 열지 못했다 — 열린 빈 창이 있으면 닫고 팝업으로
+      win?.close();
     }
   }
   const w = window.open(miniUrl(), "desk-mini", `popup,width=${STRIP.width},height=${STRIP.height + 44}`);

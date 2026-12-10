@@ -21,6 +21,7 @@ on the bars apart from ``Maps`` (Yahoo weekly bars, cached; desk.api builds one)
 from __future__ import annotations
 
 import logging
+import math
 import statistics
 import threading
 import time
@@ -112,6 +113,40 @@ def candle(bars: list[dict], i: int) -> dict:
     return {"kind": kind, "label": label, "change_pct": change}
 
 
+def rolling_pstdev(values: list[float], n: int) -> list[float | None]:
+    """``statistics.pstdev`` of each ``n``-long window ending at each index (None before ``n`` values), to the
+    last bit. #858 pstdev works the window's variance out exactly as a fraction - (n * sum of squares - square of
+    the sum) / n^2 - and returns its correctly rounded square root; here the same exact fraction comes from integer
+    sums slid along the values (every float is an integer over a power of two: one common scale makes them all
+    integers), and the same rounding (statistics' own) takes its root. One window at a time it was ~100 exact
+    fraction sums a weekly map (6 ms of a playbook's 13 on a cold first look). Values that are not all finite
+    floats or ints (a NaN, a Decimal) take pstdev window by window, as before."""
+    sqrt_of_frac = getattr(statistics, "_float_sqrt_of_frac", None)
+    plain = sqrt_of_frac is not None and all(
+        type(v) is int or (type(v) is float and math.isfinite(v)) for v in values)
+    if not plain:
+        return [statistics.pstdev(values[i - n + 1:i + 1]) if i + 1 >= n else None for i in range(len(values))]
+    ratios = [v.as_integer_ratio() for v in values]
+    scale = max((q.bit_length() - 1 for _, q in ratios), default=0)       # every q is a power of two
+    ints = [p << (scale - (q.bit_length() - 1)) for p, q in ratios]
+    out: list[float | None] = []
+    total = squares = 0
+    for i, x in enumerate(ints):
+        total += x
+        squares += x * x
+        if i >= n:
+            old = ints[i - n]
+            total -= old
+            squares -= old * old
+        if i + 1 < n:
+            out.append(None)
+            continue
+        num, den = n * squares - total * total, (n * n) << (2 * scale)
+        common = math.gcd(num, den)
+        out.append(sqrt_of_frac(num // common, den // common))
+    return out
+
+
 class _Series:
     """#1306 what every week of the same bars shares, each worked out once: the moving averages, the band's
     spread, the swing points and the events of the record (a break of the black line, a touch of the lower
@@ -141,8 +176,7 @@ class _Series:
         got = self._sd
         if got is None:
             closes = self.closes
-            got = self._sd = [statistics.pstdev(closes[i - BB_WEEKS + 1:i + 1]) if i + 1 >= BB_WEEKS else None
-                              for i in range(len(closes))]
+            got = self._sd = rolling_pstdev(closes, BB_WEEKS)
         return got
 
     def breaks(self, black_w: int, red_w: int) -> list[tuple[int, float, int | None, str | None]]:

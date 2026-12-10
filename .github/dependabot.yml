@@ -1,6 +1,6 @@
 # #1302 의존성 갱신 PR. 작업 PR 과 같이 develop 이 base 이고, 머지는 사람이 CI 를 보고 Rebase and merge 한다.
 # 라벨은 저장소에 있는 영역 라벨만 쓴다(기본 dependencies 라벨은 저장소에 없다).
-# pip(backend/pyproject.toml) 는 잠금 파일이 생긴 뒤에 더한다 — 지금은 범위 지정뿐이라 PR 이 실제 설치를 고정하지 못한다.
+# pip 는 아직 넣지 않는다 — 백엔드 잠금(#1301)은 scripts/lock-backend.sh(uv, 해시 · TradingAgents 제외)로만 만들어 Dependabot 이 다시 만들 수 없다.
 version: 2
 updates:
   - package-ecosystem: github-actions

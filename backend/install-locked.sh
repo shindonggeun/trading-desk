@@ -77,7 +77,7 @@ print(f"lock ok: {len(want)} pinned packages + tradingagents {ta[1][:12]}")
 PY
 
 run_check() {
-  python "$check" "$1" "$here/pyproject.toml" "$here/requirements.lock" "$here/requirements-build.lock" "$here/$lock"
+  python -I "$check" "$1" "$here/pyproject.toml" "$here/requirements.lock" "$here/requirements-build.lock" "$here/$lock"
 }
 ta=$(run_check pre)
 pip install --require-hashes --no-deps -r "$here/requirements-build.lock"

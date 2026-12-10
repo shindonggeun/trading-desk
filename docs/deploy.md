@@ -63,7 +63,7 @@ bash scripts/lock-backend.sh --upgrade-package fastapi  # 한 패키지만 올�
 bash scripts/lock-backend.sh --upgrade                  # 전부 최신으로 — 변경이 크니 따로 PR
 ```
 
-- 세 파일을 같은 커밋에 넣는다. 손으로 고치지 않는다(파일 머리에 만든 명령이 있다).
+- 네 잠금 파일을 같은 커밋에 넣는다. 손으로 고치지 않는다(파일 머리에 만든 명령이 있다).
 - **TradingAgents SHA 를 올리면 반드시 다시 만든다.** 새 SHA 의 요구가 잠금과 어긋나면 이미지 빌드의 `pip check` 가 멈춘다.
 - **올릴 SHA 가 포크 브랜치에 있는지 먼저 확인한다.** GitHub 는 같은 포크 네트워크(업스트림의 다른 포크 포함)의 커밋을
   우리 저장소 URL 로도 SHA 로 내준다 — 이슈 · 댓글이 건넨 SHA 를 그대로 쓰면 남의 포크 커밋이 이미지에 들어갈 수 있다.

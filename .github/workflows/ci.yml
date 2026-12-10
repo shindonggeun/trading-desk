@@ -66,7 +66,9 @@ jobs:
             market-redis:
               - *ci
               - backend/pyproject.toml
-              - backend/requirements*.lock
+              - backend/requirements.lock
+              - backend/requirements-build.lock
+              - backend/requirements-dev.lock
               - backend/install-locked.sh
               - backend/desk/api.py
               - backend/desk/market_bus.py
@@ -88,7 +90,9 @@ jobs:
               - backend/backend.Dockerfile
               - backend/backend.Dockerfile.dockerignore
               - backend/pyproject.toml
-              - backend/requirements*.lock
+              - backend/requirements.lock
+              - backend/requirements-build.lock
+              - backend/requirements-dev.lock
               - backend/install-locked.sh
               - frontend/frontend.Dockerfile
               - frontend/frontend.Dockerfile.dockerignore
@@ -146,7 +150,7 @@ jobs:
         id: venv
         with:
           path: backend/.venv
-          key: venv-lock-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('backend/pyproject.toml', 'backend/requirements*.lock', 'backend/install-locked.sh') }}
+          key: venv-lock-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('backend/pyproject.toml', 'backend/requirements.lock', 'backend/requirements-build.lock', 'backend/requirements-dev.lock', 'backend/install-locked.sh') }}
       - if: steps.venv.outputs.cache-hit != 'true'
         env:
           PIP_QUIET: "1"
@@ -245,7 +249,7 @@ jobs:
         id: venv
         with:
           path: backend/.venv
-          key: market-redis-ubuntu24-venv-lock-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('backend/pyproject.toml', 'backend/requirements*.lock', 'backend/install-locked.sh') }}
+          key: market-redis-ubuntu24-venv-lock-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-${{ hashFiles('backend/pyproject.toml', 'backend/requirements.lock', 'backend/requirements-build.lock', 'backend/requirements-dev.lock', 'backend/install-locked.sh') }}
       - if: steps.venv.outputs.cache-hit != 'true'
         working-directory: backend
         env:

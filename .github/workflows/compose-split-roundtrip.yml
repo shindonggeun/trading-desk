@@ -9,6 +9,9 @@ on:
       - backend/backend.Dockerfile.dockerignore
       - backend/docker-compose-backend.yml
       - backend/pyproject.toml
+      - backend/requirements.lock
+      - backend/requirements-build.lock
+      - backend/install-locked.sh
       - "backend/desk/**"
   workflow_dispatch:
 

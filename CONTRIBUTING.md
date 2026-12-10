@@ -105,7 +105,7 @@ Depending on what you touched:
 | Plan rules (modules `desk/backtest.py` imports) | Rebuild the backtest snapshots in `desk/data/backtest/*.json` (commands in the README) |
 | Auth, sessions, cookies, CORS, broker integration | Read [docs/security.md](docs/security.md). Every route except `/api/health` and `/api/auth/login` must require the session |
 | `CLAUDE.md` or `.claude/` | Regenerate the Codex copies: `python -X utf8 scripts/sync-agent-skills.py --write` (CI `codex-check` compares them) |
-| The TradingAgents SHA in `backend/pyproject.toml` | Check the state field names in `events._SLOTS` and the labels `plan.py` parses |
+| The TradingAgents SHA in `backend/pyproject.toml` | Check the state field names in `events._SLOTS` and the labels `plan.py` parses. Confirm the SHA is on the fork branch and rerun `bash scripts/lock-backend.sh` ([docs/deploy.md](docs/deploy.md) 1-1) |
 | Deploy scripts | `bash scripts/tests/deploy-compose.test.sh` |
 
 ## Code conventions

@@ -203,7 +203,7 @@ scripts/deploy.sh          # HEAD 를 git archive 로 보내 서버에서 빌드
 
 - **업스트림을 계속 받기 위해.** TradingAgents는 한두 주에 한 번 릴리스된다. 포크 안에 웹 · DB · 브로커 코드를 섞으면 매 릴리스가 충돌이다.
 - **라이브러리 경계가 이미 있다.** `TradingAgentsGraph.stream_run()` · `create_run_state()` · `save_reports()` 를 CLI와 같은 순서로 부르면 된다.
-- **고칠 일이 생기면** 포크(`shindonggeun/TradingAgents`)에 브랜치로 고치고 `backend/pyproject.toml` 의 커밋 SHA만 올린다. 지금 SHA 는 포크 브랜치 `feat/parallel-openings`(#171) 끝이다.
+- **고칠 일이 생기면** 포크(`shindonggeun/TradingAgents`)에 브랜치로 고치고 `backend/pyproject.toml` 의 커밋 SHA만 올린다(그 뒤 `bash scripts/lock-backend.sh` 로 의존성 잠금을 다시 만든다). 지금 SHA 는 포크 브랜치 `feat/parallel-openings`(#171) 끝이다.
 - **비밀이 섞이지 않는다.** 토스 키 · DB 비밀번호는 이 앱의 서버 env(Vault)에만 있다.
 
 ## 실행(주문) — 아직 없음, 붙이기 전 조건

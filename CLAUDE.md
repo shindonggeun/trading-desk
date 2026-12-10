@@ -8,7 +8,7 @@ TradingAgents(LangGraph 멀티 에이전트)의 분석 토론을 **채팅처럼 
 대시보드에 쌓는 **1인용** 웹 앱이다. 운영은 `https://trading.8llow8llowme.com` (홈랩 `backend-server` `192.168.0.9`).
 
 - TradingAgents 는 **라이브러리**로 쓴다. `backend/pyproject.toml` 에 포크 `shindonggeun/TradingAgents` 의 **커밋 SHA 로 고정**.
-  포크(`D:\ProjectWorkSpace\TradingAgents`)는 업스트림 추적용이라 고치지 않는다. 패치가 필요하면 포크 브랜치 → 여기 SHA 만 올린다.
+  포크(`D:\ProjectWorkSpace\TradingAgents`)는 업스트림 추적용이라 고치지 않는다. 패치가 필요하면 포크 브랜치 → 여기 SHA 를 올리고 잠금을 다시 만든다(`bash scripts/lock-backend.sh`, docs/deploy.md 1-1).
   지금 SHA 는 포크 브랜치 `feat/parallel-openings`(#171: 토론 첫 라운드 병렬 · 등급별 추론 강도, 기본 끔) 끝이다 — 업스트림을 올릴 때 이 브랜치를 그 위로 리베이스한다.
 - 주문 기능은 **일부러 없다**(`broker/base.py` 에 주문 메서드 없음). 붙이기 전 조건은 README "Execution (orders)" 절(한국어 `README.ko.md` "실행(주문)").
 
@@ -23,7 +23,7 @@ python -m venv .venv && .venv/Scripts/pip install -e ".[dev]"
 .venv/Scripts/python -m pytest tests/test_plan.py::test_levels_parsed_and_missing_ones_are_none -q  # 테스트 하나
 .venv/Scripts/uvicorn desk.api:create_app --factory --reload --port 8000           # 앱은 팩토리로만 만든다
 .venv/Scripts/python -m desk.cli create-user <이메일>                                  # 로그인 계정 (가입 API 없음)
-bash scripts/lock-backend.sh   # pyproject · TradingAgents SHA 를 바꾸면 잠금(backend/requirements*.lock)을 다시 만든다 — 이미지 · CI 는 잠금으로만 설치 (docs/deploy.md 1-1)
+bash ../scripts/lock-backend.sh   # pyproject · TradingAgents SHA 를 바꾸면 잠금(backend/requirements*.lock)을 다시 만든다 — 이미지 · CI 는 잠금으로만 설치 (docs/deploy.md 1-1)
 
 # frontend
 cd frontend

@@ -3,6 +3,7 @@
 // 주말(토 11:00 KST): 같은 화면이 추정가 · 휴장 배지 · 원천 배지로, 시간대별은 직전 거래일.
 // 원천 실패: 투자자 · 추정이 503 이어도 차트는 그려지고 비는 구역에 이유. 390 · 1440 모두.
 // #1321 차트 읽기 · 내 체결 픽스처: 1440 에서 탭 칸이 옆이어도 가격 캔버스가 600px 이상, 보조 칸은 차트 아래. 크게 보기는 옆 칸.
+// 1080(카드 · 크게 보기 내용 폭 1000 남짓): 쌓인 배치에서 읽기 칸은 차트 위.
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -193,6 +194,25 @@ try {
       assert.deepEqual(errors, []);
       await page.close();
     }
+  }
+  // #1321 창 1100 바로 아래(카드 · 크게 보기 모두 내용 폭 1000 남짓): 쌓인 배치에서 읽기 칸은 차트 위, 차트는 옆 칸에 밀리지 않는다
+  {
+    const { page, errors } = await scene(1080, "open");
+    await page.locator(".chart-read").waitFor();
+    await page.locator(".fills-table").getByText("내 체결 2건").waitFor();
+    for (const mode of ["card", "expanded"]) {
+      if (mode === "expanded") {
+        await page.getByRole("button", { name: "차트 크게 보기" }).click();
+        await page.locator(".price-chart-expanded .chart-read").waitFor();
+      }
+      const scope = mode === "expanded" ? ".price-chart-expanded " : "";
+      const box = await page.locator(`${scope}.price-chart-box`).boundingBox();
+      const read = await page.locator(`${scope}.chart-read`).boundingBox();
+      assert.ok(await priceCanvasWidth(page) >= 600, `1080 ${mode}: 가격 캔버스 폭 ${await priceCanvasWidth(page)}px`);
+      assert.ok(read.y + read.height <= box.y + 1 && Math.abs(read.x - box.x) < 2, `1080 ${mode}: 읽기 칸은 차트 위`);
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
   }
   // 이름 없이 들어온 경로(섹터 · 알림 …)와 가격 없는 칸: 종목 목록의 이름, 마지막 시세, 이유
   for (const width of [1440, 390]) {

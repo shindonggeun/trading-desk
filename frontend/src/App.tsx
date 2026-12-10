@@ -275,7 +275,12 @@ export default function App() {
   }, [measureSub]);
 
   // #582 작은 창(팝업으로 연 #/mini) — 머리글 · 메뉴 없이 그 화면만. 세션이 끝나면 화면 안에서 안내한다
-  if (route.startsWith("#/mini")) return <Suspense fallback={null}><MiniWindow /></Suspense>;
+  // #1309 본 화면처럼 오류 경계로 감싼다 — 배포 직후 옛 청크가 404 여도 창 전체가 하얗게 되지 않고 새로 고침을 안내한다
+  if (route.startsWith("#/mini")) return (
+    <SectionBoundary fallback={<div className="mini"><ChunkFailed compact /></div>}>
+      <Suspense fallback={null}><MiniWindow /></Suspense>
+    </SectionBoundary>
+  );
 
   return (
     <div className="shell">

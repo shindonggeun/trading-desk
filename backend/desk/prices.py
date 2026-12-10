@@ -1007,7 +1007,10 @@ def cut(result: dict, count: int) -> dict:
 
 
 def _rows(bars: list[Bar], indicators: tuple[str, ...]) -> list[dict]:
-    rows = [asdict(bar) for bar in bars]
+    # #858 a Bar's six plain fields read as they are - asdict's recursive copy of each was most of this (the cold
+    # dashboard's ~80 reads of 63-390 bars); any other dataclass still goes through asdict
+    rows = [{"at": bar.at, "open": bar.open, "high": bar.high, "low": bar.low, "close": bar.close,
+             "volume": bar.volume} if type(bar) is Bar else asdict(bar) for bar in bars]
     annotate(rows, indicators)
     return rows
 

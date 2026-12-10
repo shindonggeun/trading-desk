@@ -56,9 +56,14 @@ def _round(price: float) -> float:
 
 
 def _swing_idx(bars: list[dict], k: int, field: str) -> list[int]:
+    # #858 the window's extreme over a plain list slice, not a generator over the bar dicts: the same values in
+    # the same order (the same answer), at a fraction of the cost - the dashboard's cold levels and playbooks
+    # call this ~800 times a burst, and on the event loop's GIL it was a quarter of the burst's CPU
+    if len(bars) <= 2 * k:
+        return []
     pick = min if field == "low" else max
-    return [i for i in range(k, len(bars) - k)
-            if bars[i][field] == pick(b[field] for b in bars[i - k:i + k + 1])]
+    vals = [b[field] for b in bars]
+    return [i for i in range(k, len(vals) - k) if vals[i] == pick(vals[i - k:i + k + 1])]
 
 
 def _lines(bars: list[dict], k: int, kind: str, atr: float, min_touches: int = MIN_TOUCHES,

@@ -418,3 +418,41 @@ def test_routes_keep_another_accounts_derived_reads_apart_from_the_owners(db_url
     assert len(sr._CACHE.local) == 1 and len(sr._CACHE.guest) == 1
     oscillator._CACHE.clear()
     sr._CACHE.clear()
+
+
+def test_the_owners_batches_never_wait_behind_a_guests():
+    """#1335 review: a guest's batch items wait for their own work (DERIVED, a source of their own) inside their
+    gates - in the owner's gates they held the owner's lower section back (0.8 s alone, 2.9 s beside two guests').
+    Here every Yahoo read of the guests' source hangs until the end, and the owner's four batches still answer."""
+    import time
+
+    from tests.cold_burst_profile import _Origin
+    from tests.owner_guest_batch_profile import OWNER_TICKERS, desk, lower_section
+
+    origin = _Origin(5)
+    release = threading.Event()
+
+    def hanging(ticker, interval, count):
+        release.wait(60)
+        return origin.yahoo_candles(ticker, interval, count)
+
+    async def run():
+        async with desk(origin, guests=1, guest_yahoo=hanging) as (owner, (guest,), reset):
+            reset()
+            stuck = asyncio.ensure_future(lower_section(guest, OWNER_TICKERS))
+            try:
+                await asyncio.sleep(0.2)                            # the guest's items in their gates
+                assert not stuck.done()
+                took, failed = await asyncio.wait_for(lower_section(owner, OWNER_TICKERS), 30)
+                assert failed == 0
+            finally:
+                release.set()
+            await asyncio.wait_for(stuck, 60)                        # the guest's answers come once read
+            return took
+
+    start = time.perf_counter()
+    try:
+        assert asyncio.run(run()) < 30
+    finally:
+        release.set()
+    assert time.perf_counter() - start < 60

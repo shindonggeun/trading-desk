@@ -31,6 +31,7 @@ const TESTS = [
   ["estimate-stream", "loopback"],
   ["extreme-fear", "dev"],
   ["feature-navigation", "dev"],
+  ["history-keyboard", "loopback"],
   ["kr-flow-board", "dev"],
   ["kr-flow-board", "dev", "--menu"],
   ["kr-short-sale", "loopback"],

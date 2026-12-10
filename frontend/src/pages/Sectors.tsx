@@ -11,7 +11,7 @@ import SectorNews from "../components/SectorNews";
 import PositioningView, { CreditSummary, positioningBadges } from "../components/PositioningView";
 import { price, time } from "../format";
 import { boardStatus, boardStatusText, boardStatusTitle, failureReason, type BoardFailure } from "../quoteBoardStatus";
-import { byAsked, sameTicker } from "../ticker";
+import { byAsked, isKrxTicker, sameTicker } from "../ticker";
 import { isFullRun } from "../runRead";
 import type { BoardItem, CreditView, DeskConfig, Positioning, Run, Sector } from "../types";
 import { usePoll } from "../poll";
@@ -20,7 +20,6 @@ import { BOARD_POLL_MS, boardLive } from "../boardLive";
 
 const POSITIONING_MS = 15 * 60_000;
 const US = /^[A-Z]{1,6}(?:[.-][A-Z])?$/;
-const isKorean = (t: string) => /\.(KS|KQ)$/i.test(t);
 
 type SortKey = "base" | "change" | "short" | "pc";
 const SORTS: { id: SortKey; label: string }[] = [
@@ -269,7 +268,7 @@ export default function Sectors() {
     onError: () => setPos((cur) => ({ ...cur, ...Object.fromEntries(usKey.split(",").filter((t) => !(t in cur)).map((t) => [t, null])) })),
   });
 
-  const korean = tickers.some(isKorean);
+  const korean = tickers.some(isKrxTicker);
   useEffect(() => {
     if (korean && credit === undefined) api.credit(30).then(setCredit, () => setCredit(null));
   }, [korean, credit]);

@@ -256,16 +256,22 @@ def test_guests_never_evict_the_owners_entries(monkeypatch):
 def test_routes_keep_another_accounts_reads_apart_from_the_owners(db_url):
     """#1320 over HTTP: the request view reaches the cache, so another signed-in account's read asks KIS itself
     instead of answering the owner's ``as_of``, and the owner's second read still hits."""
-    from tests.test_favorites import OTHER
+    from tests.test_favorites import OTHER, OWNER, PASSWORD
     rest = Rest()
     app = _app(db_url, stock_flow=ksf.KisStockFlow(rest, min_gap_sec=0))
     params = {"ticker": "005930.KS", "days": 1}
-    with _login(app) as owner:
-        assert owner.get("/api/stock/investors", params=params).json()["days"]
-        with _login(app, OTHER) as other:
-            assert other.get("/api/stock/investors", params=params).json()["days"]
-            assert other.get("/api/stock/investors", params=params).json()["days"]
-        assert owner.get("/api/stock/investors", params=params).json()["days"]
+
+    def switch(client, username):    # one client (one lifespan: the broker issuer lock), accounts in turn
+        client.post("/api/auth/logout")
+        assert client.post("/api/auth/login", json={"username": username, "password": PASSWORD}).status_code == 204
+
+    with _login(app) as client:
+        assert client.get("/api/stock/investors", params=params).json()["days"]
+        switch(client, OTHER)
+        assert client.get("/api/stock/investors", params=params).json()["days"]
+        assert client.get("/api/stock/investors", params=params).json()["days"]
+        switch(client, OWNER)
+        assert client.get("/api/stock/investors", params=params).json()["days"]
     assert [call[0] for call in rest.calls] == [ksi.DAILY_TR, ksi.DAILY_TR]
 
 

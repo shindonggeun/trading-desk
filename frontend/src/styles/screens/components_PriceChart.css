@@ -1,5 +1,10 @@
 /* #1236 components/PriceChart.tsx 에서만 쓰는 규칙 — styles.css 에서 옮겨 왔다(같은 순서). 이 화면 청크와 함께 받는다 */
 
+/* #1321 차트 카드 안 옆 칸(차트 읽기 340px · 내 체결 280px)은 창이 아니라 이 카드의 폭으로 정한다.
+   국장 종목 화면처럼 카드가 창보다 좁으면(옆에 탭 칸) 위아래로 쌓여 가격 차트가 찌그러지지 않는다.
+   1000px = 크게 보기(창 전체)에서 예전 창 1100px 기준과 거의 같은 자리 — 미국 종목 큰 차트는 배치가 그대로다 */
+.price-chart { container: price-chart / inline-size; }
+
 .trend-broken .trend-state { text-decoration: line-through; }
 
 .price-chart-head .chart-intervals .chip { white-space: nowrap; }
@@ -67,7 +72,7 @@
 
 .outlook-note strong { color: var(--text); }
 
-@media (min-width: 1100px) {
+@container price-chart (min-width: 1000px) {
   .chart-and-fills.has-fills { grid-template-columns: minmax(0, 1fr) 280px; }
 }
 
@@ -77,7 +82,7 @@
 
 .fills-scroll { max-height: 360px; overflow-y: auto; }
 
-@media (max-width: 1099px) {
+@container price-chart (max-width: 999.98px) {
   .fills-scroll { max-height: 240px; }
 }
 
@@ -101,7 +106,7 @@
 /* 틀은 내용 높이라 세로로는 늘거나 줄 일이 없고, 체결 표가 옆에 붙는 넓은 화면에서는 남은 폭을 채운다 */
 .price-chart-expanded .chart-and-fills > .price-chart-box { flex: 1 1 auto; min-width: 0; }
 
-@media (min-width: 1100px) {
+@container price-chart (min-width: 1000px) {
   .price-chart-expanded .chart-and-fills.has-fills { flex-direction: row; }
   .price-chart-expanded .chart-and-fills.has-fills > .fills-table { flex: 0 0 280px; max-height: var(--chart-h); overflow-y: auto; }
 }
@@ -253,9 +258,14 @@
 
 .read-mark.dim { opacity: 0.4; }
 
-@media (max-width: 1099px) {
+@container price-chart (max-width: 999.98px) {
   .chart-read-wrap.on { grid-template-columns: minmax(0, 1fr); }
-  .chart-read-wrap.on > .chart-read { order: -1; max-height: none; }
+  .chart-read-wrap.on > .chart-read { max-height: none; }
+}
+
+/* 좁은 화면(휴대폰 · 태블릿)은 예전처럼 읽기 칸을 차트 위로. 넓은 창에서 카드만 좁으면(국장 종목) 차트 아래에 둔다 */
+@media (max-width: 1099px) {
+  .chart-read-wrap.on > .chart-read { order: -1; }
 }
 
 /* 큰 차트(전체 화면)에서는 설명 칸과 함께 남은 높이를 채운다 */
@@ -265,7 +275,7 @@
 
 .price-chart-expanded .chart-read-wrap.on > .chart-read { max-height: var(--chart-h); }
 
-@media (max-width: 1099px) {
+@container price-chart (max-width: 999.98px) {
   .price-chart-expanded .chart-read-wrap.on { display: flex; flex-direction: column; align-items: stretch; }
   .price-chart-expanded .chart-read-wrap.on > .chart-read { flex: none; max-height: 40vh; }
   .price-chart-expanded .chart-read-wrap.on > .chart-and-fills { flex: none; }

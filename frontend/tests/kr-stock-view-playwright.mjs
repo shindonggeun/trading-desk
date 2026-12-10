@@ -2,6 +2,7 @@
 // 장중(수 10:00 KST): 실시간 현재가 · 정규장 배지 · 차트 · 투자자 동향 · 시간대별.
 // 주말(토 11:00 KST): 같은 화면이 추정가 · 휴장 배지 · 원천 배지로, 시간대별은 직전 거래일.
 // 원천 실패: 투자자 · 추정이 503 이어도 차트는 그려지고 비는 구역에 이유. 390 · 1440 모두.
+// #1321 차트 읽기 · 내 체결 픽스처: 1440 에서 탭 칸이 옆이어도 가격 캔버스가 600px 이상, 보조 칸은 차트 아래. 크게 보기는 옆 칸.
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -30,6 +31,13 @@ function days(n) {
       institution: { qty: s(30_000), amount: null } };
   });
 }
+// #1321 차트 읽기 칸 · 내 체결 표가 실제로 그려지게 — 둘 다 차트 카드 안 보조 칸이라 가격 차트 폭을 나눠 쓴다
+const chartRead = { ticker: TICKER, generated_at: "2026-12-02T00:50:00Z", conflicts: [], summary: "일봉 상승 추세 · 위 저항 71,500", note: "",
+  timeframes: [{ timeframe: "1d", price: 70_950, as_of: "2026-12-01",
+    levels: { above: [{ price: 71_500, name: "합성 저항", distance_pct: 0.8 }], below: [{ price: 69_000, name: "합성 지지", distance_pct: -2.7 }] } }] };
+const fill = (day, side, price) => ({ order_id: `fx-${day}`, symbol: "005930", ticker: TICKER, name: "삼성전자", side, quantity: 10, price, fee: 0,
+  currency: "KRW", filled_at: `2026-11-${day}T01:00:00Z`, plan: null, alignment: "no_plan", entry_gap_pct: null, outcome: null, realized: null });
+const review = { supported: true, source: "fixture", fills: [fill(10, "BUY", 70_400), fill(20, "SELL", 70_900)], summary: null, errors: [] };
 const slots = [{ time: "09:30", foreign: 120_000, institution: -40_000 }, { time: "10:00", foreign: 310_000, institution: -20_000 }];
 
 async function scene(width, name, { failSources = false, nameless = false } = {}) {
@@ -74,6 +82,11 @@ async function scene(width, name, { failSources = false, nameless = false } = {}
       });
       return route.fulfill({ json: { ticker: TICKER, interval, source: "kis", fetched_at: fetched, bars } });
     }
+    if (p === "/api/chart-read") return route.fulfill({ json: chartRead });
+    if (p === "/api/review") {
+      assert.equal(url.searchParams.get("ticker"), TICKER);
+      return route.fulfill({ json: review });
+    }
     if (p === "/api/runs") return route.fulfill({ json: { items: [], total: 0 } });
     return route.fulfill({ status: 503, json: { detail: "fixture unavailable" } });
   });
@@ -85,6 +98,10 @@ async function scene(width, name, { failSources = false, nameless = false } = {}
   await page.locator(".price-chart canvas").first().waitFor({ timeout: 15_000 });
   return { page, head, errors };
 }
+
+// 가격 패널 캔버스(차트 상자 안 가장 넓은 캔버스)의 폭
+const priceCanvasWidth = (page) => page.locator(".price-chart-box canvas").evaluateAll(
+  (cs) => Math.round(Math.max(0, ...cs.map((c) => c.getBoundingClientRect().width))));
 
 const order = async (page, selectors) => {
   const ys = [];
@@ -119,12 +136,32 @@ try {
         const chart = await page.locator(".price-chart").boundingBox();
         const sideBox = await page.locator(".krs-side").boundingBox();
         assert.ok(sideBox.x > chart.x + chart.width - 1 && Math.abs(sideBox.y - chart.y) < 4, "1440: 탭은 차트 옆");
+        // #1321 탭 칸이 옆에 있어 차트 카드가 좁으면 카드 안 보조 칸(체결 표 · 차트 읽기)은 차트 아래로 — 가격 차트가 찌그러지지 않는다
+        const read = page.locator(".chart-read");
+        const fillsTable = page.locator(".fills-table");
+        await read.waitFor();
+        await fillsTable.getByText("내 체결 2건").waitFor();
+        assert.ok(await priceCanvasWidth(page) >= 600, `1440: 가격 캔버스 폭 ${await priceCanvasWidth(page)}px`);
+        const box = await page.locator(".price-chart-box").boundingBox();
+        for (const [label, loc] of [["체결 표", fillsTable], ["차트 읽기", read]]) {
+          const b = await loc.boundingBox();
+          assert.ok(b.y >= box.y + box.height - 1, `1440: ${label}는 차트 아래`);
+        }
       }
       if (shotDir) await page.screenshot({ path: `${shotDir}/kr-open-${width}.png`, fullPage: width === 390 });
       // 크게 보기: 차트만 화면을 채우고, 닫으면(Esc) 이 화면 그대로(주소 · 머리줄)
       const hash = await page.evaluate(() => location.hash);
       await page.getByRole("button", { name: "차트 크게 보기" }).click();
       await page.locator(".price-chart-expanded").waitFor();
+      if (width === 1440) {
+        // 크게 보기는 창 전체 폭이라 미국 종목 큰 차트처럼 차트 읽기 · 체결 표가 옆 칸으로 돌아간다
+        await page.waitForFunction(() => {
+          const box = document.querySelector(".price-chart-expanded .price-chart-box")?.getBoundingClientRect();
+          const read = document.querySelector(".price-chart-expanded .chart-read")?.getBoundingClientRect();
+          return box && read && read.x >= box.right - 1 && Math.abs(read.y - box.y) < 40;
+        });
+        assert.ok(await priceCanvasWidth(page) >= 600, "1440 크게 보기: 가격 캔버스 폭");
+      }
       await page.keyboard.press("Escape");
       await page.locator(".price-chart-expanded").waitFor({ state: "detached" });
       assert.equal(await page.evaluate(() => location.hash), hash);

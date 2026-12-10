@@ -116,6 +116,10 @@ _YAHOO_INTERVAL = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m", "60m": "6
 _MINUTES = {"5m": 5, "15m": 15, "30m": 30, "60m": 60, "120m": 120, "240m": 240}
 # How far back Yahoo keeps intraday bars; the chart says "최근 N일만" when a request runs past it.
 HISTORY_LIMIT_DAYS = {"1m": 7, "5m": 60, "15m": 60, "30m": 60, "60m": 730, "120m": 730, "240m": 730}
+# #1372 the Yahoo daily bars a KRX minute chart's closing buckets come from (_close_krx), read beside its minutes
+# (the days they span are not known yet) and one read per ticker at a time whatever its timeframe: wide enough for
+# the longest minute window Yahoo keeps (730 days of 60m bars: ~520 trading days). One request whatever its count
+KRX_CLOSE_DAILY = math.ceil(max(HISTORY_LIMIT_DAYS[i] for i in _MINUTES) * 5 / 7) + 5
 # Short bars move, long ones barely do: cache each for about as long as it stays useful.
 _CANDLE_TTL = {"1m": CANDLE_TTL_SEC, "5m": CANDLE_TTL_SEC, "15m": 60.0, "30m": 60.0, "60m": 120.0, "120m": 120.0,
                "240m": 300.0, "1d": CANDLE_TTL_SEC, "1w": 300.0, "1M": 3600.0, "1y": 3600.0}
@@ -452,6 +456,7 @@ class PriceSource:
         # asks between the two counts take that answer until then instead of asking the source each time
         self._empty: dict[tuple, tuple[float, int, int, dict]] = {}
         self._quote_reads = Flights()     # #858 the bottom zone, the playbooks and the board asking one ticker at once
+        self._close_reads = Flights()     # #1372 a KRX ticker's closing-bucket daily bars, its minute charts at once
         self._refresh_gate: asyncio.Semaphore | None = None    # #858 background reads of stale bars, per loop
         self._refresh_loop: asyncio.AbstractEventLoop | None = None
         self._queued: set[asyncio.Future] = set()     # background reads still waiting for the gate
@@ -843,12 +848,19 @@ class PriceSource:
         except Exception as exc:  # noqa: BLE001
             if not isinstance(exc, NotImplementedError):   # the type only: a provider's message can carry its reply
                 log.info("broker candles for %s failed, using Yahoo: %s", ticker, type(exc).__name__)
-            bars = await _source_read(self._yahoo_candles, ticker, interval, fetch)
+            # #1372 a KRX minute chart's closing buckets (Yahoo's daily bars) and late tail (the 1-minute bars) do not
+            # wait for its minutes: all three are read at once - one wait on the sources, not three in a row
+            tail = self._krx_tail_reads(ticker) if interval in _MINUTES and is_krx(ticker) else None
+            try:
+                bars = await _source_read(self._yahoo_candles, ticker, interval, fetch)
+            except BaseException:
+                for read in tail or ():
+                    read.cancel()          # this caller's waits only: a shared read goes on for the others
+                raise
             source = "yahoo"
-            if interval in _MINUTES and is_krx(ticker):
-                if interval != "1m":
-                    bars = await self._close_krx(ticker, interval, bars)
-                bars, source = await self._fill_krx(ticker, interval, bars)
+            if tail is not None:
+                bars = await self._close_krx(ticker, interval, bars, tail[0])
+                bars, source = await self._fill_krx(ticker, interval, bars, tail[1])
         if len(bars) * (len(indicators) + 1) >= COMPUTE_MIN_CELLS:
             rows = await pools.run(pools.COMPUTE, _rows, bars, indicators)
         else:
@@ -894,30 +906,49 @@ class PriceSource:
             self._quiet = {k: until for k, until in self._quiet.items() if until > now}
         self._quiet[key] = now + CANDLES_EMPTY_RETRY_SEC
 
-    async def _close_krx(self, ticker: str, interval: str, bars: list[Bar]) -> list[Bar]:
-        """Each finished day's 15:00 - 15:30 bucket from Yahoo's daily bars (close_tail) - Yahoo,
-        not the broker, so the volume left over is counted the same way as the minutes'."""
-        if not bars:
-            return bars
-        span = len({_at(b.at).astimezone(KST).date() for b in bars})
+    def _krx_tail_reads(self, ticker: str) -> tuple[asyncio.Future, asyncio.Future]:
+        """#1372 a KRX minute chart's two reads beside its minutes, started now: the closing buckets' Yahoo daily
+        bars (KRX_CLOSE_DAILY, one read per ticker at a time - _close_reads) and the late tail's 1-minute bars
+        (``candles``: its single flight and cache). Each a task of this caller's own: cancelling one leaves the
+        shared read to the others."""
+        daily = asyncio.ensure_future(self._close_reads.run(
+            ticker, lambda: _source_read(self._yahoo_candles, ticker, "1d", KRX_CLOSE_DAILY)))
+        recent = asyncio.ensure_future(self._recent_minutes(ticker))
+        for read in (daily, recent):
+            read.add_done_callback(_retrieved)          # a read nobody ends up waiting for (no minute bars)
+        return daily, recent
+
+    async def _recent_minutes(self, ticker: str) -> dict:
+        token = _FILLING.set(True)               # #689 a chart's tail: not a read that keeps the 1m collected
         try:
-            daily = await _source_read(self._yahoo_candles, ticker, "1d", span + 5)
+            return await self.candles(ticker, "1m", BROKER_MAX_COUNT)
+        finally:
+            _FILLING.reset(token)
+
+    async def _close_krx(self, ticker: str, interval: str, bars: list[Bar], read: asyncio.Future) -> list[Bar]:
+        """Each finished day's 15:00 - 15:30 bucket from Yahoo's daily bars (close_tail; ``read``, started beside
+        the minutes - _krx_tail_reads) - Yahoo, not the broker, so the volume left over is counted the same way as
+        the minutes'."""
+        if not bars:
+            read.cancel()
+            return bars
+        try:
+            daily = await read
         except Exception as exc:  # noqa: BLE001 - the minutes still stand
             log.info("daily bars for %s failed, no closing bucket: %s", ticker, exc)
             return bars
         return close_tail(bars, daily, _MINUTES[interval], datetime.now(UTC))
 
-    async def _fill_krx(self, ticker: str, interval: str, bars: list[Bar]) -> tuple[list[Bar], str]:
+    async def _fill_krx(self, ticker: str, interval: str, bars: list[Bar], read: asyncio.Future
+                        ) -> tuple[list[Bar], str]:
         """KRX minute bars from Yahoo, their late tail replaced by the broker's 1-minute bars
-        (#379) - the live chart folds its stream into the same buckets. Yahoo alone on a miss."""
-        token = _FILLING.set(True)               # #689 a chart's tail: not a read that keeps the 1m collected
+        (#379; ``read``, started beside the minutes - _krx_tail_reads) - the live chart folds its stream into the
+        same buckets. Yahoo alone on a miss."""
         try:
-            recent = await self.candles(ticker, "1m", BROKER_MAX_COUNT)
+            recent = await read
         except Exception as exc:  # noqa: BLE001 - the history still stands
             log.info("recent 1m for %s failed, Yahoo only: %s", ticker, exc)
             return bars, "yahoo"
-        finally:
-            _FILLING.reset(token)
         if recent["source"] != self.broker.name:
             return bars, "yahoo"                 # Yahoo's own 1m lags just the same
         filled = fill_recent(bars, [Bar(**b) for b in recent["bars"]], _MINUTES[interval])
@@ -1004,6 +1035,12 @@ class ViewPrices:
 
         picked.__name__ = name
         return picked
+
+
+def _retrieved(task: asyncio.Future) -> None:
+    """A done callback: the task's failure is retrieved (no "never retrieved" warning when nobody awaits it)."""
+    if not task.cancelled():
+        task.exception()
 
 
 def family_key(ticker: str, interval: str, count: int, indicators: tuple[str, ...] = ()) -> tuple:

@@ -276,3 +276,45 @@ def test_the_caches_say_whether_they_would_answer_without_reading():
     sr._CACHE.local.put(("^KS11", None, h.id), {"levels": []}, 60.0)
     assert sr.held("^KS11") and not sr.held("^KS11", horizon="intraday")
     sr._CACHE.clear()
+
+
+def test_a_failing_source_is_asked_once_a_family_even_with_the_read_ahead(db_url, monkeypatch):
+    """#858 review: Yahoo raising for every read - the read-ahead's failed read answers the item that asks after it
+    (desk.prices.FAILED_READS) instead of a second read: 16 reads for 8 tickers' daily and weekly bars, as before."""
+    monkeypatch.setattr(api, "BATCH_PARALLEL", 1)
+    origin = _Origin(30)
+
+    def failing(ticker, interval, count):
+        origin.yahoo_candles(ticker, interval, count)        # counted
+        raise RuntimeError("fake Yahoo down")
+
+    async def check():
+        prices = PriceSource(_Broker(origin), yahoo_quote=origin.yahoo_quote, yahoo_candles=failing)
+        app = api.create_app(Settings(database_url=db_url, fake_runs=True), prices=prices)
+        engine = make_engine(db_url)
+        try:
+            Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+        finally:
+            engine.dispose()
+        async with _logged_in(app) as client:
+            got = await client.get("/api/batch/levels", params={"tickers": ",".join(BOARD8)})
+            assert {item["error"] for item in got.json()["items"].values()} == {503}
+
+    asyncio.run(check())
+    assert origin.calls["yahoo_candles"] == 2 * len(BOARD8)
+
+
+def test_the_playbooks_read_ahead_takes_the_toss_daily_gate(db_url, monkeypatch):
+    """#858 review: the read-ahead's broker-lane daily bars wait for the batch's Toss daily gate: with it and the
+    playbooks' own gate at one, Toss reads at most two at once (an item's own read and one read ahead), never four."""
+    monkeypatch.setattr(api, "BATCH_PARALLEL_TOSS_DAILY", 1)
+    monkeypatch.setattr(api, "BATCH_PARALLEL", 1)
+    origin = _Origin(30)
+
+    async def check():
+        async with _logged_in(_app(db_url, origin)) as client:
+            got = await client.get("/api/batch/playbooks", params={"tickers": "AAPL,MSFT,NVDA,AMZN"})
+            assert got.status_code == 200
+
+    asyncio.run(check())
+    assert origin.calls["broker_candles"] == 4 and origin.broker_candles_peak <= 2

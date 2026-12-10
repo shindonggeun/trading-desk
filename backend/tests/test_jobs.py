@@ -350,3 +350,88 @@ def test_every_looped_job_has_a_limit():
     looped = {name for name, _l, _s, parent, _r in roles.JOBS if parent is None and name not in own_loops}
     assert looped == set(jobs_mod.LIMITS)
     assert all(60 <= limit.sec <= 3600 for limit in jobs_mod.LIMITS.values())
+
+
+def test_a_pass_left_to_finish_that_then_fails_counts_once_and_keeps_the_timeout():
+    async def step() -> float:
+        await asyncio.sleep(0.1)
+        raise RuntimeError("late")
+
+    async def main():
+        jobs = Jobs()
+        jobs.add("watch", "데모", "test")
+        task = jobs.spawn("watch", jobs.run_forever("watch", step, retry=60.0,
+                                                    limit=jobs_mod.Limit(0.02, cancel=False)))
+        j = jobs.get("watch")
+        await _until(lambda: not j.running and j.next_due is not None)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return j
+
+    j = asyncio.run(main())
+    assert j.errors == 1 and j.last_error == "timed out after 0s"
+
+
+def test_a_cut_inside_a_part_marks_the_part_and_its_parent():
+    async def main():
+        jobs = Jobs()
+        jobs.add("calendar", "일정", "x")
+        jobs.add("earnings", "실적", "x", parent="calendar")
+
+        async def step() -> float:
+            with jobs.part("earnings", "earnings failed"):
+                await asyncio.sleep(3600)
+            return 60.0
+
+        task = jobs.spawn("calendar", jobs.run_forever("calendar", step, retry=60.0, limit=jobs_mod.Limit(0.02)))
+        await _until(lambda: jobs.get("calendar").next_due is not None)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return {s["name"]: s for s in jobs.status()}
+
+    rows = asyncio.run(main())
+    assert rows["calendar"]["state"] == rows["earnings"]["state"] == "error"
+    assert rows["calendar"]["last_error"] == "timed out after 0s" and rows["earnings"]["last_error"] == "cancelled"
+
+
+def test_shutdown_during_a_timed_pass_waits_for_it_to_end():
+    cleaned = []
+
+    async def step() -> float:
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            await asyncio.sleep(0.02)              # its own cleanup, after the cancel
+            cleaned.append(1)
+        return 0.0
+
+    async def main():
+        jobs = Jobs()
+        jobs.add("demo", "데모", "test")
+        task = jobs.spawn("demo", jobs.run_forever("demo", step, retry=0.0, limit=jobs_mod.Limit(60)))
+        await _until(lambda: jobs.get("demo").running)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert cleaned == [1]                      # the loop ended only once the pass had
+
+    asyncio.run(main())
+
+
+def test_a_job_takes_its_limit_from_the_table_by_name():
+    async def step() -> float:
+        return 0.0
+
+    async def main():
+        jobs = Jobs()
+        jobs.add("krx", "KRX", "x")
+        task = jobs.spawn("krx", jobs.run_forever("krx", step, retry=0.0))
+        await _until(lambda: jobs.get("krx").runs >= 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return jobs.get("krx").limit
+
+    assert asyncio.run(main()) == jobs_mod.LIMITS["krx"].sec

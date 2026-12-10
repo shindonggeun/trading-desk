@@ -70,7 +70,9 @@ LIMITS: dict[str, Limit] = {
     "line_signals": Limit(180),
     "sector_movers": Limit(300),
     "holding_watch": Limit(180),
-    "btc_liquidations": Limit(120),     # the sockets are their own tasks: only the flush is timed
+    # the flush reads the counts, writes them and only then takes them off: a cut flush thread runs on, and the
+    # next pass's flush would write the same counts again (the sockets are their own tasks, untimed)
+    "btc_liquidations": Limit(120, _WATCH),
     "credit": Limit(600),
     # the news digest reads the headlines under the ChatGPT slot in a worker thread: a cancel would free the
     # slot while the model call goes on (a run could start beside it) and let the next pass start a second one
@@ -117,6 +119,7 @@ class Job:
     note: dict | None = None      # #674 what the last pass judged on (a job's own words, e.g. its source)
     limit: float | None = None    # #1307 how long one pass may run (run_forever's Limit)
     _failed_in_pass: bool = field(default=False, init=False, repr=False)
+    _timed_out: bool = field(default=False, init=False, repr=False)     # this pass ran past its limit
     _last_outcome_failed: bool = field(default=False, init=False, repr=False)
     _own_schedule: bool = field(default=False, init=False, repr=False)
 
@@ -183,6 +186,9 @@ class Jobs:
         except Exception as exc:
             log.exception(failed)
             job.fail(self.clock(), exc)
+        except asyncio.CancelledError:
+            job.fail(self.clock(), "cancelled")    # #1307 cut at its pass's limit: the source that hung shows
+            raise
         else:
             if not job._failed_in_pass:
                 job.ok(self.clock())
@@ -202,7 +208,7 @@ class Jobs:
             job.runs += 1
             job.last_run = at
             job.running = True
-            job._failed_in_pass = False
+            job._failed_in_pass = job._timed_out = False
             try:
                 delay = await self._pass(job, step, limit)
             except asyncio.CancelledError:
@@ -211,7 +217,8 @@ class Jobs:
                 delay = retry() if callable(retry) else retry
             except Exception as exc:
                 log.exception(failed or f"{name} failed")
-                job.fail(self.clock(), exc)
+                if not job._timed_out:     # a pass past its limit is already one failure ("timed out")
+                    job.fail(self.clock(), exc)
                 delay = retry() if callable(retry) else retry
             else:
                 if not job._failed_in_pass:
@@ -239,6 +246,7 @@ class Jobs:
             if done:
                 return task.result()
             job.fail(self.clock(), f"timed out after {limit.sec:.0f}s")
+            job._timed_out = True
             if limit.cancel:
                 log.error("%s: a pass ran past its %.0fs limit - cancelled, the next one runs after the retry wait",
                           job.name, limit.sec)
@@ -248,7 +256,10 @@ class Jobs:
                           job.name, limit.sec)
             await asyncio.wait({task})
         except asyncio.CancelledError:
-            task.cancel()                  # shutting down: the pass goes with the loop
+            task.cancel()                  # shutting down: the pass goes with the loop, once it has ended
+            await asyncio.wait({task})
+            if not task.cancelled() and task.exception() is not None:
+                log.warning("%s: a pass ended at shutdown: %s", job.name, type(task.exception()).__name__)
             raise
         if task.cancelled():
             raise _Cut

@@ -487,3 +487,20 @@ def test_a_guests_yahoo_reads_take_a_few_source_threads_and_the_owners_all_it_ha
 
     assert asyncio.run(run(True, 12)) == prices.GUEST_YAHOO_PARALLEL
     assert asyncio.run(run(False, 8)) == 8
+
+
+def test_a_held_oscillator_view_is_read_from_the_views_memory_alone():
+    """#1335 review: /api/oscillator answers a guest's held view before waiting for DERIVED - ``cached_view`` reads
+    the view's memory only, and only a view whose every reading is held."""
+    oscillator._CACHE.clear()
+    try:
+        oscillator._CACHE.put(("NVDA", "1d"), {"zone": "hot"})       # the owner's
+        with _guest():
+            assert oscillator.cached_view("NVDA") is None              # not the owner's
+            oscillator._CACHE.put(("NVDA", "1d"), {"zone": "guest"})
+            assert oscillator.cached_view("nvda")["own"] == {"zone": "guest"}
+            assert oscillator.cached_view("NVDL") is None              # its underlying's reading too, or nothing
+        assert oscillator.cached_view("NVDA") == {"ticker": "NVDA", "interval": "1d", "own": {"zone": "hot"},
+                                                  "underlying": None}
+    finally:
+        oscillator._CACHE.clear()

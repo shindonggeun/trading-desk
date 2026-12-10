@@ -3,13 +3,14 @@ import { useState } from "react";
 import { api, ApiError } from "../api";
 import { time } from "../format";
 import {
-  DEFAULT_WINDOW, failureText, gapWarning, isLiqWindow, LIQ_WINDOWS, type LiqView, type LiqWindow, pctText,
-  ratioSentence, readLiquidations, sourceLine, usdShort, WINDOW_KO,
+  DEFAULT_WINDOW, failureText, gapWarning, isLiqWindow, LIQ_WINDOWS, type LiqView, type LiqWindow, noCoverageText,
+  pctText, ratioSentence, readLiquidations, sourceLine, usdShort, WINDOW_KO,
 } from "../liquidations";
 import { usePoll } from "../poll";
 
 // #1269 비트코인 강제 청산 카드 4개(총 청산 · 롱 청산 · 숏 청산 · 롱/숏 비중) — 공포지수 띠 아래, 화면에 보일 때 받는다(부모가 WhenVisible).
 // 롱 청산 = 초록, 숏 청산 = 빨강(토스증권 화면과 같은 뜻). 이 앱의 시세 등락색(빨강 오름 · 파랑 내림)과 다르므로 범례를 둔다.
+// #1322 모든 거래소가 창 전체 수집 끊김이면 $0 카드 대신 "집계할 수 없음" 사유를, 일부만 끊겼으면 어느 거래소인지 밝힌다.
 
 const REFRESH_MS = 60_000;
 const WINDOW_KEY = "desk.liquidations.window";
@@ -53,7 +54,7 @@ export default function LiquidationPanel() {
           ))}
         </div>
       </div>
-      {view ? <LiqCards v={view} win={win} /> : (
+      {view?.noCoverage ? <LiqNoCoverage v={view} win={win} /> : view ? <LiqCards v={view} win={win} /> : (
         <p className={`liq-empty muted small${fail?.pending ? " liq-pending" : ""}`} role="status">
           {fail ? fail.text : view === null ? "청산 응답의 모양을 읽지 못했습니다 — 서버 계약을 확인해 주세요." : "청산 집계를 불러오는 중…"}
         </p>
@@ -65,8 +66,29 @@ export default function LiquidationPanel() {
   );
 }
 
+function asOfText(v: LiqView): string {
+  return v.asOf ? ` · ${time(v.asOf)} 기준` : "";
+}
+
+/** 수집 기록이 창 전체에 없음 — 금액 · 비중을 그리지 않는다(0 으로 읽히지 않게) */
+function LiqNoCoverage({ v, win }: { v: LiqView; win: LiqWindow }) {
+  const t = noCoverageText(WINDOW_KO[win]);
+  return (
+    <>
+      <div className="liq-nocov" role="status" data-liq="no-coverage">
+        <span className="liq-nocov-tag">집계 불가</span>
+        <p className="liq-nocov-title">{t.title}</p>
+        <p className="liq-nocov-detail muted small">{t.detail}</p>
+      </div>
+      <p className="liq-source muted small">
+        <span data-liq="source">{sourceLine(v.sources, v.missing)}{asOfText(v)}</span>
+      </p>
+    </>
+  );
+}
+
 function LiqCards({ v, win }: { v: LiqView; win: LiqWindow }) {
-  const warn = gapWarning(v.gaps);
+  const warn = gapWarning(v.gaps, v.windowMinutes);
   const longW = v.longPct ?? 0;
   const shortW = v.shortPct ?? 0;
   const empty = v.longPct == null;
@@ -101,11 +123,11 @@ function LiqCards({ v, win }: { v: LiqView; win: LiqWindow }) {
           <span className="liq-sentence" data-liq="sentence">{ratioSentence(v)}</span>
         </div>
       </div>
-      {warn && <p className="liq-warn small" role="status">{warn}</p>}
+      {warn && <p className="liq-warn small" role="status" data-liq="gap">{warn}</p>}
       <p className="liq-source muted small">
         <span className="liq-legend"><i className="liq-dot liq-dot-long" aria-hidden="true" />롱 청산
           <i className="liq-dot liq-dot-short" aria-hidden="true" />숏 청산 <span>(시세 등락색과 다름)</span></span>
-        <span data-liq="source">{sourceLine(v.sources)}{v.asOf ? ` · ${time(v.asOf)} 기준` : ""}</span>
+        <span data-liq="source">{sourceLine(v.sources, v.missing)}{asOfText(v)}</span>
       </p>
     </>
   );

@@ -58,5 +58,12 @@
 .liq-source { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; margin: 6px 0 0; }
 .liq-legend { display: inline-flex; align-items: center; gap: 5px; }
 .liq-legend .liq-dot-short { margin-left: 6px; }
+/* #1322 수집 기록 없음: 금액 카드 자리를 같은 높이감의 점선 칸 하나로 — 값이 아니라 사유라는 것을 모양으로도 */
+.liq-nocov { display: grid; gap: 3px; justify-items: start; padding: 12px 14px; border-radius: var(--radius-s);
+  background: var(--surface-2); border: 1px dashed var(--border); }
+.liq-nocov-tag { padding: 1px 7px; border-radius: 999px; font-size: var(--fs-xs); font-weight: 650; color: var(--text);
+  background: color-mix(in srgb, #e8c547 22%, transparent); }
+.liq-nocov-title { margin: 2px 0 0; font-size: var(--fs-s); font-weight: 650; color: var(--text); }
+.liq-nocov-detail { margin: 0; }
 .liq-empty { margin: 4px 0; padding: 12px; border-radius: var(--radius-s); background: var(--surface-2); }
 .liq-note { margin: 6px 0 0; }

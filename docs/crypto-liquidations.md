@@ -46,3 +46,9 @@
 - `coverage.gap_minutes` = 거래소별 끊긴 분의 **최댓값**, 거래소별은 `gap_minutes_by_exchange`. 수집을 막 시작했거나 collector 가 꺼져 있으면 창 전체(`window_minutes`)가 끊김으로 나온다.
 - `as_of` 는 UTC 분 단위, 아직 열린 현재 분을 포함하는 `window_minutes` 개 분 버킷을 합친다.
 - `sources` 는 항상 합친 거래소 3개 전체(응답 값에 쓰인 것과 같다). 한 원천이 죽어도 나머지로 응답한다.
+
+## 화면이 커버리지를 읽는 법 (#1322, `frontend/src/liquidations.ts`)
+
+- 거래소별 끊김은 `coverage.gap_minutes_by_exchange` 를 먼저, 없으면 `by_exchange[].gap_minutes`, 그것도 없으면 `coverage.gap_minutes`(거래소 모름)를 읽는다.
+- 출처 **모든** 거래소가 창 전체(`window_minutes`) 끊김이고 합계가 0 이면 금액 · 비중 카드 대신 "집계할 수 없음" 사유를 보인다(청산 0 이 아니다).
+- 일부 거래소만 창 전체 끊김이면 값은 보이고, 경고에 거래소별 분(`바이낸스 240분(구간 전체)`)을, 출처 줄에 그 거래소를 합계에서 빼 "수집 없음"으로 적는다.

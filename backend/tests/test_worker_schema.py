@@ -128,3 +128,17 @@ def test_connection_error_does_not_render_the_db_url_or_driver_message(monkeypat
     rendered = "".join(traceback.format_exception(caught.value))
     assert "password-test" not in rendered
     assert "driver-detail-test" not in rendered
+
+
+def test_only_the_processes_that_make_runs_import_the_analysis_graph_ahead(db_url, monkeypatch):
+    # #1337 all and analyst run the analyses (the graph is theirs to import); api only queues them, the
+    # collector never sees one, and scripted runs never touch the graph
+    asked: list[tuple[str, ...]] = []
+    monkeypatch.setattr(api, "_preload", asked.append)
+    for role, fake in (("api", False), ("collector", False), ("analyst", False), ("all", False), ("all", True)):
+        settings = Settings(database_url=db_url, role=role, fake_runs=fake, macro_interval_sec=0)
+        with TestClient(api.create_app(settings, runner=make_fake_runner(0))) as client:
+            assert client.get("/api/health").status_code == 200
+        names = asked.pop()
+        assert set(api.FREEZE_PRELOAD) <= set(names)
+        assert (set(api.FREEZE_PRELOAD_RUNS) <= set(names)) is (role in ("all", "analyst") and not fake), role

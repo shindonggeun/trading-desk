@@ -7,7 +7,7 @@ prewarm, the collector) - keeps the memory and the shared tier as before."""
 
 import asyncio
 import threading
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 
 import fakeredis
@@ -209,7 +209,8 @@ def test_a_guest_never_waits_on_the_owners_gap_read():
     assert started.wait(5)
     try:
         with _guest():
-            assert gap_fill.read(lambda t: series(), "IWM")["ticker"] == "IWM"   # not behind the owner's lock
+            assert gap_fill.read(lambda t: series(), "IWM")["ticker"] == "IWM"
+        assert not release.is_set() and owner.is_alive()     # answered while the owner's read still held its lock
     finally:
         release.set()
         owner.join(5)
@@ -254,10 +255,34 @@ def test_a_projection_the_owner_built_is_no_guests_hit():
     owner, guest = asyncio.run(run())
     assert built == [False, True] and owner["ticker"] == guest["ticker"] == "NVDA"
     assert projections.held("NVDA", "swing", 300.0)
-    guest_entry = projections._cache.entry((view.GUEST_KEY, "NVDA", "swing"))
-    assert guest_entry is not None
-    assert projections._cache._items[(view.GUEST_KEY, "NVDA", "swing")][1] - \
-        projections._cache._items[(view.GUEST_KEY, "NVDA", "swing")][0] <= sc.GUEST_TTL_SEC
+    assert projections._cache.entry((view.GUEST_KEY, "NVDA", "swing")) is None    # not in the owner's memory
+    assert projections._guest.entry((view.GUEST_KEY, "NVDA", "swing")) is not None
+    assert projections._guest.ttl <= sc.GUEST_TTL_SEC
+
+
+def test_guest_projections_never_evict_the_owners_nor_call_the_model():
+    noted = []
+    projections = Projections(note_fn=lambda prompt: noted.append(prompt) or None)
+
+    async def levels():
+        return sr.compute(DAILY, WEEKLY)
+
+    async def bars_for(_levels):
+        return DAILY, "1d"
+
+    @asynccontextmanager
+    async def slot():
+        yield True
+
+    async def run():
+        await _as(False, lambda: projections.get("NVDA", "swing", 300.0, levels, bars_for))
+        for i in range(300):
+            await _as(True, lambda i=i: projections.get(f"T{i}", "swing", 300.0, levels, bars_for, slot=slot))
+        await asyncio.gather(*projections._tasks)
+
+    asyncio.run(run())
+    assert projections.held("NVDA", "swing", 300.0) and len(projections._guest) == sc.GUEST_MAX
+    assert noted == []
 
 
 # ------------------------------------------------------------------ the NXT · KRX after-hours trades

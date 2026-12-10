@@ -25,7 +25,7 @@ import re
 from pathlib import Path
 
 from . import view
-from .shared_cache import GUEST_TTL_SEC
+from .shared_cache import GUEST_MAX, GUEST_TTL_SEC
 from .ttl_cache import TTLCache
 
 STEPS = {"1d": 20, "1w": 12, "60m": 35}        # bars ahead per timeframe
@@ -277,12 +277,16 @@ class Projections:
         self._note_fn = note_fn
         self._clock = clock or time.monotonic
         self._cache: TTLCache[tuple, dict] = TTLCache(CACHE_MAX, 24 * 3600, clock=lambda: self._clock())
+        # #1335 a guest request's projections in a memory of their own (GUEST_MAX, GUEST_TTL_SEC): they never
+        # evict the owner's
+        self._guest: TTLCache[tuple, dict] = TTLCache(GUEST_MAX, GUEST_TTL_SEC, clock=lambda: self._clock())
         self._tasks: set = set()
         self._refreshing: dict[tuple, object] = {}   # #858 one background build a key
 
     def held(self, ticker: str, horizon_id: str, ttl: float) -> bool:
         """#858 whether ``get`` with ``stale_ok`` would answer from the cache now (no levels, no bars read)."""
-        hit = self._cache.entry(view.scoped((ticker, horizon_id)))
+        key = view.scoped((ticker, horizon_id))
+        hit = self._memory(key).entry(key)
         return hit is not None and hit[0] < ttl * (1 + STALE_TTLS)
 
     async def get(self, ticker: str, horizon_id: str, ttl: float, levels, bars_for, slot=None,
@@ -298,7 +302,7 @@ class Projections:
         # #1335 a guest request's projection apart from the owner's (desk.view): a cached one (how fast it answers)
         # would tell another account which tickers the owner's chart projected lately
         key = view.scoped((ticker, horizon_id))
-        hit = self._cache.entry(key)               # each ask brings its own ttl
+        hit = self._memory(key).entry(key)         # each ask brings its own ttl
         if hit is not None and hit[0] < ttl:
             return dict(hit[1])
         if stale_ok and hit is not None and hit[0] < ttl * (1 + STALE_TTLS):
@@ -319,6 +323,9 @@ class Projections:
             return dict(hit[1])
         return dict(await self._build(key, ttl, levels, bars_for, slot))
 
+    def _memory(self, key: tuple) -> TTLCache:
+        return self._guest if key[0] == view.GUEST_KEY else self._cache
+
     async def _build(self, key: tuple, ttl: float, levels, bars_for, slot) -> dict:
         import asyncio
 
@@ -328,15 +335,15 @@ class Projections:
         out = await asyncio.to_thread(project, sr_result, frame, timeframe, sr_result.get("reference_price"))
         out = {**out, "ticker": ticker, "horizon": horizon_id, "note_pending": False,
                "fallback": sr_result.get("fallback")}
-        if self._note_fn and out["paths"] and slot is not None and ttl >= NOTE_MIN_TTL_SEC:
+        guest = key[0] == view.GUEST_KEY
+        # #1335 no model note for a guest's (a minute-long entry would call the owner's plan every minute)
+        if self._note_fn and out["paths"] and slot is not None and ttl >= NOTE_MIN_TTL_SEC and not guest:
             out["note_pending"] = True
             task = asyncio.create_task(self._fill(key, out, slot))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
-        life = ttl * (1 + STALE_TTLS)                 # kept past ``ttl`` for a stale_ok ask (#858)
-        if key[0] == view.GUEST_KEY:
-            life = min(life, GUEST_TTL_SEC)           # #1335 the guests' shared key: a minute, as TieredCache's
-        self._cache.put(key, out, life)
+        # kept past ``ttl`` for a stale_ok ask (#858); #1335 a guest's a minute at most (its memory's TTL)
+        self._memory(key).put(key, out, min(ttl * (1 + STALE_TTLS), GUEST_TTL_SEC) if guest else ttl * (1 + STALE_TTLS))
         return out
 
     async def _fill(self, key: tuple, out: dict, slot) -> None:

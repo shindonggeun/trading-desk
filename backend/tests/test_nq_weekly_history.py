@@ -109,3 +109,35 @@ def test_drop_inconsistent_turns_a_settlement_close_into_a_recorded_gap():
     assert result["coverage"]["missing_ranges"] == expected["coverage"]["missing_ranges"]
     assert result["horizons"] == expected["horizons"]
     assert result["edges"] == expected["edges"]
+
+
+def test_drop_inconsistent_keeps_strict_validation_and_forming_weeks():
+    cutoff = _scheduled_confirmation(LAST)
+    rows = _rows()[:LAST + 2]
+    assert history.report(rows, cutoff, _rules())["coverage"]["dropped_inconsistent_weeks"] == []
+
+    forming = [dict(row) for row in rows]
+    forming[-1]["close"] = forming[-1]["high"] + 1    # not yet confirmed: never validated, so never dropped
+    assert history.report(forming, cutoff, _rules(), drop_inconsistent=True) == history.report(forming, cutoff, _rules())
+
+    for field, value in (("high", 0), ("low", -1), ("open", float("nan"))):
+        malformed = [dict(row) for row in rows]
+        malformed[30][field] = value
+        with pytest.raises(ValueError, match="positive finite"):
+            history.report(malformed, cutoff, _rules(), drop_inconsistent=True)
+
+    duplicated = [dict(row) for row in rows]
+    duplicated.insert(31, {**duplicated[30], "close": duplicated[30]["high"] + 1})
+    with pytest.raises(ValueError, match="unique and in ascending order"):
+        history.report(duplicated, cutoff, _rules(), drop_inconsistent=True)
+
+
+def test_cli_passes_drop_inconsistent(tmp_path, monkeypatch, capsys):
+    rows = _rows()[:LAST + 2]
+    rows[47]["close"] = rows[47]["high"] + 1
+    path = tmp_path / "approved.json"
+    path.write_text(json.dumps(rows))
+    cutoff = _scheduled_confirmation(LAST)
+    monkeypatch.setattr(sys, "argv", ["history", str(path), "--as-of", cutoff.isoformat(), "--drop-inconsistent"])
+    history.main()
+    assert json.loads(capsys.readouterr().out)["coverage"]["dropped_inconsistent_weeks"] == [_monday(47).isoformat()]

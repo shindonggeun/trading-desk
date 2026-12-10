@@ -644,6 +644,7 @@ def test_guest_flights_and_entries_are_bounded_apart_from_the_owners(monkeypatch
     """#1334 guests' flights are GUEST_FLIGHTS on their own (the owner's still start) and the LRU bound is per view
     (a guest walking many stocks cannot evict the owner's)."""
     monkeypatch.setattr(ksf, "GUEST_FLIGHTS", 1)
+    monkeypatch.setattr(ksf, "MAX_FLIGHTS", 1)          # counted apart: a guest flight takes none of the owner's
     monkeypatch.setattr(ksf, "CACHE_LIMIT", 1)
 
     async def run():

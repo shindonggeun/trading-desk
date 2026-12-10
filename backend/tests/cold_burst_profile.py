@@ -184,7 +184,7 @@ class _Origin:
         self._yahoo("yahoo_quote")
         return self.bars(ticker, "1d", 1)[-1].close, "USD"
 
-    def yahoo_closes(self, ticker: str, session) -> list[tuple[date, float]]:
+    def yahoo_closes(self, ticker: str, session, period: str = "15d") -> list[tuple[date, float]]:
         # This fake replaces estimate._yahoo_rows, which normally takes the process permit.
         pools = getattr(api, "pools", None)
         with pools.yahoo_slot() if pools is not None else nullcontext():
@@ -426,6 +426,8 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, http: int = 5, la
                                    hl=Hyperliquid(http=hl, clock=clock))
                 estimate._CLOSES.clear()
                 estimate._CLOSES_FAILED.clear()
+                estimate._BETA_CLOSES.clear()         # #1318 the beta's longer bars
+                estimate._BETA_FAILED.clear()
                 sr._CACHE.clear()
                 playbook_live._CACHE.clear()
                 for built_one in built:

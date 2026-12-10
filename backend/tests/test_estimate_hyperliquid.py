@@ -237,3 +237,94 @@ def test_a_board_of_stocks_reads_hyperliquid_listing_once():
         assert await client.mark("xyz:SMSN", max_age=0.0) == 150.0      # the marks keep their own age
         assert len(hl.bodies) == 2
     asyncio.run(go())
+
+
+class _PeriodYahoo:
+    """#1318 yfinance as it answers: weekday daily bars over the asked ``period`` (``15d`` · ``6mo``) ending on
+    Friday 2026-11-06 - the index moves by MOVES, the stock by 1.2x that."""
+    def __init__(self):
+        self.asked: list[tuple[str, str]] = []
+
+    def __call__(self, ticker):
+        outer = self
+
+        class Ticker:
+            def history(self, period, interval, auto_adjust):
+                import pandas as pd
+                outer.asked.append((ticker, period))
+                assert interval == "1d"
+                span = int(period[:-2]) * 31 if period.endswith("mo") else int(period[:-1])
+                end = date(2026, 11, 6)
+                days = [d for d in (end - timedelta(days=i) for i in range(span)) if d.weekday() < 5][::-1]
+                moves = [MOVES[i % len(MOVES)] for i in range(len(days) - 1)]
+                if ticker != "069500.KS":
+                    moves = [1.2 * m for m in moves]
+                closes = [c for _d, c in _series(moves, 400.0 if ticker == "069500.KS" else 25000.0)]
+                return pd.DataFrame({"Close": closes},
+                                    index=pd.DatetimeIndex([str(d) for d in days]).tz_localize("Asia/Seoul"))
+        return Ticker()
+
+
+def test_default_daily_closes_give_a_beta_from_the_longer_bars(monkeypatch):
+    """#1318 the production path (no injected closes): the anchor's 15 days hold ~10 returns - no beta - so the
+    beta reads its own 6 months, once a day; the anchor still reads 15 days."""
+    import sys
+    import types
+
+    from desk import estimate
+
+    yahoo = _PeriodYahoo()
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=yahoo))
+    for cache in (estimate._CLOSES, estimate._CLOSES_FAILED, estimate._BETA_CLOSES, estimate._BETA_FAILED):
+        cache.clear()
+    try:
+        short = estimate.yahoo_daily_closes("010950.KS"), estimate.yahoo_daily_closes("069500.KS")
+        assert len(short[0]) < BETA_MIN_SAMPLES + 1 and index_beta(*short) is None      # the bug: 15 days only
+
+        http = httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(FakeBinance()))
+        hl = Hyperliquid(httpx.AsyncClient(base_url="https://hl.test", transport=httpx.MockTransport(
+            FakeHyperliquid())), clock=lambda: 0.0)
+        est = BinanceEstimator(http=http, now=lambda: SATURDAY, clock=lambda: 0.0, after_hours=None, hl=hl)
+        r = asyncio.run(est.estimate("010950.KS"))
+        assert r.method == "index_beta" and r.basis == "069500.KS"
+        assert r.multiple == pytest.approx(1.2, abs=0.01) and r.beta_samples == estimate.BETA_WINDOW
+        assert r.beta_window.endswith("~2026-11-06") and r.last_close_date == "2026-11-06"
+
+        again = BinanceEstimator(http=http, now=lambda: SATURDAY, clock=lambda: 0.0, after_hours=None, hl=hl)
+        asyncio.run(again.estimate("010950.KS"))                    # another estimator: the day's bars, no read
+        long_reads = [t for t, p in yahoo.asked if p == estimate.BETA_PERIOD]
+        assert sorted(long_reads) == ["010950.KS", "069500.KS"]
+        assert {p for _t, p in yahoo.asked} == {"15d", estimate.BETA_PERIOD}
+    finally:
+        for cache in (estimate._CLOSES, estimate._CLOSES_FAILED, estimate._BETA_CLOSES, estimate._BETA_FAILED):
+            cache.clear()
+
+
+def test_beta_closes_leave_out_an_empty_read_and_a_bar_still_trading(monkeypatch):
+    """#1318 an empty long read is not cached (asked again after the short backoff) and today's unfinished bar
+    is no close."""
+    import sys
+    import types
+
+    from desk import estimate
+
+    yahoo = _PeriodYahoo()
+    empty = types.SimpleNamespace(history=lambda **_k: __import__("pandas").DataFrame({"Close": []}))
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=lambda t: empty))
+    estimate._BETA_CLOSES.clear()
+    estimate._BETA_FAILED.clear()
+    try:
+        with pytest.raises(estimate.YahooEmpty):
+            estimate.yahoo_beta_closes("010950.KS")
+        monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=yahoo))
+        with pytest.raises(estimate.YahooEmpty, match="again soon"):     # within the backoff: no read
+            estimate.yahoo_beta_closes("010950.KS")
+        assert yahoo.asked == []
+        estimate._BETA_FAILED.clear()                                   # the backoff over
+        friday_noon = datetime(2026, 11, 6, 3, 0, tzinfo=UTC)          # 12:00 KST, the session still open
+        monkeypatch.setattr(estimate, "_wall", lambda: friday_noon)
+        rows = estimate.yahoo_beta_closes("010950.KS")
+        assert rows[-1][0] == date(2026, 11, 5) and len(rows) > estimate.BETA_WINDOW
+    finally:
+        estimate._BETA_CLOSES.clear()
+        estimate._BETA_FAILED.clear()

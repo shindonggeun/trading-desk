@@ -709,7 +709,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     "title": out["title"], "body": out.get("summary") or "", "tag": "report",
                     "url": f"/#/reports/{out['id']}"})
         except Exception as exc:  # noqa: BLE001
-            log.warning("report push failed: %s", exc)
+            log.warning("report push failed: %s", type(exc).__name__)
         return "made"
 
     def deliver_report(now: datetime) -> None:
@@ -2356,8 +2356,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         return Response(path.read_bytes(), media_type="image/png", headers={"Cache-Control": "private, max-age=600"})
 
     @app.post("/api/reports", status_code=202)
-    async def new_report():
-        """#495 write one now, in the background (one at a time): poll ``GET /api/reports`` for ``generating``."""
+    async def new_report(request: Request):
+        """#495 write one now, in the background (one at a time): poll ``GET /api/reports`` for ``generating``.
+        #1304 the desk's owner only (the model plan and the image quota are the desk's)."""
+        if not await asyncio.to_thread(owns, request):
+            raise HTTPException(403, "only the desk's owner writes a report")
         if report_desk.generating:
             raise HTTPException(409, "이미 만드는 중이에요")
         last = await asyncio.to_thread(report_desk.last_at)

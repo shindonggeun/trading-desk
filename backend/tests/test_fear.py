@@ -505,8 +505,8 @@ def _kis_fear(kis, history=None, **kw):
 def test_kis_history_pages_back_through_the_rate_limit_to_a_year_of_closes():
     rows = dict(_hist(300))
     kis = PagedKis(rows, refuse=2)
-    got = asyncio.run(fear.kis_history(kis, date(2026, 11, 18), sleep=_nosleep))
-    assert len(got) >= fear.PCT_WINDOW + 5 and got == sorted(got)
+    got, complete = asyncio.run(fear.kis_history(kis, date(2026, 11, 18), sleep=_nosleep))
+    assert complete and len(got) >= fear.PCT_WINDOW + 5 and got == sorted(got)
     assert kis.calls[0] == kis.calls[1] == kis.calls[2] == "20261118"      # the refused page is asked again
     assert len(set(kis.calls)) == len(kis.calls) - 2 and len(kis.calls) <= fear.KIS_MAX_PAGES + 2
 
@@ -520,10 +520,21 @@ def test_kis_history_keeps_what_it_read_when_a_later_page_fails_and_raises_when_
                 raise KisError("FHPUP02120000: HTTP 500")
             return await super().get(path, tr_id, params)
 
-    got = asyncio.run(fear.kis_history(Flaky(dict(_hist(300))), date(2026, 11, 18), sleep=_nosleep))
-    assert 30 < len(got) <= 60
+    got, complete = asyncio.run(fear.kis_history(Flaky(dict(_hist(300))), date(2026, 11, 18), sleep=_nosleep))
+    assert 30 < len(got) <= 60 and not complete                           # #1319 cut short is said
+    short, complete = asyncio.run(fear.kis_history(PagedKis(dict(_hist(40))), date(2026, 11, 18), sleep=_nosleep))
+    assert len(short) == 40 and complete                                  # nothing older: the end, not a cut
     with pytest.raises(KisError):
         asyncio.run(fear.kis_history(FakeKis(error=KisError("x")), date(2026, 11, 18), sleep=_nosleep))
+
+    class Slow(PagedKis):
+        async def get(self, path, tr_id, params):
+            if len(self.calls) == 2:
+                raise httpx.ReadTimeout("slow")
+            return await super().get(path, tr_id, params)
+
+    got, complete = asyncio.run(fear.kis_history(Slow(dict(_hist(300))), date(2026, 11, 18), sleep=_nosleep))
+    assert 30 < len(got) <= 60 and not complete                           # #1319 not only KisError
 
 
 def test_without_a_krx_key_kis_closes_give_the_percentile_and_say_where_they_came_from():
@@ -561,3 +572,54 @@ def test_no_krx_key_and_no_kis_history_says_the_key_is_missing():
     assert down["relative"]["points"]["value"]["status"] in ("no_krx_key", "missing_value")
     keyed = _vkospi(_kis_fear(FakeKis(KIS_BODY)))
     assert keyed["relative"]["points"]["value"]["status"] == "insufficient_history"
+
+
+class StormKis(PagedKis):
+    """#1319 two pages, then the calls-a-second refusal through all of KIS_RATE_TRIES - the paging gives up and
+    the quote after it is answered again."""
+
+    def __init__(self, rows, **kw):
+        super().__init__(rows, **kw)
+        self.storm = fear.KIS_RATE_TRIES
+
+    async def get(self, path, tr_id, params):
+        from desk.futures_flow import KisError
+
+        if self.storm and len(self.calls) >= 2:
+            self.storm -= 1
+            self.calls.append(params["FID_INPUT_DATE_1"])
+            raise KisError("FHPUP02120000: HTTP 500 EGW00201")
+        return await super().get(path, tr_id, params)
+
+
+def test_kis_paging_cut_short_is_kept_briefly_said_as_partial_and_paged_again():
+    t = [1000.0]
+    kis = StormKis(dict(_hist(300)), now="24.51")
+    f = _kis_fear(kis, krx_no_key=True, clock=lambda: t[0])
+    item = _vkospi(f)
+    expires, rows, partial = f._kis_cache
+    assert partial and 30 < len(rows) <= 60
+    assert expires - t[0] == fear.FAIL_TTL_SEC                              # not KIS_HISTORY_TTL_SEC
+    assert item["relative"]["points"]["prev_day"]["status"] == "kis_history_partial"
+    assert item["relative"]["points"]["prev_day"]["samples"] > 0           # the part read is used meanwhile
+    t[0] += fear.FAIL_TTL_SEC / 2
+    f._cache.clear()
+    n = len(kis.calls)
+    held = _vkospi(f)
+    assert len(kis.calls) == n + 1                                         # within the short TTL: the quote only
+    assert held["relative"]["points"]["prev_day"]["status"] == "kis_history_partial"
+    t[0] += fear.FAIL_TTL_SEC / 2 + 1
+    f._cache.clear()
+    n = len(kis.calls)
+    again = _vkospi(f)
+    assert len(kis.calls) > n + 1                                          # the year paged again, not just the quote
+    expires, rows, partial = f._kis_cache
+    assert not partial and expires - t[0] == fear.KIS_HISTORY_TTL_SEC
+    assert again["relative"]["points"]["prev_day"]["status"] == "available"
+
+
+def test_a_complete_kis_history_is_kept_for_the_long_ttl():
+    t = [1000.0]
+    f = _kis_fear(PagedKis(dict(_hist(300))), krx_no_key=True, clock=lambda: t[0])
+    _vkospi(f)
+    assert f._kis_cache[0] - t[0] == fear.KIS_HISTORY_TTL_SEC and f._kis_cache[2] is False

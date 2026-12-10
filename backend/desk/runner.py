@@ -1172,7 +1172,7 @@ class RunManager:
                 return
             # #1336 a claimed run started as a guest (start); just before it reads anything, the owner's view only
             # for the owner's own run. Set in this task: what it starts from here on carries it.
-            if submitted_view is not _INHERIT and await asyncio.to_thread(self._reads_as_owner, run_id, submitted_view):
+            if submitted_view == OWNER_VIEW and await asyncio.to_thread(self._reads_as_owner, run_id, submitted_view):
                 desk_view.GUEST.set(False)
             # A leveraged/inverse product is analysed through its underlying (desk.underlying, #82):
             # TradingAgents reads SOXX, then the leverage analyst turns the call into one on SOXL.

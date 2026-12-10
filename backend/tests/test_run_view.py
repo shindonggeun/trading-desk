@@ -15,6 +15,7 @@ from sqlalchemy import select
 from desk import run_queue, view
 from desk.auth import Auth
 from desk.broker.mock import MockBroker
+from desk.consensus import fake_summariser
 from desk.db import make_engine, migrate, runs, users
 from desk.run_access import OWNER_VIEW, SUBMITTED_VIEW
 from desk.runner import Hub, RunManager, RunRequest, make_fake_runner
@@ -37,8 +38,9 @@ def _recording(seen: dict):
 
 
 def _manager(store, seen, *, market_owner=None, direct=False):
+    # no model call: the scripted consensus, no translation (as a fake_runs app)
     return RunManager(store, Hub(), _recording(seen), MockBroker(), max_concurrent=4, direct=direct,
-                      market_owner=market_owner)
+                      summariser=fake_summariser, translator=None, market_owner=market_owner)
 
 
 def _stored(engine, run_id):
@@ -74,16 +76,17 @@ def _claim_all(engine, store, manager, run_ids):
 
 def test_the_analyst_runs_each_queued_run_with_its_submitters_view(db_url):
     # one HTTP client (the api role queues; the analyst below is no second app on the database)
-    with _client(db_url, role="api") as api:
-        engine = make_engine(db_url)
-        Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OTHER, PASSWORD)
-        owned = api.post("/api/runs", json={"ticker": "NVDA", "trade_date": _DATE}).json()
-        # the app hands its RunManager the market owner check (the analyst's is the same create_app)
-        assert api.app.state.manager.market_owner() == _user_id(engine, OWNER)
-        api.post("/api/auth/logout")
-        assert api.post("/api/auth/login", json={"username": OTHER, "password": PASSWORD}).status_code == 204
-        other = api.post("/api/runs", json={"ticker": "AAPL", "trade_date": _DATE}).json()
+    client = _client(db_url, role="api")
+    engine = make_engine(db_url)
     try:
+        with client as api:
+            Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OTHER, PASSWORD)
+            owned = api.post("/api/runs", json={"ticker": "NVDA", "trade_date": _DATE}).json()
+            # the app hands its RunManager the market owner check (the analyst's is the same create_app)
+            assert api.app.state.manager.market_owner() == _user_id(engine, OWNER)
+            api.post("/api/auth/logout")
+            assert api.post("/api/auth/login", json={"username": OTHER, "password": PASSWORD}).status_code == 204
+            other = api.post("/api/runs", json={"ticker": "AAPL", "trade_date": _DATE}).json()
         store = Store(engine)
         owner_id = _user_id(engine, OWNER)
         # an older run: queued before #1336, no stored view - though its submitter is the owner

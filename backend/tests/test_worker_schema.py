@@ -1,5 +1,6 @@
 """Role-specific startup uses the same schema head in SQLite and PostgreSQL."""
 
+import asyncio
 import gc
 import sys
 import traceback
@@ -142,3 +143,28 @@ def test_only_the_processes_that_make_runs_import_the_analysis_graph_ahead(db_ur
         names = asked.pop()
         assert set(api.FREEZE_PRELOAD) <= set(names)
         assert (set(api.FREEZE_PRELOAD_RUNS) <= set(names)) is (role in ("all", "analyst") and not fake), role
+
+
+@pytest.mark.parametrize("role", ["all", "api", "collector", "analyst"])
+def test_only_the_screen_roles_start_their_pools_full(db_url, role, monkeypatch):
+    # #1360 api · all fill the screens' pools at startup (no request then starts a thread on the event loop);
+    # the collector and the analyst serve no screens and start none ahead
+    if role in ("collector", "analyst"):
+        with TestClient(_app(db_url, "api")):
+            pass                                    # the api prepares the schema a worker only checks
+    filled = []
+    real = api.pools.prestart
+    monkeypatch.setattr(api.pools, "prestart", lambda pool: filled.append(pool) or real(pool))
+    with TestClient(_app(db_url, role)) as client:
+        default = client.portal.call(lambda: asyncio.get_running_loop()._default_executor)
+        screens = (default, api.pools.SOURCE, api.pools.COMPUTE, api.pools.ADMISSION, api.day_sectors.SCREEN_WORKER)
+        if role in ("collector", "analyst"):
+            assert filled == []
+            return
+        assert filled == list(screens)
+        full = [len(pool._threads) for pool in screens]
+        assert full == [pool._max_workers for pool in screens]
+        for _ in range(3):
+            assert client.get("/api/health").status_code == 200
+            assert client.get("/api/runs").status_code in (200, 401)
+        assert [len(pool._threads) for pool in screens] == full

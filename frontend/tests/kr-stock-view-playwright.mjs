@@ -4,6 +4,7 @@
 // 원천 실패: 투자자 · 추정이 503 이어도 차트는 그려지고 비는 구역에 이유. 390 · 1440 모두.
 // #1321 차트 읽기 · 내 체결 픽스처: 1440 에서 탭 칸이 옆이어도 가격 캔버스가 600px 이상, 보조 칸은 차트 아래. 크게 보기는 옆 칸.
 // 1080(카드 · 크게 보기 내용 폭 1000 남짓): 쌓인 배치에서 읽기 칸은 차트 위.
+// #1340 봉 주기 줄: 1440 · 1100 · 1280 · 1040 카드 · 크게 보기에서 가로로 넘치지 않고 선택된 주기 버튼이 그룹 안에 다 보인다.
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -104,6 +105,25 @@ async function scene(width, name, { failSources = false, nameless = false } = {}
 const priceCanvasWidth = (page) => page.locator(".price-chart-box canvas").evaluateAll(
   (cs) => Math.round(Math.max(0, ...cs.map((c) => c.getBoundingClientRect().width))));
 
+// #1340 봉 주기 그룹이 넘치지 않고(scrollWidth ≤ clientWidth) 버튼이 모두 그룹 안에 보이는지 — 선택된 주기 포함
+async function assertIntervalsFit(page, label, scope = "") {
+  const m = await page.locator(`${scope}[role=group][aria-label="봉 주기"]`).evaluate((g) => {
+    const r = g.getBoundingClientRect();
+    const out = [...g.querySelectorAll("button")].filter((b) => {
+      const x = b.getBoundingClientRect();
+      return x.left < r.left - 0.5 || x.right > r.right + 0.5 || x.width < 1;
+    }).map((b) => b.textContent.trim());
+    const head = g.closest(".price-chart-head");
+    const h = head.getBoundingClientRect();
+    return { client: g.clientWidth, scroll: g.scrollWidth, out, on: g.querySelector('[aria-pressed="true"]')?.textContent.trim(),
+      inHead: r.left >= h.left - 0.5 && r.right <= h.right + 0.5, headOverflow: head.scrollWidth - head.clientWidth };
+  });
+  assert.ok(m.inHead && m.headOverflow <= 0, `${label}: 봉 주기 줄이 머리줄 밖으로 나간다(넘침 ${m.headOverflow}px)`);
+  assert.ok(m.scroll <= m.client, `${label}: 봉 주기 줄이 넘친다 ${m.client}/${m.scroll}px`);
+  assert.deepEqual(m.out, [], `${label}: 잘린 주기 버튼`);
+  assert.equal(m.on, "일", `${label}: 선택된 주기`);
+}
+
 const order = async (page, selectors) => {
   const ys = [];
   for (const s of selectors) ys.push((await page.locator(s).first().boundingBox()).y);
@@ -143,6 +163,7 @@ try {
         await read.waitFor();
         await fillsTable.getByText("내 체결 2건").waitFor();
         assert.ok(await priceCanvasWidth(page) >= 600, `1440: 가격 캔버스 폭 ${await priceCanvasWidth(page)}px`);
+        await assertIntervalsFit(page, "1440");
         const box = await page.locator(".price-chart-box").boundingBox();
         for (const [label, loc] of [["체결 표", fillsTable], ["차트 읽기", read]]) {
           const b = await loc.boundingBox();
@@ -162,6 +183,7 @@ try {
           return box && read && read.x >= box.right - 1 && Math.abs(read.y - box.y) < 40;
         });
         assert.ok(await priceCanvasWidth(page) >= 600, "1440 크게 보기: 가격 캔버스 폭");
+        await assertIntervalsFit(page, "1440 크게 보기", ".price-chart-expanded ");
       }
       await page.keyboard.press("Escape");
       await page.locator(".price-chart-expanded").waitFor({ state: "detached" });
@@ -210,6 +232,24 @@ try {
       const read = await page.locator(`${scope}.chart-read`).boundingBox();
       assert.ok(await priceCanvasWidth(page) >= 600, `1080 ${mode}: 가격 캔버스 폭 ${await priceCanvasWidth(page)}px`);
       assert.ok(read.y + read.height <= box.y + 1 && Math.abs(read.x - box.x) < 2, `1080 ${mode}: 읽기 칸은 차트 위`);
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  // #1340 탭 칸이 옆에 서는 가장 좁은 폭(1100)과 그 사이 폭: 봉 주기 줄은 제목 옆 한 줄로 다 보이고, 표시 묶음은 다음 줄
+  for (const width of [1100, 1280, 1040]) {
+    const { page, errors } = await scene(width, "open");
+    await assertIntervalsFit(page, `${width}`);
+    const head = await page.locator(".price-chart-head").boundingBox();
+    const intervals = await page.locator('[role=group][aria-label="봉 주기"]').boundingBox();
+    const presets = await page.locator('[role=group][aria-label="표시 묶음"]').boundingBox();
+    assert.ok(intervals.y + intervals.height <= presets.y + 1, `${width}: 표시 묶음은 봉 주기 다음 줄`);
+    assert.ok(head.height < 90, `${width}: 머리줄 두 줄 높이 ${head.height}px`);
+    if (shotDir) await page.locator(".price-chart-head").screenshot({ path: `${shotDir}/kr-chart-head-${width}.png` });
+    if (width === 1100) {
+      await page.getByRole("button", { name: "차트 크게 보기" }).click();
+      await page.locator(".price-chart-expanded").waitFor();
+      await assertIntervalsFit(page, "1100 크게 보기", ".price-chart-expanded ");
     }
     assert.deepEqual(errors, []);
     await page.close();

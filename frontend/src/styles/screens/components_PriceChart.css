@@ -128,6 +128,40 @@
   .price-chart-head .chart-presets { flex: 1 1 auto; min-width: 0; }
 }
 
+/* #1340 머리줄도 창이 아니라 이 카드의 폭으로 정한다(#1321 과 같은 방식). 창 760px 이하는 위 휴대폰 규칙이 맡는다.
+   - 봉 주기 · 표시 묶음 · 도구는 줄어들지 않고 제목이 먼저 줄어든다 — 선택된 주기가 가로 스크롤 뒤로 숨지 않는다.
+   - 카드 내용 폭 1010px 미만(국장 화면처럼 옆에 탭 칸, 또는 좁은 창)은 두 줄: 제목 · 봉 주기 / 표시 묶음 · 도구.
+     1010 ≈ 제목 220 + 주기 340 + 표시 묶음 258 + 차트 읽기 · 표시 · 크게 150 + 사이 40.
+   - 카드 내용 폭 600px 미만(두 줄이면 제목 칸 · 표시 묶음이 250px 아래로 좁아지는 폭)은 세 줄: 제목 / 봉 주기(줄 바꿈) / 표시 묶음 · 도구.
+   - 키 520px 이하 터치 화면(휴대폰 가로)은 한 줄을 지킨다(아래). 키 작은 데스크톱 창은 폭 규칙 그대로. */
+.chart-head-tools { display: contents; }
+@media (min-width: 761px) {
+  .price-chart-head .chart-intervals,
+  .price-chart-head .chart-presets,
+  .price-chart-head .chart-read-toggle { flex: none; }
+  .price-chart-head .chart-presets { flex-wrap: nowrap; }
+  .price-chart-head .chart-presets .chip,
+  .price-chart-head .chart-read-toggle { white-space: nowrap; }
+}
+/* 키 작은 터치 화면(휴대폰 가로)은 높이를 아끼려고 한 줄 그대로 — 표시 묶음이 먼저 옆으로 넘긴다 */
+@media (min-width: 761px) and (max-height: 520px) and (pointer: coarse) {
+  .price-chart-head .chart-presets { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+}
+@media (min-width: 761px) and (not ((max-height: 520px) and (pointer: coarse))) {
+  @container price-chart (width < 1010px) {
+    .price-chart-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title intervals" "presets tools";
+      gap: 8px 12px; align-items: center; }
+    .price-chart-head h3 { grid-area: title; }
+    .price-chart-head .chart-intervals { grid-area: intervals; justify-self: end; }
+    .price-chart-head .chart-presets { grid-area: presets; min-width: 0; flex-wrap: wrap; }
+    .chart-head-tools { grid-area: tools; justify-self: end; display: flex; align-items: center; gap: 8px; }
+  }
+  @container price-chart (width < 600px) {
+    .price-chart-head { grid-template-areas: "title title" "intervals intervals" "presets tools"; }
+    .price-chart-head .chart-intervals { justify-self: stretch; flex-wrap: wrap; overflow-x: visible; }
+  }
+}
+
 .trend-list li.trend-picked { background: var(--surface-2); border-radius: var(--radius-s); }
 
 .trend-pick-row { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; }

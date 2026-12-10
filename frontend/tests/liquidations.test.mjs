@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  coverageGaps, failureText, gapWarning, isLiqWindow, noCoverageText, pctText, ratioSentence, readLiquidations, sourceLine, usdShort,
+  coverageGaps, failureText, gapWarning, isLiqWindow, noCoverageSource, noCoverageText, pctText, ratioSentence, readLiquidations, sourceLine, usdShort,
 } from "../src/liquidations.ts";
 
 // #1322 백엔드 `crypto_liquidations.summarize()` 의 실제 응답 모양(docs/crypto-liquidations.md 응답 계약).
@@ -110,7 +110,7 @@ test("#1322 전부 끊김: 수집 없음은 청산 0 이 아니라 집계 불가
     assert.equal(v.noCoverage, true, win);
     assert.equal(v.windowMinutes, m);
     assert.deepEqual(v.missing, ["바이낸스", "바이비트", "OKX"]);
-    assert.equal(sourceLine(v.sources, v.missing), "바이낸스 · 바이비트 · OKX 수집 없음");
+    assert.equal(noCoverageSource(v.missing), "바이낸스 · 바이비트 · OKX 수집 없음");
     assert.match(noCoverageText("4시간").title, /집계할 수 없습니다/);
   }
   // 응답 창과 계약의 window_minutes 가 없어도 창 이름으로 안다
@@ -136,7 +136,11 @@ test("#1322 일부 시간만 끊김 · 값 0: 거래소별 분을 적고 '없다
   assert.equal(partial.noCoverage, false);
   assert.deepEqual(partial.missing, []);
   assert.equal(gapWarning(partial.gaps, partial.windowMinutes), "수집 끊김: 바이비트 12분 · OKX 3분 — 실제보다 적게 잡혔을 수 있습니다.");
-  assert.equal(ratioSentence(partial), "이 구간에 잡힌 청산이 없습니다.");
+  assert.equal(ratioSentence(partial), "수집된 시간에는 이 구간에 잡힌 청산이 없습니다.");
+  // 수집기가 막 다시 붙어 창 전체에서 1분만 빠짐: 집계 불가는 아니지만 "없다"를 수집된 시간으로 한정한다
+  const restarted = readLiquidations(summarizeLike("24h", { binance: [0, 0, 1439], bybit: [0, 0, 1439], okx: [0, 0, 1439] }), "24h");
+  assert.equal(restarted.noCoverage, false);
+  assert.equal(ratioSentence(restarted), "수집된 시간에는 이 구간에 잡힌 청산이 없습니다.");
   const twoDead = readLiquidations(summarizeLike("1h", { binance: [0, 0, 60], bybit: [0, 0, 60], okx: [0, 0, 0] }), "1h");
   assert.equal(twoDead.noCoverage, false, "한 곳이라도 수집됐으면 0 은 실제 값");
   assert.equal(ratioSentence(twoDead), "수집된 거래소에서는 이 구간에 잡힌 청산이 없습니다.");
@@ -153,7 +157,24 @@ test("#1322 거래소별 끊김: gap_minutes_by_exchange 가 없으면 by_exchan
   assert.deepEqual(coverageGaps(onlyMax.coverage, onlyMax.by_exchange), [{ exchange: null, minutes: 240 }]);
   // 어느 거래소인지 모르면 값이 있는 한 집계 불가라고 하지 않는다
   assert.equal(readLiquidations(onlyMax, "4h").noCoverage, false);
-  assert.equal(readLiquidations({ ...onlyMax, total_usd: 0, long_usd: 0, short_usd: 0 }, "4h").noCoverage, true);
+  const maxDead = readLiquidations({ ...onlyMax, total_usd: 0, long_usd: 0, short_usd: 0 }, "4h");
+  assert.equal(maxDead.noCoverage, true);
+  assert.equal(noCoverageSource(maxDead.missing), "공개 거래소 피드 · 수집 기록 없음", "어느 거래소인지 모르면 나열하지 않는다");
+});
+
+test("#1322 경계: 값이 잡힌 거래소 · 끊김 0분 거래소 · window_minutes 키", () => {
+  // 끊김 기록은 창 전체지만 값이 잡힌 거래소(플러시 전 소켓이 끊김)는 빠졌다고 하지 않고, 값도 숨기지 않는다
+  const flap = readLiquidations(summarizeLike("1h", { binance: [5_000, 0, 60], bybit: [0, 0, 60], okx: [0, 0, 60] }), "1h");
+  assert.equal(flap.noCoverage, false);
+  assert.equal(flap.total, 5_000);
+  assert.deepEqual(flap.missing, ["바이비트", "OKX"]);
+  assert.equal(sourceLine(flap.sources, flap.missing), "바이낸스 합계(전 거래소 아님 · 바이비트 · OKX 수집 없음)");
+  // sources · by_exchange 가 없어도 끊김 지도의 0분 거래소는 수집 중이던 곳이다
+  const loose = readLiquidations({ total_usd: 0, coverage: { window_minutes: 240, gap_minutes_by_exchange: { binance: 240, bybit: 0, okx: 0 } } }, "4h");
+  assert.equal(loose.noCoverage, false);
+  assert.deepEqual(loose.missing, ["바이낸스"]);
+  // window_minutes 는 거래소가 아니다
+  assert.deepEqual(coverageGaps({ window_minutes: 60, binance: 60 }), [{ exchange: "binance", minutes: 60 }]);
 });
 
 test("404 · 503 은 준비 중, 나머지는 사유를 보인다", () => {

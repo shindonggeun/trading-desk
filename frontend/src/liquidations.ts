@@ -168,9 +168,14 @@ export function readLiquidations(raw: unknown, window: string): LiqView | null {
   const full = (g: LiqGap) => windowMinutes !== null && g.minutes >= windowMinutes;
   const named = gaps.filter((g) => g.exchange);
   // 거래소는 한국어 이름으로 맞춘다(출처가 "binance" 든 "바이낸스" 든 같은 곳)
-  const missing = [...new Set(named.filter(full).map((g) => exchangeKo(g.exchange as string)))];
+  // 값이 잡힌 거래소는 끊김 기록과 어긋나도(플러시 전 소켓이 끊긴 경우) 빠졌다고 하지 않는다
+  const counted = new Set(ex.filter((e) => e.total > 0).map((e) => exchangeKo(e.name)));
+  const missing = [...new Set(named.filter(full).map((g) => exchangeKo(g.exchange as string)))].filter((n) => !counted.has(n));
   const sources = [...new Set(sourceIds.map(exchangeKo))];
-  const universe = new Set([...sources, ...named.map((g) => exchangeKo(g.exchange as string))]);
+  // 끊김 0분인 거래소도 수집 중이던 곳이다 — 거래소별 끊김 지도 · 거래소 행의 이름도 센다
+  const gapMap = cov ? [cov.gap_minutes_by_exchange, cov.exchanges, cov.by_exchange].find(isObj) : undefined;
+  const universe = new Set([...sources, ...ex.map((e) => e.name), ...Object.keys(gapMap ?? {}), ...named.map((g) => g.exchange as string)]
+    .map(exchangeKo));
   // 거래소별로 알면 출처 전부가 창 전체 끊김일 때, 최댓값 하나뿐이면 그 값이 창 전체일 때
   const allDead = named.length ? [...universe].every((n) => missing.includes(n)) : gaps.length > 0 && gaps.every(full);
   return {
@@ -215,10 +220,12 @@ export function pctText(v: number | null): string {
 
 /** 비중 한 줄 해석. 창 전체가 끊긴 거래소가 있으면(missing) "없다"를 수집된 곳으로 한정한다 */
 export function ratioSentence(
-  v: Pick<LiqView, "total" | "long" | "short" | "longPct" | "shortPct"> & { missing?: string[] },
+  v: Pick<LiqView, "total" | "long" | "short" | "longPct" | "shortPct"> & { missing?: string[]; gaps?: LiqGap[] },
 ): string {
   if (v.longPct == null || v.shortPct == null || v.total <= 0) {
-    return v.missing?.length ? "수집된 거래소에서는 이 구간에 잡힌 청산이 없습니다." : "이 구간에 잡힌 청산이 없습니다.";
+    if (v.missing?.length) return "수집된 거래소에서는 이 구간에 잡힌 청산이 없습니다.";
+    // 끊긴 분이 있으면(예: 수집기가 막 다시 붙음) "없다"를 수집된 시간으로 한정한다
+    return v.gaps?.length ? "수집된 시간에는 이 구간에 잡힌 청산이 없습니다." : "이 구간에 잡힌 청산이 없습니다.";
   }
   const l = v.longPct.toFixed(1);
   const s = v.shortPct.toFixed(1);
@@ -250,6 +257,11 @@ export function gapWarning(gaps: LiqGap[], windowMinutes: number | null = null):
     return `${exchangeKo(g.exchange as string)} ${g.minutes}분${whole ? "(구간 전체)" : ""}`;
   });
   return `수집 끊김: ${parts.join(" · ")} — 실제보다 적게 잡혔을 수 있습니다.`;
+}
+
+/** 집계 불가일 때의 출처 줄 — 어느 거래소인지 모르면(최댓값 하나뿐) 거래소를 나열하지 않는다 */
+export function noCoverageSource(missing: string[]): string {
+  return missing.length ? `${missing.join(" · ")} 수집 없음` : "공개 거래소 피드 · 수집 기록 없음";
 }
 
 /** 모든 거래소가 창 전체 끊김일 때 카드 대신 보이는 사유(제목 · 본문) */

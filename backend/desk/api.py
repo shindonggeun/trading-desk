@@ -3520,7 +3520,25 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         return {**sr, "gaps": gap_rows, "gaps_error": gaps_error, "basis": lines,
                 "explain": line_basis.explain(sr, gap_rows, lines)}
 
-    lines_memo: dict[tuple[str, str], tuple[str, int, bool, dict]] = {}
+    # #1354 both keyed in the request's view (desk.view.scoped): the owner's read would answer another account without
+    # a source read, its ``generated_at`` / ``observed_at`` telling when the owner opened the ticker's chart
+    lines_memo: dict[tuple, tuple[float, str, int, bool, dict]] = {}
+
+    def _keep_in_view(cache: dict, key: tuple, value) -> None:
+        """#1354 ``value`` under ``key`` (already view-scoped). A full view clears its own entries only (the owner's
+        CHART_MEMO_MAX, a guest's shared_cache.GUEST_MAX): a guest's reads never clear the owner's."""
+        guest = request_view.guest()
+        if key not in cache:
+            same = [k for k in cache if (k[0] == request_view.GUEST_KEY) == guest]
+            if len(same) >= (shared_cache.GUEST_MAX if guest else CHART_MEMO_MAX):
+                for k in same:
+                    del cache[k]
+        cache[key] = value
+
+    def _chart_keep(seconds: float) -> float:
+        """#1354 how long the view keeps a chart read / line memo: a guest's (the guests' one shared key) a minute
+        at most."""
+        return min(seconds, shared_cache.GUEST_TTL_SEC) if request_view.guest() else seconds
 
     @app.get("/api/lines")
     async def chart_lines(ticker: str = "NQ=F", tf: str = "5m"):
@@ -3540,12 +3558,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             log.warning("lines for %s %s failed: %s", ticker, interval, type(exc).__name__)
             raise HTTPException(503, f"no bars for {ticker}") from None
         bars = got["bars"]
-        key = (ticker, interval)
+        key = request_view.scoped((ticker, interval))
         memo = lines_memo.get(key)
+        if memo is not None and memo[0] <= time.monotonic():
+            memo = None
         # the last bar still trading is not judged a break (it may close back): see desk.channels
         live = channels.is_live(bars, interval)
         stamp = (bars[-1]["at"], round(bars[-1]["close"] * 1e4), live) if bars else ("", 0, False)
-        if memo is None or memo[:3] != stamp:
+        if memo is None or memo[1:4] != stamp:
             found = await asyncio.to_thread(channels.lines, bars, interval, lines_bt.rates(ticker, interval), live)
             # #679 a daily chart also gets the lines of months (daily) and years (weekly): long_lines
             found["long_lines"] = []
@@ -3560,16 +3580,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     found["long_lines"] = await asyncio.to_thread(long_lines.for_chart, bars, weeks, live)
                 except Exception as exc:  # noqa: BLE001 - the chart stands without them
                     log.warning("long lines for %s failed: %s", ticker, type(exc).__name__)
-            if len(lines_memo) > 256:
-                lines_memo.clear()
             # without the weekly bars this answer is not kept: the next call tries them again
-            memo = (*stamp, found)
+            memo = (time.monotonic() + _chart_keep(float("inf")), *stamp, found)
             if weekly_ok:
-                lines_memo[key] = memo
-        return {"ticker": ticker, "interval": interval, "source": got.get("source"), "live_bar": live, **memo[3],
+                _keep_in_view(lines_memo, key, memo)
+        return {"ticker": ticker, "interval": interval, "source": got.get("source"), "live_bar": live, **memo[4],
                 "backtest": lines_bt.summary(ticker)}
 
-    chart_reads: dict[tuple[str, tuple[str, ...], tuple[date, str] | None], tuple[float, dict]] = {}
+    chart_reads: dict[tuple, tuple[float, dict]] = {}
 
     async def _lead_peers(ticker: str) -> dict[str, list[dict] | None]:
         """#977 the daily bars of the KOSPI-lead tickers other than ``ticker`` (a failed one is None)."""
@@ -3608,7 +3626,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         phase = daily_resistance.cache_phase(ticker, datetime.now(UTC)) if "1d" in tfs else None
-        key = (ticker, tfs, phase)
+        key = request_view.scoped((ticker, tfs, phase))
         hit = chart_reads.get(key)
         if hit and hit[0] > time.monotonic():
             return hit[1]
@@ -3667,7 +3685,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             if out["accumulation"] is None or None in (out["accumulation"].get("mid"), out["accumulation"].get("long")):
                 keep = min(keep, CHART_READ_MIN_SEC * 4)                        # a view missing: ask again soon
             if daily_resistance.eligible(ticker):
-                key = (ticker, tfs, daily_resistance.cache_phase(ticker, now))
+                key = request_view.scoped((ticker, tfs, daily_resistance.cache_phase(ticker, now)))
                 daily = got[tfs.index("1d")]
                 try:
                     out["daily_reaction"] = await asyncio.to_thread(
@@ -3690,9 +3708,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             out["trend_follow"] = await _trend_follow(ticker, tfs, got, frames, now, peer_fetch)
             if out["trend_follow"]["reason"] in ("missing_daily_source", "trend_follow_error"):
                 keep = min(keep, CHART_READ_MIN_SEC * 4)          # a passing failure: ask again soon
-        if len(chart_reads) > 256:
-            chart_reads.clear()
-        chart_reads[key] = (time.monotonic() + max(CHART_READ_MIN_SEC, keep), out)
+        _keep_in_view(chart_reads, key, (time.monotonic() + _chart_keep(max(CHART_READ_MIN_SEC, keep)), out))
         return out
 
     @app.get("/api/stock/profile")
@@ -5138,6 +5154,7 @@ def demand_pause(elapsed: float) -> float:
     return max(DEMAND_PAUSE_MIN_SEC, DEMAND_SERVE_SEC - elapsed)
 CHART_READ_MIN_SEC = 15.0
 CHART_READ_MAX_SEC = 300.0
+CHART_MEMO_MAX = 256           # #1354 the owner's chart reads, and line memos, kept at once (a guest's: GUEST_MAX)
 CHART_READ_WEEKS = 120
 
 # #986 Telegram only: a row another channel left in notify_channels is never listed, set or tested (404)

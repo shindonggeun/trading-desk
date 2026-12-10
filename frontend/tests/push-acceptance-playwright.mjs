@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { fixtureJson, startFixturePreview } from "./fixture-preview.mjs";
+import { armShown } from "./push-shown.mjs";
 
 const [playwrightPath, portArg] = process.argv.slice(2);
 assert.ok(playwrightPath, "Supply the local Playwright index.mjs path");
@@ -101,16 +102,12 @@ try {
   }), true, "The isolated context should have no push subscription");
   assert.ok(!requests.some(([, path]) => path === "/api/market/flow/intraday"));
 
-  async function observeAndClick({ tag, simulateOpen = false }) {
-    // Capture the browser's Notification and reuse that object; the host may dismiss it between separate reads.
-    const limit = performance.now() + 10_000;
-    let item;
-    do {
-      [item] = await self.registration.getNotifications({ tag });
-      if (item) break;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    } while (performance.now() < limit);
-    if (!item) throw new Error("Chrome did not create a notification for the test payload");
+  async function observeAndClick({ tag, simulateOpen = false, shown = false }) {
+    // #1329 Read once, after the product handler's showNotification() settled (armShown): a read overlapping it can
+    // make Chrome delete the notification being shown. Reuse that one Notification object for the click.
+    if (!shown) await self.waitShownForTest();
+    const [item] = await self.registration.getNotifications({ tag });
+    if (!item) throw new Error("Chrome did not keep the notification the product worker showed");
     const notification = { title: item.title, body: item.body, tag: item.tag, data: item.data, icon: item.icon };
     // Dispatch does not grant the window-activation privilege of an OS click. Bridge only focus for this exercise.
     // Real matchAll(), WindowClient.navigate() and Notification.close() remain in use.
@@ -137,6 +134,7 @@ try {
     }
   }
   async function deliverAndClick(payload, matchesResponse) {
+    await armShown(worker, payload.tag);
     const [, { notification, click }] = await Promise.all([
       matchesResponse && page.waitForResponse((response) => response.ok() && matchesResponse(new URL(response.url()))),
       worker.evaluate(observeAndClick, { tag: payload.tag }),
@@ -198,14 +196,14 @@ try {
   console.log("A notification on an expired tab resumed the exact date after login");
 
   signedIn = false;
+  await armShown(worker, briefPayload.tag);
   await cdp.send("ServiceWorker.deliverPushMessage", { origin, registrationId, data: JSON.stringify(briefPayload) });
-  await page.waitForFunction(async (tag) => (await (await navigator.serviceWorker.ready).getNotifications({ tag })).length === 1,
-    briefPayload.tag);
+  await worker.evaluate(() => self.waitShownForTest());
   await page.close();
   assert.equal(context.pages().length, 0);
   // The synthetic event has no OS activation. Capture the worker's openWindow target
   // and open that exact loopback URL in Chrome.
-  const cold = await worker.evaluate(observeAndClick, { tag: briefPayload.tag, simulateOpen: true });
+  const cold = await worker.evaluate(observeAndClick, { tag: briefPayload.tag, simulateOpen: true, shown: true });
   assert.deepEqual(cold.targets, [origin + briefPayload.url]);
   assert.deepEqual(cold.click, { trusted: false, focusCalls: 0, closeCalls: 1, handlers: 1 });
   const opened = await context.newPage();

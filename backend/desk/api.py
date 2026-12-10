@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as FastPath
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -3587,7 +3588,14 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         return {"ticker": ticker, "interval": interval, "source": got.get("source"), "live_bar": live, **memo[4],
                 "backtest": lines_bt.summary(ticker)}
 
-    chart_reads: dict[tuple, tuple[float, dict]] = {}
+    # #1359 each answer kept as its JSON body (bytes): untracked by the GC. Kept as dicts, 256 reads held ~74k
+    # tracked lists and dicts that every full collection walked with the GIL held (30-38 ms of event loop), and
+    # FastAPI walked each hit again with jsonable_encoder on the loop
+    chart_reads: dict[tuple, tuple[float, bytes]] = {}
+
+    def _json_body(content) -> bytes:
+        """#1359 the body FastAPI's default answer gives (jsonable_encoder, then JSONResponse)."""
+        return JSONResponse(jsonable_encoder(content)).body
 
     async def _lead_peers(ticker: str) -> dict[str, list[dict] | None]:
         """#977 the daily bars of the KOSPI-lead tickers other than ``ticker`` (a failed one is None)."""
@@ -3629,7 +3637,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         key = request_view.scoped((ticker, tfs, phase))
         hit = chart_reads.get(key)
         if hit and hit[0] > time.monotonic():
-            return hit[1]
+            return Response(hit[1], media_type="application/json")
         # #751 the daily once, long enough for the mid view's bands too (the frame reads its last BARS)
         wanted = [prices.candles(ticker, t, max(channels.BARS[t], accumulation_live.DAILY_BARS)
                                  if t == "1d" else channels.BARS[t])
@@ -3708,8 +3716,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             out["trend_follow"] = await _trend_follow(ticker, tfs, got, frames, now, peer_fetch)
             if out["trend_follow"]["reason"] in ("missing_daily_source", "trend_follow_error"):
                 keep = min(keep, CHART_READ_MIN_SEC * 4)          # a passing failure: ask again soon
-        _keep_in_view(chart_reads, key, (time.monotonic() + _chart_keep(max(CHART_READ_MIN_SEC, keep)), out))
-        return out
+        body = await asyncio.to_thread(_json_body, out)          # #1359 rendered once, off the loop
+        _keep_in_view(chart_reads, key, (time.monotonic() + _chart_keep(max(CHART_READ_MIN_SEC, keep)), body))
+        return Response(body, media_type="application/json")
 
     @app.get("/api/stock/profile")
     async def stock_profile(ticker: str | None = None, tickers: str | None = None):

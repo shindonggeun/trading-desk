@@ -17,6 +17,7 @@ import {
   loadOutlookPrefs,
   saveOutlookPrefs,
   type ChartCtxProps,
+  startReadPrefs,
 } from "./model";
 
 
@@ -35,10 +36,7 @@ export function useReadingState(c: Ctx) {
   const alertFrame = lineAlert?.interval === interval;
   const [showSaved, setShow] = useState<Show>(prefs.show);
   // #632 · #672 지금 이 차트 읽기 — 칸 켜기 · 초보 모드(기본 켬)는 이 브라우저에 기억, 초보 모드면 설명에 나온 선만 남긴다
-  const [readPrefs, setReadPrefs] = useState<ReadPrefs>(() => {
-    const p = loadReadPrefs();
-    return readOpen ? { ...p, on: true } : p;
-  });
+  const [readPrefs, setReadPrefs] = useState<ReadPrefs>(() => startReadPrefs(loadReadPrefs(), readOpen));
   const pickRead = (next: Partial<ReadPrefs>) => setReadPrefs((cur) => {
     const out = { ...cur, ...next };
     saveReadPrefs(out);

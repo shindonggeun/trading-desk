@@ -86,6 +86,23 @@ const cached = new Map<string, { at: number; data: unknown }>();
 const inflight = new Map<string, Promise<unknown>>();
 /** 지울 때마다 늘린다 — 지우기 전에 떠난 GET 의 응답은 기억하지도, 뒤에 온 호출과 나누지도 않는다 */
 let generation = 0;
+/**
+ * #1342 경로에 들어오며 미리 보낸 GET — 화면 훅의 같은 경로 첫 호출이 한 번만 이어받는다(응답이 끝난 뒤여도).
+ * inflight 묶기는 응답이 끝나면 사라져 늦게 부른 훅이 새로 받게 되므로 따로 둔다. 오래 묵히지 않는다(PRIMED_TTL).
+ */
+const primed = new Map<string, { at: number; gen: number; p: Promise<unknown>; own: boolean }>();
+const PRIMED_TTL = 15_000;
+let priming = false;
+
+/** 넘긴 api GET 들을 미리 받기로 보낸다(응답은 버리지 않고 첫 호출에 넘긴다). 실패는 그 첫 호출이 받는다 — 여기서는 삼킨다 */
+export function primeGets(calls: readonly (false | (() => Promise<unknown>))[]) {
+  priming = true;
+  try {
+    for (const run of calls) if (run) run().catch(() => {});
+  } finally {
+    priming = false;
+  }
+}
 
 function ttlFor(path: string): number {
   return CACHE_TTL.find(([re]) => re.test(path))?.[1] ?? 0;
@@ -96,6 +113,7 @@ export function clearApiCache() {
   generation++;
   cached.clear();
   inflight.clear();
+  primed.clear();
 }
 
 // 응답 객체를 화면 여럿이 나눠 쓰면 한쪽이 고친 값이 다른 쪽에 비친다 — 나눠 줄 때는 복사본
@@ -123,13 +141,22 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     clearApiCache();
     return request<T>(path, init);
   }
+  const share = !init?.signal;
+  const pre = share && !priming ? primed.get(path) : undefined;
+  if (pre) {
+    primed.delete(path);
+    // 미리 받기가 직접 보낸 요청이면 그 응답을 쓰는 곳은 여기 하나라 복사하지 않는다
+    if (pre.gen === generation && Date.now() - pre.at < PRIMED_TTL) return pre.own ? (pre.p as Promise<T>) : pre.p.then((v) => copy(v as T));
+  }
   const ttl = ttlFor(path);
   const hit = ttl ? cached.get(path) : undefined;
   if (hit && Date.now() - hit.at < ttl) return copy(hit.data as T);
   // 나눠 쓰는 요청은 경로로만 묶는다 — 한 호출자의 signal 로 끊으면 나머지도 실패하니 GET 에 signal 을 넘기면 묶지 않는다
-  const share = !init?.signal;
   const running = share ? inflight.get(path) : undefined;
-  if (running) return running.then((v) => copy(v as T));
+  if (running) {
+    if (priming) primed.set(path, { at: Date.now(), gen: generation, p: running, own: false });
+    return running.then((v) => copy(v as T));
+  }
   const gen = generation;
   const p = request<T>(path, init)
     .then((data) => {
@@ -141,6 +168,10 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
       if (inflight.get(path) === p) inflight.delete(path);
     });
   if (share) inflight.set(path, p);
+  if (share && priming) {
+    primed.set(path, { at: Date.now(), gen, p, own: true });
+    p.catch(() => {});   // 이어받는 호출이 없어도 처리되지 않은 거부로 남지 않게
+  }
   return p;
 }
 

@@ -5,6 +5,7 @@ import LoginForm from "./components/LoginForm";
 import { createLineWatchScope, LineWatchScopeContext } from "./lineSignals";
 import { ChartMemoAccount } from "./chartMemoAccount";
 import { clearDayCallSnapshot } from "./dayCallSnapshot";
+import { prefetchChart } from "./chartPrefetch";
 import Dashboard from "./pages/Dashboard";
 import SectionBoundary from "./components/SectionBoundary";
 import ChunkFailed from "./components/ChunkFailed";
@@ -236,6 +237,8 @@ export default function App() {
   const futuresMatch = route.match(/^#\/futures(?:\?(.*))?$/);   // #444 코스피200 선물 시세
   // 큰 차트(#97): #/chart/<티커>?run=…&interval=…
   const chartMatch = route.match(/^#\/chart\/([^?]+)(?:\?(.*))?$/);
+  // #1342 차트 주소면 화면 코드와 나란히 차트 청크 · 첫 데이터를 받기 시작한다(같은 주소에 한 번 — 렌더마다 불러도 된다)
+  prefetchChart(route, user && chartMatch ? safeDecode(chartMatch[1]) : null, chartMatch?.[2]);
 
   // #1215 화면 전환(메뉴 · 분석 제출 → #/runs/<id>) · 로그인 · 로그아웃 뒤 포커스를 새 화면으로. 첫 진입은 그대로 둔다
   const focusKey = user ? screenKey(route) : user === null ? "login" : "pending";

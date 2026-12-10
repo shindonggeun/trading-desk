@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { api, ApiError } from "../api";
-import { FAKE_FUNDS } from "../fundsFake";
 import type { FundBrief } from "../types";
 import { usePoll } from "../poll";
 
@@ -33,7 +32,9 @@ export default function FundsAlert() {
   // #626 30분마다(가려진 탭은 쉬고, 다시 보이면 건너뛴 차례를 바로)
   usePoll("funds", () => api.funds().catch((e) => {
     // 개발 서버에서 #483 API 가 없으면(404 · 503) 예시 목록으로 알림 흐름을 본다 — 운영은 조용히 넘어간다
-    if (import.meta.env.DEV && e instanceof ApiError && (e.status === 404 || e.status === 503)) return { funds: FAKE_FUNDS, checked_at: null };
+    if (import.meta.env.DEV && e instanceof ApiError && (e.status === 404 || e.status === 503)) {
+      return import("../fundsFake").then(({ FAKE_FUNDS }) => ({ funds: FAKE_FUNDS, checked_at: null })); // #1309 개발 분기 안에서만
+    }
     throw e;
   }), POLL_MS, {
     onData: ({ funds }) => {

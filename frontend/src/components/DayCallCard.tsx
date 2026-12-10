@@ -1,6 +1,5 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { api, ApiError, isPartError } from "../api";
-import { fakeDayCall } from "../briefsFake";
 import { ChartMemoAccount } from "../chartMemoAccount";
 import { readDayCallSnapshot, saveDayCallSnapshot, type DayCallSnapshot } from "../dayCallSnapshot";
 import { DAY_CALL_KINDS, DAY_CALL_STAGES, KIND_KO, kstStamp, LIVE_RECORD_MIN, MARKET_KO, percent, rate, scoredOutcome, STAGE_KO, STAGE_MARK, verdictText } from "../dayCall";
@@ -155,8 +154,14 @@ export default function DayCallCard() {
   useEffect(() => {
     let alive = true;
     // API(#572)가 아직 없으면(404) 개발 모드는 예시, 운영은 "준비 중" — 오류처럼 보이지 않게
-    const missing = (m: DayCallMarket, notFound: boolean) =>
-      setToday((cur) => ({ ...cur, [m]: notFound ? (import.meta.env.DEV ? fakeDayCall(m) : "pending") : "failed" }));
+    const missing = (m: DayCallMarket, notFound: boolean) => {
+      if (import.meta.env.DEV && notFound) {
+        // #1309 예시는 개발 분기 안에서만 받는다 — 운영 번들에 싣지 않는다
+        void import("../briefsFake").then(({ fakeDayCall }) => { if (alive) setToday((cur) => ({ ...cur, [m]: fakeDayCall(m) })); });
+        return;
+      }
+      setToday((cur) => ({ ...cur, [m]: notFound ? "pending" : "failed" }));
+    };
     const one = (m: DayCallMarket) =>
       api.dayCall(m).then((t) => alive && setToday((cur) => ({ ...cur, [m]: t })))
         .catch((e: unknown) => { if (alive) missing(m, is404(e)); });

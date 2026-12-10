@@ -1,7 +1,6 @@
 import "../styles/screens/pages_DayCallRecord.css"; // #1236 이 화면만 쓰는 전역 규칙 — 다른 import 보다 먼저(원래 순서 유지)
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
-import { fakeDayCallHistory, fakeDayCallStats } from "../briefsFake";
 import { DAY_CALL_KINDS, KIND_KO, LIVE_RECORD_MIN, MARKET_INDEX, MARKET_KO, percent, rate, scoredOutcome, STAGE_KO, STAGE_MARK, verdictText } from "../dayCall";
 import type { DayCallCallStats, DayCallHistory, DayCallHistoryItem, DayCallKind, DayCallMarket, DayCallStage, DayCallStats } from "../types";
 
@@ -72,12 +71,17 @@ export default function DayCallRecord() {
     setPending(false);
     api.dayCallHistory(market, DAYS).then((h) => alive && setHist(h)).catch((e: unknown) => {
       if (!alive) return;
-      if (is404(e) && import.meta.env.DEV) setHist(fakeDayCallHistory(market, DAYS));
+      if (import.meta.env.DEV && is404(e)) {
+        // #1309 예시는 개발 분기 안에서만 받는다 — 운영 번들에 싣지 않는다
+        void import("../briefsFake").then(({ fakeDayCallHistory }) => { if (alive) setHist(fakeDayCallHistory(market, DAYS)); });
+      }
       else if (is404(e)) setPending(true);
       else setFailed(true);
     });
     api.dayCallStats(market, DAYS).then((s) => alive && setStats(s)).catch((e: unknown) => {
-      if (alive && is404(e) && import.meta.env.DEV) setStats(fakeDayCallStats(market, DAYS));
+      if (import.meta.env.DEV && alive && is404(e)) {
+        void import("../briefsFake").then(({ fakeDayCallStats }) => { if (alive) setStats(fakeDayCallStats(market, DAYS)); });
+      }
     });
     return () => { alive = false; };
   }, [market]);

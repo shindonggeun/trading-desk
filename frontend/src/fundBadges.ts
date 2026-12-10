@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "./api";
-import { FAKE_CHANGES } from "./fundsFake";
 import type { FundChangeItem } from "./types";
 
 /**
@@ -19,7 +18,9 @@ function load(tickers: string[]): Promise<Record<string, FundChangeItem[]>> {
     .then((v) => v.items ?? {})
     .catch((e) => {
       cache.delete(key); // 실패는 붙잡지 않는다 — 다음 화면에서 다시 받는다
-      return import.meta.env.DEV && e instanceof ApiError && (e.status === 404 || e.status === 503) ? FAKE_CHANGES.items : {};
+      return import.meta.env.DEV && e instanceof ApiError && (e.status === 404 || e.status === 503)
+        ? import("./fundsFake").then(({ FAKE_CHANGES }) => FAKE_CHANGES.items) // #1309 개발 분기 안에서만 받는다
+        : {};
     });
   cache.set(key, { at: Date.now(), p });
   return p;

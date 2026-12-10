@@ -10,10 +10,18 @@ type name, or a short fixed text - never a message that could carry a URL, a key
 and when the next pass is due. A loop that covers more than one source records each one as a ``part``
 (GDELT news and sector news in one pass), so one source failing marks only its own line.
 
+#1307 a pass has a time limit (``LIMITS``, by job name): past it the pass is recorded as failed ("timed out
+after Ns", logged) and, for a job whose pass is safe to cancel, cancelled - the loop then waits ``retry`` and
+runs again. A job whose pass must not be cut (it holds the ChatGPT slot around a model call in a worker thread,
+claims queued runs, or issues a broker token that revokes the last one) is only watched: the pass runs on, the
+failure is recorded, and its line shows ``stale`` until it ends. Either way two passes still never overlap - a
+cancelled pass is waited for until it has really ended.
+
 State, in order: ``off`` (not started here: a switch, no key, scripted runs), ``stopped`` (the task
-ended), ``running`` (a task that keeps its own loop - only whether it is alive is known), ``error`` (the
-last attempt failed), ``starting`` (no pass finished yet), ``stale`` (the next pass is overdue by more
-than its grace, while no pass of it or its parent is running), ``fresh``.
+ended), ``running`` (a task that keeps its own loop - only whether it is alive is known), ``stale`` (a pass
+of it or its parent is still running past its time limit), ``error`` (the last attempt failed), ``starting``
+(no pass finished yet), ``stale`` (the next pass is overdue by more than its grace, while no pass of it or
+its parent is running), ``fresh``.
 """
 
 from __future__ import annotations
@@ -32,6 +40,55 @@ GRACE_MIN_SEC = 120.0          # a pass may run late by this much (or half its i
 MAX_ERROR_LEN = 80
 
 Delay = float | Callable[[], float]
+
+
+@dataclass(frozen=True)
+class Limit:
+    """How long one pass of a job may run (#1307). ``cancel=False``: past it the pass is recorded as failed
+    and shown ``stale``, but left to finish - cutting it would do more harm than waiting (see ``LIMITS``)."""
+    sec: float
+    cancel: bool = True
+
+
+_WATCH = False
+# #1307 every run_forever job of desk.roles.JOBS (tests/test_jobs.py holds them to it): a few times a normal
+# pass, at least a minute, and well under how long the job may stay silent. Parts run inside their parent's
+# pass and share its limit; prewarm, kis_stream and run_events keep loops of their own (state ``running``).
+LIMITS: dict[str, Limit] = {
+    # the new token revokes the last one: cut between the issue and its save, the desk would stand on neither
+    "tokens": Limit(120, _WATCH),
+    "listing": Limit(600),
+    # a KIS token renewed on a 401 inside a read keeps the ask counted through a cancel (desk.token_store)
+    "futures_snapshot": Limit(300),
+    "futures_close_quote": Limit(120),
+    "futures_bars": Limit(180),
+    "demand_wants": Limit(60),
+    "demand": Limit(120),
+    "nq_watch": Limit(180),
+    "nq_weekly": Limit(180),
+    "nq_fast": Limit(90),
+    "line_signals": Limit(180),
+    "sector_movers": Limit(300),
+    "holding_watch": Limit(180),
+    "btc_liquidations": Limit(120),     # the sockets are their own tasks: only the flush is timed
+    "credit": Limit(600),
+    # the news digest reads the headlines under the ChatGPT slot in a worker thread: a cancel would free the
+    # slot while the model call goes on (a run could start beside it) and let the next pass start a second one
+    "news": Limit(1800, _WATCH),
+    "calendar": Limit(1800),
+    "snapshots": Limit(120),
+    "snapshots_analyst": Limit(120),
+    "briefs": Limit(1800, _WATCH),      # the ChatGPT slot and the brief's one-at-a-time flag, as the news digest
+    "day_call": Limit(900),             # each of its three reads is already bounded at 180 s
+    "krx": Limit(900),                  # its read is already bounded at 600 s
+    "report_scheduler": Limit(3600, _WATCH),   # the slot and the flag as above, and a push claimed mid-send
+    "funds": Limit(1800),
+    "scoring": Limit(1800),             # one write per run: a cut sweep only leaves the rest for the next
+    "calibration_live": Limit(300),
+    "purge": Limit(1800),               # one transaction in a worker thread: it ends on its own either way
+    # a claim cut between the database and the run manager would leave a run "running" with no worker
+    "run_queue": Limit(120, _WATCH),
+}
 
 
 def _error_text(exc: BaseException | str) -> str:
@@ -58,9 +115,15 @@ class Job:
     looped: bool = False          # run through run_forever (else a spawned task with its own loop)
     ended: str | None = None
     note: dict | None = None      # #674 what the last pass judged on (a job's own words, e.g. its source)
+    limit: float | None = None    # #1307 how long one pass may run (run_forever's Limit)
     _failed_in_pass: bool = field(default=False, init=False, repr=False)
     _last_outcome_failed: bool = field(default=False, init=False, repr=False)
     _own_schedule: bool = field(default=False, init=False, repr=False)
+
+    def overran(self, at: datetime) -> bool:
+        """A pass still running past its time limit (#1307)."""
+        return (self.running and self.limit is not None and self.last_run is not None
+                and at > self.last_run + timedelta(seconds=self.limit))
 
     def ok(self, at: datetime) -> None:
         self.last_ok = at
@@ -71,6 +134,10 @@ class Job:
         self.last_error = _error_text(exc)
         self.last_error_at = at
         self._failed_in_pass = self._last_outcome_failed = True
+
+
+class _Cut(Exception):
+    """A pass cancelled at its time limit (already recorded as failed)."""
 
 
 class Jobs:
@@ -122,11 +189,14 @@ class Jobs:
 
     # --- running
     async def run_forever(self, name: str, step: Callable[[], Awaitable[float]], retry: Delay,
-                          failed: str | None = None) -> None:
+                          failed: str | None = None, limit: Limit | None = None) -> None:
         """Run ``step`` again and again: wait what it returns, or ``retry`` after an exception (logged).
-        Cancellation ends it (the app is shutting down)."""
+        A pass past its ``limit`` (default ``LIMITS[name]``, none for a name not there) is recorded as failed
+        and, if it may be, cancelled (#1307). Cancellation ends it (the app is shutting down)."""
         job = self.get(name)
         job.enabled = job.looped = True
+        limit = limit if limit is not None else LIMITS.get(name)
+        job.limit = limit.sec if limit is not None else None
         while True:
             at = self.clock()
             job.runs += 1
@@ -134,9 +204,11 @@ class Jobs:
             job.running = True
             job._failed_in_pass = False
             try:
-                delay = await step()
+                delay = await self._pass(job, step, limit)
             except asyncio.CancelledError:
                 raise
+            except _Cut:
+                delay = retry() if callable(retry) else retry
             except Exception as exc:
                 log.exception(failed or f"{name} failed")
                 job.fail(self.clock(), exc)
@@ -153,6 +225,34 @@ class Jobs:
                 if child.parent == name and not child._own_schedule:
                     child.interval, child.next_due = delay, job.next_due
             await asyncio.sleep(delay)
+
+    async def _pass(self, job: Job, step: Callable[[], Awaitable[float]], limit: Limit | None) -> object:
+        """One pass, in a task of its own so its time limit can be told apart from a timeout of its own.
+        Past the limit: recorded as failed, then cancelled (``_Cut``) or, ``cancel=False``, waited for. A
+        cancelled pass is waited for until it has ended either way, so two passes never overlap; one that
+        ignores the cancel keeps its line ``stale`` (``Job.overran``)."""
+        if limit is None:
+            return await step()
+        task = asyncio.ensure_future(step())
+        try:
+            done, _ = await asyncio.wait({task}, timeout=limit.sec)
+            if done:
+                return task.result()
+            job.fail(self.clock(), f"timed out after {limit.sec:.0f}s")
+            if limit.cancel:
+                log.error("%s: a pass ran past its %.0fs limit - cancelled, the next one runs after the retry wait",
+                          job.name, limit.sec)
+                task.cancel()
+            else:
+                log.error("%s: a pass ran past its %.0fs limit - left to finish (not safe to cancel)",
+                          job.name, limit.sec)
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            task.cancel()                  # shutting down: the pass goes with the loop
+            raise
+        if task.cancelled():
+            raise _Cut
+        return task.result()               # a pass left to finish: its own wait (or its exception, as any)
 
     def _wait(self, name: str, delay: object, retry: Delay) -> float:
         """What a pass returned as its wait. #628: None or a value that is no finite number would end the
@@ -197,11 +297,13 @@ class Jobs:
             return "stopped"
         if not job.looped and job.parent is None:
             return "running"
+        parent = self._jobs.get(job.parent) if job.parent else None
+        if job.overran(at) or (parent is not None and parent.overran(at)):
+            return "stale"                 # #1307 a pass stuck past its limit (or a cancel it ignores)
         if job._last_outcome_failed:
             return "error"
         if job.last_ok is None:
             return "starting"
-        parent = self._jobs.get(job.parent) if job.parent else None
         if job.next_due is not None and not job.running and not (parent and parent.running):
             grace = max(GRACE_MIN_SEC, (job.interval or 0) / 2)
             if at > job.next_due + timedelta(seconds=grace):

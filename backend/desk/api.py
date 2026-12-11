@@ -3643,7 +3643,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         live = channels.is_live(bars, interval)
         stamp = (bars[-1]["at"], round(bars[-1]["close"] * 1e4), live) if bars else ("", 0, False)
         if memo is None or memo[1:4] != stamp:
-            # #1380 on the compute pool (two threads), not the default executor: a burst's 16 lines computed on 16
+            # #1380 on the compute pool (one thread), not the default executor: a burst's 16 lines computed on 16
             # threads at once kept the GIL among them and the event loop waited for it 40-50 ms at a time
             found = await pools.run(pools.COMPUTE, channels.lines, bars, interval, lines_bt.rates(ticker, interval), live)
             # #679 a daily chart also gets the lines of months (daily) and years (weekly): long_lines

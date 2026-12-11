@@ -3,6 +3,7 @@
 // 1) charts 청크 응답을 붙잡아 둔 채로도 소개 문단과 지수 카드(결론 · 숫자)가 뜨고, 차트 자리는 같은 높이로 잡혀 있다.
 // 2) 붙잡은 청크를 놓으면 그 자리에 주봉 차트(canvas)와 범례가 그려지고, 숫자 칸(dl.wm-facts)의 위치는 그대로다.
 // 3) 붙잡지 않으면 데이터가 온 뒤 차트가 그대로 그려진다(390 · 1440).
+// 4) charts 청크를 못 받으면(배포 직후 옛 청크 404 등) 화면은 그대로이고 차트 자리만 "주봉 차트를 불러오지 못했습니다."
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -73,6 +74,18 @@ try {
     const again = await context.newPage();
     await again.goto(`${server.origin}/#/weekly`);
     await again.locator(".wm-card .wm-chart canvas").first().waitFor({ timeout: 20_000 });
+    await again.close();
+
+    // 4) 청크를 못 받는 방문 — 새 컨텍스트(모듈 캐시 없음)
+    const broken = await browser.newContext({ viewport: { width, height: 900 }, isMobile: mobile, hasTouch: mobile, serviceWorkers: "block" });
+    await broken.route((u) => u.origin !== server.origin, (route) => route.abort("blockedbyclient"));
+    await broken.route(/\/assets\/charts-[\w-]+\.js$/, (route) => route.abort("failed"));
+    const bad = await broken.newPage();
+    await bad.goto(`${server.origin}/#/weekly`);
+    await bad.locator(".wm-card .wm-headline", { hasText: MAP.text.headline }).waitFor({ timeout: 20_000 });
+    await bad.locator(".wm-card", { hasText: "주봉 차트를 불러오지 못했습니다." }).waitFor({ timeout: 20_000 });
+    assert.ok(await bad.locator(".wm-card .wm-facts").isVisible(), `${width}: the numbers stay when the chart chunk fails`);
+    await broken.close();
     await context.close();
     console.log(`ok ${width}`);
   }

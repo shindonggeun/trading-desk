@@ -3503,12 +3503,13 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
     # #527 the paper account: the scored plans traded with won on paper (no orders, no LLM)
     paper_desk = paper.Paper(engine, dict if settings.fake_runs else paper.yahoo_rates, listing_name,
-                            public_only=protected)
+                            public_only=protected, names_of=universe.names)   # #1397 one query, not one a ticker
     app.state.paper = paper_desk
     # #775 legacy: another account's paper account leaves out the runs that read the broker account, as
     # GET /api/runs does (protected mode trades proven public runs only, whoever asks)
     others_paper = paper_desk if protected else paper.Paper(
-        engine, paper_desk.fetch_rates, listing_name, scope=not_(account_run(run_rows.c.options)))
+        engine, paper_desk.fetch_rates, listing_name, scope=not_(account_run(run_rows.c.options)),
+        names_of=universe.names)
 
     def paper_for(request: Request) -> paper.Paper:
         return paper_desk if others_paper is paper_desk or owns(request) else others_paper

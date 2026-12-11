@@ -31,7 +31,7 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -449,10 +449,13 @@ class Paper:
 
     def __init__(self, engine: Engine, rates: Callable[[], dict[str, float]] = yahoo_rates,
                  name_of: Callable[[str], str | None] | None = None, *, public_only: bool = False,
-                 scope: ColumnElement[bool] | None = None) -> None:
+                 scope: ColumnElement[bool] | None = None,
+                 names_of: Callable[[Iterable[str]], dict[str, str]] | None = None) -> None:
         """``scope`` narrows the runs traded (#775: another account's paper account trades no run that read
-        the broker account); the settings row stays the desk's one."""
-        self.engine, self.fetch_rates, self.name_of = engine, rates, name_of
+        the broker account); the settings row stays the desk's one. ``names_of`` (#1397) names many tickers at
+        once: a computation then reads the listed names of its unnamed runs in one go instead of ``name_of``
+        per ticker."""
+        self.engine, self.fetch_rates, self.name_of, self.names_of = engine, rates, name_of, names_of
         self._source = (runs_t.c.status == "done",)
         if public_only:
             self._source += (proven_public_run(runs_t),)
@@ -576,7 +579,7 @@ class Paper:
             needs_uncached_fx = not stamp[-1] and any(market_of(run["ticker"]) == "US" for run in runs)
             if needs_uncached_fx:
                 rates = self.rates()
-            got = simulate(runs, settings, rates, now, self.name_of)
+            got = simulate(runs, settings, rates, now, self._namer(runs))
             scored = stamp[1]
             if scored is not None and scored.tzinfo is None:
                 scored = scored.replace(tzinfo=UTC)
@@ -585,6 +588,14 @@ class Paper:
             if not needs_uncached_fx:
                 self._cache = (key, out)
             return out
+
+    def _namer(self, runs: list[dict]) -> Callable[[str], str | None] | None:
+        """#1397 the names of the runs without one, read together (``names_of``) before the computation."""
+        if self.names_of is None:
+            return self.name_of
+        unnamed = {run["ticker"] for run in runs if not (run.get("options") or {}).get("name")}
+        names = self.names_of(unnamed) if unnamed else {}
+        return names.get
 
     def summary(self) -> dict:
         r = self.result()

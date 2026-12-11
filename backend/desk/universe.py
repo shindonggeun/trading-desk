@@ -8,6 +8,7 @@ a day and searched there, so typing in the search box never calls Toss.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from datetime import timedelta
 
 from sqlalchemy import delete, func, insert, or_, select
@@ -19,6 +20,7 @@ from .db import aware, instruments, now
 log = logging.getLogger(__name__)
 
 MAX_AGE = timedelta(hours=20)
+NAMES_CHUNK = 500        # #1397 tickers per IN list (two lists a query: well under any bind-parameter limit)
 KR_SUFFIX = {"KOSPI": ".KS", "KOSDAQ": ".KQ"}
 # Plain stocks first, then funds: "삼성" should show 삼성전자 before KODEX 삼성그룹.
 TYPE_ORDER = {"STOCK": 0, "DEPOSITARY_RECEIPT": 1, "FOREIGN_STOCK": 1, "ETF": 2, "FOREIGN_ETF": 2, "ETN": 3}
@@ -119,6 +121,29 @@ class Universe:
                 or_(instruments.c.yahoo == ticker.upper(), instruments.c.symbol == ticker.upper()))
             ).mappings().first()
         return {"name": row["name"], "market": row["market"]} if row else None
+
+    def names(self, tickers: Iterable[str]) -> dict[str, str]:
+        """#1397 ``lookup``'s name for many tickers in one query per ``NAMES_CHUNK``: {ticker as given: name},
+        the unknown ones left out. A ticker matching one listing's Yahoo ticker and another's symbol takes the
+        Yahoo one. No tickers, no query."""
+        asked = {t: t.upper() for t in tickers if t}
+        wanted = sorted(set(asked.values()))
+        by_yahoo: dict[str, str] = {}
+        by_symbol: dict[str, str] = {}
+        for i in range(0, len(wanted), NAMES_CHUNK):
+            chunk = wanted[i:i + NAMES_CHUNK]
+            with self.engine.connect() as conn:
+                rows = conn.execute(select(instruments.c.yahoo, instruments.c.symbol, instruments.c.name).where(
+                    or_(instruments.c.yahoo.in_(chunk), instruments.c.symbol.in_(chunk)))).all()
+            for yahoo, symbol, name in rows:
+                by_yahoo.setdefault(yahoo, name)
+                by_symbol.setdefault(symbol, name)
+        out = {}
+        for ticker, upper in asked.items():
+            name = by_yahoo.get(upper) or by_symbol.get(upper)
+            if name:
+                out[ticker] = name
+        return out
 
     def market_of(self, symbol: str) -> str | None:
         """#477: the market of a broker symbol (a bare KRX code), by the primary key - cheap enough for

@@ -118,3 +118,18 @@ def test_toss_gives_up_after_repeated_rate_limits(monkeypatch):
     with pytest.raises(toss.TossError, match="429"):
         asyncio.run(broker.list_stocks("NYSE"))
     assert slept == [toss.MAX_RETRY_AFTER_SEC] * toss.RATE_LIMIT_RETRIES
+
+
+def test_names_reads_many_tickers_in_one_query_as_lookup_names_them(db_url):
+    from sqlalchemy import event
+
+    universe = _universe(db_url)
+    statements = []
+    event.listen(universe.engine, "before_cursor_execute", lambda *a: statements.append(a[2]))
+    asked = ["NVDA", "nvda", "005930.KS", "005930", "247540.KQ", "122630.KS", "NOPE.KS"]
+    got = universe.names(asked)
+    assert len(statements) == 1                                   # #1397 one IN query, not one a ticker
+    assert got == {t: universe.lookup(t)["name"] for t in asked if universe.lookup(t)}
+    assert got["nvda"] == "엔비디아" and got["005930"] == "삼성전자" and "NOPE.KS" not in got
+    statements.clear()
+    assert universe.names([]) == {} and statements == []         # nothing to name, nothing asked

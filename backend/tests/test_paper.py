@@ -495,3 +495,40 @@ def test_a_due_rate_refetch_runs_behind_the_held_rates(tmp_path, monkeypatch):
         threading.Event().wait(0.01)
     assert desk.rates() == {"2026-10-01": 1400.0, "2026-10-02": 1410.0} and len(calls) == 2
     engine.dispose()
+
+
+@pytest.mark.parametrize("distinct", [4, 40])
+def test_a_cold_computation_names_its_runs_in_one_query(db_url, distinct):
+    """#1397 the unnamed runs' listed names are read together: the statements of a cold computation do not grow
+    with the tickers, and the trades carry the names ``lookup`` gives one by one."""
+    from sqlalchemy import event
+
+    from desk.db import instruments, make_engine, migrate
+    from desk.db import now as db_now
+    from desk.db import runs as runs_t
+    from desk.universe import Universe
+
+    migrate(db_url)
+    engine = make_engine(db_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(instruments.insert(), [
+                {"symbol": f"{k:06d}", "yahoo": f"{k:06d}.KS", "name": f"listed {k}", "name_key": f"listed{k}",
+                 "market": "KOSPI", "security_type": "STOCK", "updated_at": db_now()} for k in range(distinct)])
+            for i in range(distinct * 2):
+                run = _run(f"r{i:03d}", ticker=f"{i % distinct:06d}.KS" if i % 5 else f"{i % distinct:06d}")
+                if i == 1:
+                    run["options"] = {**run["options"], "name": "kept"}         # a named run keeps its name
+                conn.execute(runs_t.insert().values(**run, trade_date="2026-10-01", status="done",
+                                                    outcome_status=run["outcome"]["status"]))
+        universe = Universe(engine)
+        one_by_one = paper.Paper(engine, dict, lambda t: (universe.lookup(t) or {}).get("name")).result(NOW)
+        statements = []
+        event.listen(engine, "before_cursor_execute", lambda *a: statements.append(a[2]))
+        batched = paper.Paper(engine, dict, names_of=universe.names).result(NOW)
+        named = [s for s in statements if "instruments" in s]
+        assert len(named) == 1 and len(statements) == 6     # settings and stamp twice, the plans, the names
+        assert batched["trades"] == one_by_one["trades"]
+        assert {t["name"] for t in batched["trades"]} == {f"listed {k}" for k in range(distinct)} | {"kept"}
+    finally:
+        engine.dispose()

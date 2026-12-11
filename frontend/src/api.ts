@@ -9,7 +9,7 @@ import type { LoadUsOptions, UsOptionsResponse } from "./usOptionsTypes";
 import type { FundingRateResponse, LoadFundingRate } from "./fundingRateTypes";
 import type { StockSocialResponse } from "./stockSocial";
 import type { DayCallSectorsResponse } from "./components/DayCallSectors";
-import type { ChartRead, GapReport, LinesReport, LineTf } from "./types";
+import type { ChartRead, GapReport, LinesReport, LineTf, SrLevel, Trendline } from "./types";
 import type { RunRead, StockInvestors, StockInvestorsIntraday } from "./types";
 import { reviewPath } from "./chartFills";
 import { followSse, type StreamState } from "./sseFollow";
@@ -259,6 +259,13 @@ export interface Candles {
 /** #1404 GET /api/batch/candles?fields=close — 봉마다 at · close 만(작은 차트는 종가 선만 그린다). 일괄 경로가 없는 서버에서
  *  하나씩 받은 전체 봉(Candles)도 이 모양에 맞는다 */
 export type CloseCandles = Omit<Candles, "bars"> & { bars: Pick<Candles["bars"][number], "at" | "close">[] };
+
+/** #1405 GET /api/batch/levels?view=board — 시장 보드 한 줄(지지 · 저항 · 추세선)이 읽는 필드만. 일괄 경로가 없는 서버에서
+ *  하나씩 받은 전체 지지 · 저항(SupportResistance)도 이 모양에 맞는다 */
+export type BoardLevels = Pick<SupportResistance, "reference_price" | "as_of"> & {
+  levels: Pick<SrLevel, "price" | "basis">[];
+  trendlines?: Pick<Trendline, "kind" | "state" | "price_now" | "slope_pct_per_bar">[];
+};
 
 /** #653 GET /api/candles/live — 마지막 봉을 지금 값으로 이어 붙인 것. bar.at 은 봉 시작(UTC ISO).
  *  state: updated(마지막 봉이 움직임) · appended(새 봉) · price_only(봉은 그대로, 값만 — 체결 · 추정이 없거나 추정이 실제 봉 칸에 듦) */

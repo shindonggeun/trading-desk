@@ -14,6 +14,7 @@ import { api } from "../api";
 import { price } from "../format";
 import { crosshairTime } from "./chartFormat";
 import type { WeeklyMap } from "../types";
+import WeeklyMapLegend from "./WeeklyMapLegend";
 import { css, useColorScheme } from "../chartColors";
 
 /**
@@ -137,10 +138,7 @@ function WeeklyMapChartInner({ map }: { map: WeeklyMap }) {
     <div className="wm-chart-box">
       <div ref={box} className="wm-chart" role="img"
         aria-label={`${map.name} 주봉 차트 — 검정선 ${price(map.lines.black.price)}, 빨간선 ${price(map.lines.red.price)}, 50주 볼린저 ${price(map.bollinger.lower)}~${price(map.bollinger.upper)}`} />
-      <p className="wm-legend muted small">
-        <span className="wm-key wm-key-black" /> 검정선(20주) <span className="wm-key wm-key-red" /> 빨간선(60주){" "}
-        <span className="wm-key wm-key-bb" /> 50주 볼린저 · 점선 = 지지 · 저항 · ↑ V자 예외 · ● 밴드 하단 뒤 더 하락
-      </p>
+      <WeeklyMapLegend />
     </div>
   );
 }

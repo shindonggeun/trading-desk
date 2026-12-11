@@ -1,8 +1,8 @@
 import "../styles/screens/pages_WeeklyMap.css"; // #1236 이 화면만 쓰는 전역 규칙 — 다른 import 보다 먼저(원래 순서 유지)
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import InstrumentSearch, { type Picked } from "../components/InstrumentSearch";
-import WeeklyMapChart from "../components/WeeklyMapChart";
+import WeeklyMapLegend from "../components/WeeklyMapLegend";
 import WeeklyPositionHelp from "../components/WeeklyPositionHelp";
 import { useFavorites } from "../favorites";
 import { price } from "../format";
@@ -15,6 +15,21 @@ import { chartsLink, nextLines, WEEKLY_WORDS, weeklyEvidence } from "../weekly";
  * 결론 한 줄 · 주봉 차트 · 숫자 · 과거 기록으로. 맨 아래 용어 풀이와 계획 체크리스트.
  * 한 지수가 실패하면 그 카드만 "불러오지 못함".
  */
+
+// #1401 주봉 차트는 차트 라이브러리 청크(charts, 52KB gz)를 끌고 온다 — 정적으로 두면 이 화면 청크가 그것까지 받아야
+// 첫 글을 그려 휴대폰 LCP 가 그 뒤로 밀린다. 따로 받고, 화면이 그려지면 바로 받기 시작한다(WeeklyMap 의 effect).
+const loadChart = () => import("../components/WeeklyMapChart");
+const WeeklyMapChart = lazy(loadChart);
+
+/** 차트를 받는 동안 같은 크기의 자리 — 숫자 · 글이 밀리지 않게 */
+function ChartSlot() {
+  return (
+    <div className="wm-chart-box" aria-busy="true">
+      <div className="wm-chart" />
+      <WeeklyMapLegend />
+    </div>
+  );
+}
 
 const pct = (v: number | null | undefined) => (v == null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(1)}%`);
 const tone = (v: number | null | undefined) => (v == null ? "" : v > 0 ? "up" : v < 0 ? "down" : "");
@@ -79,7 +94,7 @@ function MapCard({ map, focused }: { map: Map; focused: boolean }) {
             : ` · 위치 그대로(${w.name})`}
         </p>
       )}
-      <WeeklyMapChart map={map} />
+      <Suspense fallback={<ChartSlot />}><WeeklyMapChart map={map} /></Suspense>
       <dl className="wm-facts">
         <Fact name="검정선(20주)" value={price(map.lines.black.price)} sub={pct(map.lines.black.pct)} cls={tone(map.lines.black.pct)} />
         <Fact name="빨간선(60주)" value={price(map.lines.red.price)} sub={pct(map.lines.red.pct)} cls={tone(map.lines.red.pct)} />
@@ -156,6 +171,7 @@ export default function WeeklyMap({ query }: { query: URLSearchParams }) {
   const [favOn, setFavOn] = useState(loadFavOn);
   const favorites = useFavorites().list ?? [];
   const focus = query.get("symbol")?.toUpperCase() ?? null;
+  useEffect(() => { loadChart().catch(() => {}); }, []);   // #1401 첫 그리기 뒤 차트 청크를 데이터와 나란히 받는다
   useEffect(() => {
     let alive = true;
     api.weeklyMaps().then((r) => alive && setMaps(r.maps), () => alive && setFailed(true));

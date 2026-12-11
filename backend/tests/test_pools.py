@@ -161,3 +161,8 @@ def test_the_loops_default_executor_is_the_one_to_thread_runs_on():
 
     default, name = asyncio.run(none_yet())
     assert name.startswith("asyncio_") and default._max_workers == ThreadPoolExecutor()._max_workers
+
+
+def test_compute_runs_one_job_at_a_time():
+    """#1380 계산 풀은 1 스레드: 둘이면 선 burst 에서 두 계산 스레드(와 원천 파싱)가 GIL 을 돌려 써 루프가 50 ms 굶었다."""
+    assert pools.COMPUTE_WORKERS == 1 and pools.COMPUTE._max_workers == 1

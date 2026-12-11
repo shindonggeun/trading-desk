@@ -10,8 +10,8 @@ blocking reads (Yahoo ~0.2-1 s each, dozens at once) took its threads and every 
   default executor: here they queued behind the burst's bars (the board's cold p95 0.92 -> 1.07 s, measured as
   below), there they are a few at a time (desk.api BOARD_PARALLEL) and the bars no longer crowd them.
 - ``COMPUTE``: CPU work big enough to stall the event loop (a long chart's indicators, the lines screen's channels
-  and trendlines - #1380). Under the GIL more threads would not run it faster; two keep one long job from holding
-  up the next. Many threads computing at once also keep the GIL among themselves and starve the loop (#1380).
+  and trendlines, the watchboard's rows - #1380). One thread: under the GIL more would not run it faster, and two
+  computing at once keep the GIL among themselves (with the sources' parsing) and starve the loop (#1380).
 - ``PREWARM``: desk.prewarm's passes (#864) - a slow pass never takes the pages' threads.
 - ``ADMISSION``: each request's policy and session checks (#858) - never behind a source read.
 - ``WEEKLY``: desk.weekly_map's cold weekly bars for its few targets (#1306), side by side - a pool made once
@@ -48,7 +48,12 @@ from typing import Any
 # 24-ticker stress bundle 1.13 / 1.14 s; 0.97 / 0.78 s (before: 1.66 / 1.66; 0.94 / 0.75). Yahoo reads at once,
 # most: 20 and 18 (before: 20 and 14).
 SOURCE_WORKERS = 14
-COMPUTE_WORKERS = 2
+# #1380 one: with two the lines screen's burst still left the event loop 40-50 ms gaps now and then (the two
+# threads, and the sources' parsing, handing the GIL round while the loop waited for it). tests/loop_profile.py
+# --scenario lines --samples 20 --slow-ms 5 (170 ms origins, 1 ms switch interval, 12 runs before / 17 after): a
+# burst's longest gap p50 21 -> 18 ms, p90 28 -> 24 ms, bursts over 30 ms 12 / 240 -> 3 / 340; wall and CPU the
+# same. A job queued behind a burst's lines waits no longer either: two threads take as long to clear the queue.
+COMPUTE_WORKERS = 1
 PREWARM_WORKERS = 4      # #864
 ADMISSION_WORKERS = 4    # #858
 WEEKLY_WORKERS = 5       # #1306 desk.weekly_map.TARGETS

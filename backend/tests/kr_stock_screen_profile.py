@@ -1,5 +1,5 @@
 """Offline profile of the Korean stock screen's backend reads (#1272). From backend:
-python -m tests.kr_stock_screen_profile [--samples 20] [--origin-ms 170]
+python -m tests.kr_stock_screen_profile [--samples 20] [--origin-ms 170] [--trace]
 
 The screen ``#/chart/<code>.KS`` asks, when it opens, the chart's first reads (frontend chartPrefetch.ts and the
 chart hooks: candles 1d x130 with RSI / Stochastic, levels, gaps, lines, oscillator, entry-now, the chart read,
@@ -17,6 +17,9 @@ Cases, per ticker - 005930.KS (its own Binance contract) and 207940.KS (no contr
   of the bundle and of each path inside it, and the origin calls one bundle made.
 - ``warm``: the same bundle right after, nothing emptied.
 Each path alone, cold, is measured too (``--solo``).
+#1378 ``--trace``: the last cold bundle's Yahoo bar reads, each as interval x count and when it started (ms after the
+bundle did; another ticker's - the chart read's lead peers - named) - a read that waited for a desk.pools.SOURCE
+slot starts an origin delay late.
 """
 
 from __future__ import annotations
@@ -78,6 +81,12 @@ class Origins:
         self.delay = delay
         self.counts: Counter[str] = Counter()
         self.lock = threading.Lock()
+        self.trace: list[tuple[float, str, str, int]] | None = None   # #1378 (when, ticker, interval, count)
+
+    def bar_read(self, ticker: str, interval: str, count: int) -> None:
+        with self.lock:
+            if self.trace is not None:
+                self.trace.append((time.perf_counter(), ticker, interval, count))
 
     def hit(self, kind: str) -> None:
         with self.lock:
@@ -172,6 +181,7 @@ class FakeKis:
 
 def build(origins: Origins):
     def yahoo_candles(ticker, interval, count):
+        origins.bar_read(ticker, interval, count)
         origins.sync("yahoo candles")
         return _bars(ticker, interval, count)
 
@@ -282,7 +292,7 @@ async def _idle(prices) -> None:
         await asyncio.sleep(.01)
 
 
-async def profile(samples: int, origin_ms: float, solo: bool) -> dict:
+async def profile(samples: int, origin_ms: float, solo: bool, trace: bool = False) -> dict:
     origins = Origins(origin_ms / 1000)
     prices, estimator, flow, yahoo_candles, yahoo_quote, yahoo_rows = build(origins)
     report: dict = {"origin_ms": origin_ms, "samples": samples, "now_utc": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -325,14 +335,20 @@ async def profile(samples: int, origin_ms: float, solo: bool) -> dict:
                 requests = bundle(ticker)
                 for state in ("cold", "warm"):
                     totals, per, calls, statuses = [], {label: [] for label, _, _ in requests}, Counter(), Counter()
+                    reads: list[str] = []
                     for _ in range(samples):
                         await _idle(prices)
                         if state == "cold":
                             reset(app, prices, estimator, flow, investors_caches())
                         before = origins.counts.copy()
+                        origins.trace = [] if trace and state == "cold" else None
                         start = time.perf_counter()
                         got = await asyncio.gather(*(_get(client, p, q) for _, p, q in requests))
                         totals.append((time.perf_counter() - start) * 1000)
+                        if origins.trace is not None:
+                            reads = [f"{interval} x{count}{'' if read == ticker else f' ({read})'} @{(at - start) * 1000:.0f}"
+                                     for at, read, interval, count in sorted(origins.trace)]
+                            origins.trace = None
                         calls += origins.counts - before
                         for (label, _, _), (ms, status) in zip(requests, got, strict=True):
                             per[label].append(ms)
@@ -342,7 +358,7 @@ async def profile(samples: int, origin_ms: float, solo: bool) -> dict:
                         "bundle_p95": _p95(totals),
                         "paths": {k: {"p50": statistics.median(v), "p95": _p95(v)} for k, v in per.items()},
                         "origin_calls_per_bundle": {k: v / samples for k, v in sorted(calls.items())},
-                        "statuses": dict(statuses)})
+                        "statuses": dict(statuses), **({"yahoo_reads": reads} if reads else {})})
                 if solo:
                     singles = [(label, p, q) for label, p, q in requests]
                     singles += [(label, p, {"ticker": ticker}) for label, p in EXTRA]
@@ -376,6 +392,10 @@ def _table(report: dict) -> str:
             lines.append(f"| {case['ticker']} | {case['state']} | {case['bundle_p50']:,.0f} / {case['bundle_p95']:,.0f} ms | "
                          + ", ".join(f"{k} {v['p95']:,.0f}" for k, v in slow) + " | "
                          + ", ".join(f"{k} {v:g}" for k, v in case["origin_calls_per_bundle"].items()) + " |")
+    for case in report["cases"]:
+        if case.get("yahoo_reads"):
+            lines.append(f"\n{case['ticker']} 냉간 묶음 마지막 회 Yahoo 봉 읽기(주기 x개수 @시작 ms): "
+                         + ", ".join(case["yahoo_reads"]))
     solo = [c for c in report["cases"] if "path" in c]
     if solo:
         lines += ["", "| 종목 | 경로 | 상태 | p50 / p95 | 원천 호출 | 응답 |", "|---|---|---|---|---|---|"]
@@ -391,8 +411,9 @@ def main() -> None:
     parser.add_argument("--origin-ms", type=float, default=170.0)
     parser.add_argument("--solo", action="store_true", help="each path alone too")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--trace", action="store_true", help="the last cold bundle's Yahoo bar reads")
     args = parser.parse_args()
-    report = asyncio.run(profile(args.samples, args.origin_ms, args.solo))
+    report = asyncio.run(profile(args.samples, args.origin_ms, args.solo, args.trace))
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     print(_table(report))

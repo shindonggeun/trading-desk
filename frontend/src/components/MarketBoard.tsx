@@ -1,6 +1,6 @@
 import "../styles/screens/components_MarketBoard.css"; // #1236 이 화면만 쓰는 전역 규칙 — 다른 import 보다 먼저(원래 순서 유지)
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { api, batchGet, type Candles } from "../api";
+import { api, batchGet, type CloseCandles } from "../api";
 import { price } from "../format";
 import {
   type BoardMode, loadMarkets, loadMode, loadOpen, MARKETS_CHANGED, type MarketSymbol, saveMode, saveOpen,
@@ -36,7 +36,7 @@ function trendLabel(t: TrendSummary): string {
 }
 
 interface Tile {
-  bars: Candles["bars"];
+  bars: CloseCandles["bars"];
   last: number | null;
   change: number | null; // 전일 종가 대비 %
   sr: (SupportResistance & { trendlines?: TrendSummary[] }) | null;
@@ -47,13 +47,13 @@ interface Tile {
 const EMPTY: Tile = { bars: [], last: null, change: null, sr: null, est: null, error: false };
 
 /** 일봉의 마지막 두 종가로 등락률을 낸다 — 분봉 모드에서도 같은 기준. */
-function dailyChange(daily: Candles["bars"]): number | null {
+function dailyChange(daily: CloseCandles["bars"]): number | null {
   if (daily.length < 2) return null;
   const prev = daily[daily.length - 2].close;
   return prev ? ((daily[daily.length - 1].close - prev) / prev) * 100 : null;
 }
 
-function Spark({ bars, up }: { bars: Candles["bars"]; up: boolean }) {
+function Spark({ bars, up }: { bars: CloseCandles["bars"]; up: boolean }) {
   if (bars.length < 2) return <span className="spark spark-empty" />;
   const closes = bars.map((b) => b.close);
   const hi = Math.max(...closes);
@@ -144,9 +144,11 @@ function useTiles(all: MarketSymbol[], mode: BoardMode, enabled: boolean, seen: 
       const want = markets.map((m) => m.ticker).filter((t) => !(onlyNew && priced.current.tickers.has(t)));
       if (!want.length) return;
       for (const t of want) priced.current.tickers.add(t);
-      const daily = batchGet<Candles>("candles", want, { interval: "1d", count: BARS["1d"] }, (t) => api.candles(t, "1d", BARS["1d"]));
+      // #1404 등락률 · 작은 차트 · 마지막 값은 종가만 쓴다 — 봉을 at · close 로만 받는다(일봉 63개 11종목 108 KB → 45 KB)
+      const daily = batchGet<CloseCandles>("candles", want, { interval: "1d", count: BARS["1d"], fields: "close" },
+        (t) => api.candles(t, "1d", BARS["1d"]));
       const chart = mode === "1d" ? daily
-        : batchGet<Candles>("candles", want, { interval: "5m", count: BARS["5m"] }, (t) => api.candles(t, "5m", BARS["5m"]));
+        : batchGet<CloseCandles>("candles", want, { interval: "5m", count: BARS["5m"], fields: "close" }, (t) => api.candles(t, "5m", BARS["5m"]));
       const [d, c] = await Promise.all([daily, chart]);
       for (const t of want) {
         const dd = d[t], cc = c[t];

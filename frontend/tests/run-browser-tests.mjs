@@ -50,6 +50,8 @@ const TESTS = [
   ["morning-brief-missing", "loopback"],
   // the build: on the dev server the lazy MarketFlowPanel chunk can stay pending after a reload under page.clock
   ["option-flow", "build"],
+  // #1410 the qrcode chunk name only exists in the build
+  ["otp-qr-chunk", "loopback"],
   ["push-acceptance", "loopback"],
   ["push-flow-market", "loopback"],
   ["push-state", "loopback"],

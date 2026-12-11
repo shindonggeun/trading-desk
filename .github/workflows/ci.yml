@@ -195,7 +195,11 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/pip-audit"
           "$RUNNER_TEMP/pip-audit/bin/pip" install --require-hashes --no-deps -r requirements-audit.lock
+          # #1392 orjson(langsmith · langgraph-sdk 간접 의존, 앱은 직접 쓰지 않음) 권고 4건 — 고친 버전이 없다(3.13.0 이 최신).
+          # 고친 버전이 나오면 lock-backend.sh --upgrade-package orjson 으로 올리고 아래 4개를 뺀다
           "$RUNNER_TEMP/pip-audit/bin/pip-audit" --strict --require-hashes --disable-pip \
+            --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 \
             -r requirements-build.lock -r requirements-dev.lock -r requirements-audit.lock
 
   frontend:

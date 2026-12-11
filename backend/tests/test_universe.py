@@ -133,3 +133,18 @@ def test_names_reads_many_tickers_in_one_query_as_lookup_names_them(db_url):
     assert got["nvda"] == "엔비디아" and got["005930"] == "삼성전자" and "NOPE.KS" not in got
     statements.clear()
     assert universe.names([]) == {} and statements == []         # nothing to name, nothing asked
+
+
+def test_names_reads_a_long_list_chunk_by_chunk(db_url, monkeypatch):
+    from sqlalchemy import event
+
+    from desk import universe as universe_mod
+
+    universe = _universe(db_url)
+    asked = ["NVDA", "005930.KS", "005930", "247540.KQ", "122630.KS", "NOPE.KS", "nvda"]
+    whole = universe.names(asked)
+    monkeypatch.setattr(universe_mod, "NAMES_CHUNK", 2)
+    statements = []
+    event.listen(universe.engine, "before_cursor_execute", lambda *a: statements.append(a[2]))
+    assert universe.names(asked) == whole
+    assert len(statements) == 3                                   # 6 distinct upper-case tickers, 2 a query

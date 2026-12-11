@@ -1009,9 +1009,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         return min(GAPS_TTL_SEC, shared_cache.GUEST_TTL_SEC) if request_view.guest() else GAPS_TTL_SEC
     # #203: years of Yahoo bars for the RSI / Stochastic extremes and what followed them
     # (read when called: a test's price source may have no Yahoo at all)
-    oscillator_fetch = oscillator.yahoo_fetch(lambda *args: prices._yahoo_candles(*args))
+    # #1378 the daily ones join the screen's read of the ticker under way (PriceSource.yahoo_bars)
+    oscillator_fetch = oscillator.yahoo_fetch(lambda *args: prices.yahoo_bars(*args))
     # #577 the session gaps' fill odds: about eight years of daily bars, the macro calendar for the causes
-    gap_fetch = gap_fill.yahoo_fetch(lambda *args: prices._yahoo_candles(*args))
+    gap_fetch = gap_fill.yahoo_fetch(lambda *args: prices.yahoo_bars(*args))
 
     def gap_events():
         return events_calendar.CACHE.events()

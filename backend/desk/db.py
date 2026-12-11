@@ -89,6 +89,9 @@ instruments = Table(
     Column("market", String(16), nullable=False),
     Column("security_type", String(24), nullable=False),
     Column("updated_at", Timestamp, nullable=False),
+    # #1396 Universe.lookup matches the Yahoo ticker or the symbol: with this and the primary key, a BitmapOr
+    # instead of a scan of the whole listing on every name lookup
+    Index("ix_instruments_yahoo", "yahoo"),
 )
 
 # One row in practice: accounts are made with `python -m desk.cli create-user`, never over HTTP.

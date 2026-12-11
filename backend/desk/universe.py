@@ -20,7 +20,7 @@ from .db import aware, instruments, now
 log = logging.getLogger(__name__)
 
 MAX_AGE = timedelta(hours=20)
-NAMES_CHUNK = 500        # #1397 tickers per IN list (two lists a query: well under any bind-parameter limit)
+NAMES_CHUNK = 450        # #1397 tickers per IN list: two lists a query stay under the 999 bind parameters of old SQLite
 KR_SUFFIX = {"KOSPI": ".KS", "KOSDAQ": ".KQ"}
 # Plain stocks first, then funds: "삼성" should show 삼성전자 before KODEX 삼성그룹.
 TYPE_ORDER = {"STOCK": 0, "DEPOSITARY_RECEIPT": 1, "FOREIGN_STOCK": 1, "ETF": 2, "FOREIGN_ETF": 2, "ETN": 3}
@@ -123,7 +123,7 @@ class Universe:
         return {"name": row["name"], "market": row["market"]} if row else None
 
     def names(self, tickers: Iterable[str]) -> dict[str, str]:
-        """#1397 ``lookup``'s name for many tickers in one query per ``NAMES_CHUNK``: {ticker as given: name},
+        """#1397 ``lookup``'s name for many tickers in one query per ``NAMES_CHUNK`` tickers: {ticker as given: name},
         the unknown ones left out. A ticker matching one listing's Yahoo ticker and another's symbol takes the
         Yahoo one. No tickers, no query."""
         asked = {t: t.upper() for t in tickers if t}

@@ -3,7 +3,7 @@
 // 1) charts 청크 응답을 붙잡아 둔 채로도 소개 문단과 지수 카드(결론 · 숫자)가 뜨고, 차트 자리는 같은 높이로 잡혀 있다.
 // 2) 붙잡은 청크를 놓으면 그 자리에 주봉 차트(canvas)와 범례가 그려지고, 숫자 칸(dl.wm-facts)의 위치는 그대로다.
 // 3) 붙잡지 않으면 데이터가 온 뒤 차트가 그대로 그려진다(390 · 1440).
-// 4) charts 청크를 못 받으면(배포 직후 옛 청크 404 등) 화면은 그대로이고 차트 자리만 "주봉 차트를 불러오지 못했습니다."
+// 4) charts 청크를 못 받으면(배포 직후 옛 청크 404 등) 화면은 그대로이고 차트 자리만 같은 높이의 새로 고침 안내(.chunk-failed)
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -58,6 +58,7 @@ try {
     const slot = page.locator(".wm-card .wm-chart-box[aria-busy='true'] .wm-chart");
     const slotBox = await slot.boundingBox();
     assert.ok(slotBox && slotBox.height >= 200, `${width}: the chart slot keeps the chart height (${slotBox?.height})`);
+    await page.evaluate(() => document.fonts.ready);   // 글꼴이 바뀌며 줄바꿈이 달라지는 이동은 빼고 본다
     const factsBefore = await page.locator(".wm-card .wm-facts").boundingBox();
 
     // 2) 놓으면 같은 자리에 차트가 그려진다
@@ -83,7 +84,12 @@ try {
     const bad = await broken.newPage();
     await bad.goto(`${server.origin}/#/weekly`);
     await bad.locator(".wm-card .wm-headline", { hasText: MAP.text.headline }).waitFor({ timeout: 20_000 });
-    await bad.locator(".wm-card", { hasText: "주봉 차트를 불러오지 못했습니다." }).waitFor({ timeout: 20_000 });
+    const failedSlot = bad.locator(".wm-card .wm-chart .chunk-failed");
+    await failedSlot.waitFor({ timeout: 20_000 });
+    assert.ok(await failedSlot.getByRole("button", { name: "새로 고침" }).isVisible(), `${width}: the failed chart offers a reload`);
+    const failedBox = await bad.locator(".wm-card .wm-chart").first().boundingBox();
+    assert.ok(failedBox && failedBox.height >= 200, `${width}: the failed slot keeps the chart height (${failedBox?.height})`);
+    assert.equal(await bad.locator(".page-loading").count(), 0, `${width}: no page-wide error`);
     assert.ok(await bad.locator(".wm-card .wm-facts").isVisible(), `${width}: the numbers stay when the chart chunk fails`);
     await broken.close();
     await context.close();

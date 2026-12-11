@@ -253,6 +253,9 @@ GUEST_YAHOO_BATCH = GUEST_YAHOO_PARALLEL
 # #1367 the guest lane's Toss daily gate (its read-ahead's and its items' daily reads) takes as many as a guest's
 # source calls the broker at once (desk.prices.PRIVATE_BROKER_PARALLEL): more would only queue in that source's gate
 GUEST_TOSS_DAILY = PRIVATE_BROKER_PARALLEL
+# #1367 review: how long a guest's playbooks batch waits for its quotes' one broker call (prime_quotes) - cold it
+# took one broker delay (a 170 ms origin: 0.17 s); past this its items read their own, as before #1367
+PRIME_WAIT_SEC = 1.5
 BATCH_MAX_COUNT = 500    # bars a ticker in one batch (the chart's own path allows more, one ticker at a time)
 # #858 /api/batch/candles takes bars up to this long past their TTL at once while a background read brings new ones
 # (desk.prices.STALE_OK): one minute's poll of the market tiles and a margin - a page back within that no longer
@@ -4201,8 +4204,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         primed = prime_quotes(kind, names, horizon)   # #1367 first: its broker call ahead of the daily reads'
         read_ahead(kind, names, horizon)       # #858 the frame bars of every item at once, not a gate's round at a time
         if primed is not None:
-            with suppress(Exception):          # each item's own quote read tries again (and logs its failure)
-                await primed
+            # #1367 review: a slow or rate-limited broker (Toss' 429 retries, its timeout) holds the batch at most
+            # PRIME_WAIT_SEC - its items, the off-broker ones too, then read on their own; the read goes on behind
+            # them. A failure: each item's own quote read tries again (and logs it)
+            primed.add_done_callback(lambda task: task.cancelled() or task.exception())
+            await asyncio.wait({primed}, timeout=PRIME_WAIT_SEC)
 
         def item_gate_of(ticker: str):
             if toss_daily and not off_broker(ticker):

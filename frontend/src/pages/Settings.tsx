@@ -1,5 +1,4 @@
 import "../styles/screens/pages_Settings.css"; // #1236 이 화면만 쓰는 전역 규칙 — 다른 import 보다 먼저(원래 순서 유지)
-import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { api, ApiError, type Me } from "../api";
 import MarketListEditor from "../components/MarketListEditor";
@@ -90,6 +89,8 @@ export default function Settings() {
     e.preventDefault();
     run(async () => {
       const { secret, uri } = await api.otpSetup(password);
+      // #1402 QR 은 OTP 를 켤 때만 만든다 — qrcode 를 설정 화면 청크의 정적 의존에서 떼 첫 그림 앞 다운로드를 줄인다
+      const { default: QRCode } = await import("qrcode");
       const qr = await QRCode.toDataURL(uri, { margin: 1, width: 220 });
       go({ kind: "enable-scan", secret, uri, qr });
     });
@@ -115,8 +116,6 @@ export default function Settings() {
     });
   };
 
-  if (!me) return <div className="settings"><h1 className="sr-only">설정</h1><p className="muted">불러오는 중…</p></div>;
-
   return (
     <div className="settings">
       {/* #1247 제목은 카드 밖 — 다른 화면 제목 · 도움말 카드와 같은 선 */}
@@ -129,9 +128,11 @@ export default function Settings() {
               로그인할 때 비밀번호 다음에 OTP 앱(Google Authenticator 등)의 6자리 코드를 한 번 더 묻습니다.
             </p>
           </div>
-          <span className={`pill ${me.otp_enabled ? "pill-on" : ""}`}>{me.otp_enabled ? "사용 중" : "사용 안 함"}</span>
+          {me && <span className={`pill ${me.otp_enabled ? "pill-on" : ""}`}>{me.otp_enabled ? "사용 중" : "사용 안 함"}</span>}
         </div>
-        {me.otp_enabled && me.recovery_codes_left !== null && (
+        {/* #1402 계정 정보(OTP 상태)를 기다리는 동안 이 칸만 비우고 아래 설치 안내 · 다른 칸은 먼저 그린다 — 휴대폰 LCP 가 응답 대기 뒤로 밀리지 않게 */}
+        {!me && <p className="muted">불러오는 중…</p>}
+        {me?.otp_enabled && me.recovery_codes_left !== null && (
           <p className="muted small">
             남은 복구 코드 {me.recovery_codes_left}개
             {me.recovery_codes_left <= 3 && " — 얼마 남지 않았습니다. 껐다가 다시 켜면 새로 10개를 받습니다."}
@@ -139,7 +140,7 @@ export default function Settings() {
         )}
         {notice && <p className="settings-notice" role="status">{notice}</p>}
 
-        {step.kind === "idle" && (
+        {me && step.kind === "idle" && (
           <div className="settings-actions">
             {me.otp_enabled ? (
               <button type="button" className="secondary" onClick={() => { setNotice(null); go({ kind: "disable" }); }}>

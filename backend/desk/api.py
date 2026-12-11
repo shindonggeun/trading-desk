@@ -4189,10 +4189,23 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             return item                        # a failed ticker's {"error", "detail"}
         return {**item, "bars": [{"at": b["at"], "close": b["close"]} for b in bars]}
 
+    def _board_levels(item: dict) -> dict:
+        """#1405 a levels answer cut to what the market board's line reads (MarketBoard.tsx ``SrLine`` ·
+        ``trendLabel``): each level's price · basis, each trendline's kind · state · price_now · slope, the
+        reference price and as_of. A new dict - the shared SR cache's answer the other screens read stays whole."""
+        if "levels" not in item:
+            return item                        # a failed ticker's {"error", "detail"}
+        out = {k: item[k] for k in ("reference_price", "as_of") if k in item}
+        out["levels"] = [{k: lv[k] for k in ("price", "basis") if k in lv} for lv in item.get("levels") or []]
+        if item.get("trendlines") is not None:
+            out["trendlines"] = [{k: t[k] for k in ("kind", "state", "price_now", "slope_pct_per_bar") if k in t}
+                                 for t in item["trendlines"]]
+        return out
+
     @app.get("/api/batch/{kind}")
     async def batch(kind: str, tickers: str, request: Request, response: Response,
                     horizon: str | None = None, interval: str | None = None, count: int = 120,
-                    fields: str | None = None):
+                    fields: str | None = None, view: str | None = None):
         """#705 one call for a page that asked the same per-ticker path for many tickers (the dashboard's
         first visit: bottom zones, the market tiles' bars, levels and futures gaps, the today strip's
         playbooks and projections, the favourites' sparks - about 60 of its ~100 requests). ``kind``:
@@ -4201,7 +4214,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         answered by the same handler as its own path (same caches, same validation). ``items`` is keyed by
         the ticker as asked; a ticker that fails is ``{"error": status, "detail": ...}`` and the others
         still come - like /api/estimates. #1404 ``fields=close`` (candles only): each bar as ``{at, close}``
-        alone - the sparks draw nothing else, and OHLCV was ~60% of the favourites' 290 KB answer."""
+        alone - the sparks draw nothing else, and OHLCV was ~60% of the favourites' 290 KB answer. #1405 ``view=board``
+        (levels only): each item cut to the market board's line (``_board_levels``)."""
         handlers = {
             "bottom-zone": lambda t: bottom_zone_of(t),
             "candles": lambda t: candles(t, interval=interval or "1d", count=count),
@@ -4216,6 +4230,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             raise HTTPException(404, f"kind must be one of {', '.join(handlers)}")
         if fields is not None and (kind != "candles" or fields != "close"):
             raise HTTPException(422, "fields=close is the only choice, for candles")
+        if view is not None and (kind != "levels" or view != "board"):
+            raise HTTPException(422, "view=board is the only choice, for levels")
         names = list(dict.fromkeys(t for t in (x.strip() for x in tickers.split(",")) if t))
         if not names or len(names) > MAX_BOARD:
             raise HTTPException(422, f"between 1 and {MAX_BOARD} tickers")
@@ -4270,6 +4286,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 payload["items"] = {t: _close_bars(item) for t, item in payload["items"].items()}
             # PriceSource already builds plain JSON rows. Skip FastAPI's recursive conversion of every bar.
             return JSONResponse(payload)
+        if view == "board":
+            payload["items"] = {t: _board_levels(item) for t, item in payload["items"].items()}
         try:
             # #858 the other kinds' answers are plain JSON too (dicts, lists, str, numbers): rendered as they are,
             # the same bytes FastAPI's walk over every value (jsonable_encoder, ~30k calls on a cold first look, on

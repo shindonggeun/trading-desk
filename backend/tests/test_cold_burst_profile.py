@@ -169,6 +169,58 @@ def test_candles_batch_sends_only_close_when_asked_and_keeps_the_cached_bars_who
     asyncio.run(check())
 
 
+BOARD = "NQ=F,ES=F,^KS11,^KQ11,^SOX,GC=F,KRW=X,BTC-USD,ETH-USD,XRP-USD,SOL-USD"   # frontend markets.ts DEFAULT_MARKETS
+
+
+def test_levels_batch_board_view_sends_the_boards_line_alone_and_keeps_the_cached_levels_whole(db_url):
+    """#1405 ``view=board``: each item as the market board's line reads it (levels' price · basis, trendlines'
+    kind · state · price_now · slope, reference_price, as_of) - at most half the bytes on the 11 default tiles; the
+    answer without it is byte for byte the same before and after, and the single path's levels stay whole."""
+    origin = _Origin(0)
+
+    async def check():
+        prices = PriceSource(_Broker(origin), yahoo_quote=origin.yahoo_quote, yahoo_candles=origin.yahoo_candles)
+        app = api.create_app(Settings(database_url=db_url, fake_runs=True), prices=prices)
+        engine = make_engine(db_url)
+        try:
+            Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+        finally:
+            engine.dispose()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://testserver") as client:
+            assert (await client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})).status_code == 204
+            ask = {"tickers": f"{BOARD},<bad>"}
+            full = await client.get("/api/batch/levels", params=ask)
+            board = await client.get("/api/batch/levels", params={**ask, "view": "board"})
+            again = await client.get("/api/batch/levels", params=ask)
+            single = (await client.get("/api/levels", params={"ticker": "NQ=F"})).json()
+
+            assert board.status_code == 200 and board.headers["content-type"] == "application/json"
+            assert again.content == full.content                    # the default answer is untouched
+            whole, items = full.json()["items"], board.json()["items"]
+            assert single["levels"] == whole["NQ=F"]["levels"]       # the cached answer is still whole
+            assert set(single) > {"reference_price", "as_of", "levels", "trendlines", "fibonacci"}
+            assert items["<bad>"] == whole["<bad>"] and "error" in whole["<bad>"]
+            lines = 0
+            for t in BOARD.split(","):
+                src, got = whole[t], items[t]
+                assert set(got) <= {"reference_price", "as_of", "levels", "trendlines"}
+                assert got["reference_price"] == src["reference_price"] and got["as_of"] == src["as_of"]
+                assert got["levels"] == [{"price": lv["price"], "basis": lv["basis"]} for lv in src["levels"]]
+                trend = ("kind", "state", "price_now", "slope_pct_per_bar")
+                assert got.get("trendlines") == (None if src.get("trendlines") is None
+                                                 else [{k: tl[k] for k in trend} for tl in src["trendlines"]])
+                lines += len(got.get("trendlines") or [])
+            assert lines and all(items[t]["levels"] for t in BOARD.split(","))
+            print(f"#1405 levels batch, 11 tiles: {len(full.content)} B -> {len(board.content)} B")
+            assert len(board.content) * 2 <= len(full.content)
+            for bad in ({**ask, "view": "full"}, {**ask, "view": ""}):
+                assert (await client.get("/api/batch/levels", params=bad)).status_code == 422
+            assert (await client.get("/api/batch/candles", params={"tickers": "NQ=F", "view": "board"})).status_code == 422
+
+    asyncio.run(check())
+
+
 def test_the_dashboard_reads_no_more_from_the_sources_in_any_state():
     """#858 the batch read-ahead only moves reads earlier: the whole first look asks each source as often as before
     when cold, after the TTLs (cached levels, playbooks and projections read nothing ahead) and warm."""

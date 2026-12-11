@@ -12,6 +12,8 @@ source of its own (desk.prices.ViewPrices), no KIS trade, no demand mark, no sha
 - Outside a request (the default) the view is the owner's: background work is the desk's own.
 - A task or a worker thread a request starts carries its view (contextvars: asyncio tasks, ``to_thread``
   and a streaming response's frames run in a copy of the request's context); it never reaches another request.
+- A request's state lives in contextvars only, never in ``threading.local`` or a cache keyed by thread: a worker
+  thread serves request after request, of every account (#1381: anyio's workers live as long as the process).
 
 A leaf module: it imports nothing from the desk, so any module can read the view without an import cycle.
 """

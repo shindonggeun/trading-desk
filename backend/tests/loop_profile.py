@@ -20,7 +20,9 @@ Instruments:
 - every ``Thread.start`` during a burst (``thread_starts``): on the loop thread or not, how long, which class.
 
 ``lines-mixed`` adds the sync ``def`` routes (``SYNC_PATHS``, anyio's worker threads) to the lines burst;
-``--anyio-idle`` pauses before each burst with anyio's idle-worker expiry shortened to half the pause.
+``--anyio-idle`` pauses before each burst with anyio's idle-worker expiry shortened to half the pause - a screen
+process keeps its anyio workers while it serves (#1381: desk.api._anyio_workers_ahead), so the pause expires none;
+``--no-anyio-ahead`` leaves anyio's workers as they were before #1381 (none started ahead, the expiry as patched).
 
 Per scenario: the heartbeat's longest gap, /api/health, the burst's wall time, the callbacks over ``--slow-ms``
 and the functions inside them, what filled the heartbeat gaps over 20 ms (``gap_functions``: the loop's place;
@@ -420,7 +422,8 @@ async def _run_scenario(client, scenario: str, samples: int, burst: int, slow_ms
 
 async def profile(scenarios: list[str], samples: int = 20, burst: int = 8, origin_ms: float = 170.0,
                   slow_ms: float = 20.0, sample_ms: float = 1.0, default_workers: int = 20,
-                  anyio_idle: float | None = None, screen_switch_ms: float | None = None) -> dict:
+                  anyio_idle: float | None = None, screen_switch_ms: float | None = None,
+                  anyio_ahead: bool = True) -> dict:
     asyncio.get_running_loop().set_default_executor(
         ThreadPoolExecutor(max_workers=default_workers, thread_name_prefix="asyncio"))
     origin = _LeanOrigin(origin_ms)
@@ -435,7 +438,7 @@ async def profile(scenarios: list[str], samples: int = 20, burst: int = 8, origi
     report: dict = {"python": platform.python_version(), "switch_ms": sys.getswitchinterval() * 1000,
                     "default_workers": default_workers, "samples": samples, "burst": burst,
                     "origin_ms": origin_ms, "slow_ms": slow_ms, "sample_ms": sample_ms, "anyio_idle": anyio_idle,
-                    "scenarios": {}}
+                    "anyio_ahead": anyio_ahead, "scenarios": {}}
     with ExitStack() as patches:
         patches.enter_context(_block_network())
         patches.enter_context(_isolated_app_state())
@@ -455,6 +458,10 @@ async def profile(scenarios: list[str], samples: int = 20, burst: int = 8, origi
             # each sample's burst then meets the cold anyio pool a screen opened after a pause meets
             from anyio._backends._asyncio import WorkerThread
             patches.enter_context(patch.object(WorkerThread, "MAX_IDLE_TIME", anyio_idle / 2))
+        if not anyio_ahead and hasattr(api, "_anyio_workers_ahead"):
+            # #1381's state before: no anyio worker started ahead or kept, whatever the role
+            ahead = api._anyio_workers_ahead
+            patches.enter_context(patch.object(api, "_anyio_workers_ahead", lambda _screens: ahead(False)))
         temp = patches.enter_context(TemporaryDirectory(prefix="desk-loop-profile-"))
         settings = _settings(Path(temp) / "desk.db")
         app = api.create_app(settings, prices=source, estimator=estimator,
@@ -548,12 +555,14 @@ def main() -> None:
                         help="the GIL switch interval the lifespan sets while serving (default desk.api.SCREEN_SWITCH_SEC)")
     parser.add_argument("--switch-ms", type=float, default=None,
                         help="sys.setswitchinterval for this run (role api: the lifespan sets desk.api.SCREEN_SWITCH_SEC while serving)")
+    parser.add_argument("--no-anyio-ahead", action="store_true",
+                        help="no anyio worker started ahead or kept while serving (#1381's state before)")
     args = parser.parse_args()
     if args.switch_ms is not None:
         sys.setswitchinterval(args.switch_ms / 1000)
     print(json.dumps(asyncio.run(profile(args.scenario, args.samples, args.burst, args.origin_ms, args.slow_ms,
                                          args.sample_ms, args.default_workers, args.anyio_idle,
-                                         args.screen_switch_ms)), indent=2))
+                                         args.screen_switch_ms, not args.no_anyio_ahead)), indent=2))
 
 
 if __name__ == "__main__":

@@ -65,15 +65,13 @@ def test_the_screens_daily_asks_of_one_ticker_are_one_read_and_each_gets_its_own
     async def main():
         gaps = asyncio.ensure_future(asyncio.to_thread(source.yahoo_bars, KRX, "1d", 2000))
         await _soon()
-        start = time.monotonic()
         got = await asyncio.gather(
             source.candles(KRX, "1d", 300), source.candles(KRX, "1d", 501),
             source._daily.aget(KRX, KRX_CLOSE_DAILY["60m"]), asyncio.to_thread(source.yahoo_bars, KRX, "1d", 800))
-        return await gaps, got, time.monotonic() - start
+        return await gaps, got
 
-    gaps, (lines, chart, close, oscillator), took = asyncio.run(main())
-    assert yahoo.daily() == [2000]
-    assert took < DELAY                                   # they waited on the read under way, not a read of their own
+    gaps, (lines, chart, close, oscillator) = asyncio.run(main())
+    assert yahoo.daily() == [2000]                        # they waited on the read under way, not a read of their own
     assert gaps == _daily(2000) and oscillator == _daily(800) and close == _daily(KRX_CLOSE_DAILY["60m"])
     assert [b["at"] for b in lines["bars"]] == [b.at for b in _daily(300)] and not lines["truncated"]
     assert len(chart["bars"]) == 501 and chart["source"] == "yahoo"
@@ -98,6 +96,24 @@ def test_a_narrower_read_under_way_makes_the_next_long_ask_read_wide_enough_for_
     assert yahoo.daily() == [300, YAHOO_DAILY_WIDE]
     assert len(lines["bars"]) == 300 and gaps == _daily(2000) and oscillator == _daily(800)
     assert [b["at"] for b in chart["bars"]] == [b.at for b in _daily(501)]
+
+
+def test_the_chart_read_refreshing_alone_never_reads_wide():
+    """Review: the chart read alone (no oscillator, gaps or lines) - its daily 501, then its minute charts' closing
+    buckets (5m: 48, 60m: 527) a step later. The 48 joins the 501; the 527 reads by itself, never 2,060 wide; a
+    worker thread's 300 asked meanwhile joins the loop's read."""
+    yahoo = Yahoo()
+    source = PriceSource(MockBroker(), yahoo_candles=yahoo)
+
+    async def main():
+        daily = asyncio.ensure_future(source.candles(KRX, "1d", 501))
+        await _soon()
+        await asyncio.gather(source.candles(KRX, "60m", 500), source.candles(KRX, "5m", 400),
+                             asyncio.to_thread(source.yahoo_bars, KRX, "1d", 300), return_exceptions=True)
+        return await daily
+
+    asyncio.run(main())
+    assert sorted(yahoo.daily()) == [501, KRX_CLOSE_DAILY["60m"]]
 
 
 def test_an_ask_alone_reads_its_own_count():

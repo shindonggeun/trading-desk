@@ -123,7 +123,7 @@ HISTORY_LIMIT_DAYS = {"1m": 7, "5m": 60, "15m": 60, "30m": 60, "60m": 730, "120m
 # #1372 the Yahoo daily bars a KRX minute chart's closing buckets come from (_close_krx), read beside its minutes (the
 # days they span are not known yet): as many as the trading days of the longest window Yahoo keeps for that
 # timeframe (5m-30m 60 days: 48; 60m-240m 730 days: 527), so the timeframes of one class asked together share one read
-# (_close_reads) - the chart read's four, two. Not one width for all: ~700 rows parsed (~27 ms of a worker thread
+# (_DailyReads) - the chart read's four, two. Not one width for all: ~700 rows parsed (~27 ms of a worker thread
 # holding the GIL) for every 5m chart's few days
 KRX_CLOSE_DAILY = {i: math.ceil(HISTORY_LIMIT_DAYS[i] * 5 / 7) + 5 for i in _MINUTES}
 # #1378 a ticker's Yahoo daily bars asked at once share one read (_DailyReads): a Yahoo read costs one request
@@ -133,7 +133,9 @@ KRX_CLOSE_DAILY = {i: math.ceil(HISTORY_LIMIT_DAYS[i] * 5 / 7) + 5 for i in _MIN
 # joins any read of the ticker under way as wide as it; one past BROKER_MAX_COUNT (Yahoo's alone) that finds a
 # narrower such read under way reads this wide - MAX_COUNT and the widest warm-up, any ask's - so the rest of the
 # burst joins it whichever came first. Only then: an ask alone (the market board's 300 a ticker, a line's refresh)
-# still reads its own count - ~2,900 rows parsed at every TTL for a 300-bar ask would be the burst's saving spent
+# still reads its own count - ~2,900 rows parsed at every TTL for a 300-bar ask would be the burst's saving spent.
+# Nor a chart's closing buckets (_krx_tail_reads): they join, never widen - the chart read refreshing alone asks its
+# daily 501 and, a step later, the 60m-240m buckets' 527; widened, 2,060 bars would be read for nobody (review)
 YAHOO_DAILY_WIDE = MAX_COUNT + max(WARMUP.values())
 # Short bars move, long ones barely do: cache each for about as long as it stays useful.
 _CANDLE_TTL = {"1m": CANDLE_TTL_SEC, "5m": CANDLE_TTL_SEC, "15m": 60.0, "30m": 60.0, "60m": 120.0, "120m": 120.0,
@@ -930,7 +932,7 @@ class PriceSource:
         bars (KRX_CLOSE_DAILY; #1378 the ticker's daily read under way, if as wide - _DailyReads) and the late tail's
         1-minute bars (``candles``: its single flight and cache). Each a task of this caller's own: cancelling one
         leaves the shared read to the others."""
-        daily = asyncio.ensure_future(self._daily.aget(ticker, KRX_CLOSE_DAILY[interval]))
+        daily = asyncio.ensure_future(self._daily.aget(ticker, KRX_CLOSE_DAILY[interval], widen=False))
         recent = asyncio.ensure_future(self._recent_minutes(ticker))
         for read in (daily, recent):
             read.add_done_callback(_retrieved)          # a read nobody ends up waiting for (no minute bars)
@@ -1084,15 +1086,15 @@ class _DailyReads:
         with self._lock:
             return sum(len(reads) for reads in self._pending.values())
 
-    def _claim(self, ticker: str, count: int) -> tuple[concurrent.futures.Future, int, bool]:
-        """(the read, its width, whether this ask starts it)."""
+    def _claim(self, ticker: str, count: int, widen: bool = True) -> tuple[concurrent.futures.Future, int, bool]:
+        """(the read, its width, whether this ask starts it); ``widen`` False: never YAHOO_DAILY_WIDE."""
         with self._lock:
             under_way = self._pending.get(ticker, ())
             for width, read in under_way:
                 if width >= count:
                     return read, width, False
             width = count
-            if count > BROKER_MAX_COUNT and any(w > BROKER_MAX_COUNT for w, _ in under_way):
+            if widen and count > BROKER_MAX_COUNT and any(w > BROKER_MAX_COUNT for w, _ in under_way):
                 width = max(count, YAHOO_DAILY_WIDE)       # a burst of the ticker's long asks: the rest join this
             read = concurrent.futures.Future()
             self._pending.setdefault(ticker, []).append((width, read))
@@ -1130,8 +1132,8 @@ class _DailyReads:
         bars = self._own(ticker, width, read) if start else read.result()
         return bars[-count:]
 
-    async def aget(self, ticker: str, count: int) -> list[Bar]:
-        read, width, start = self._claim(ticker, count)
+    async def aget(self, ticker: str, count: int, widen: bool = True) -> list[Bar]:
+        read, width, start = self._claim(ticker, count, widen)
         if start:
             task = asyncio.ensure_future(_source_read(self._own, ticker, width, read))
 

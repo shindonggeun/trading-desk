@@ -100,7 +100,7 @@ def test_a_screen_burst_of_sync_routes_starts_no_thread_on_the_loop_and_keeps_ea
                      runner=make_fake_runner(0))
 
     def probe():                                  # a sync route: anyio's worker thread
-        return {"guest": view.guest(), "thread": threading.current_thread().name}
+        return {"guest": view.guest(), "thread": threading.current_thread().name, "ident": threading.get_ident()}
 
     app.get("/api/anyio-view-probe")(probe)
     engine = make_engine(db_url)
@@ -131,4 +131,12 @@ def test_a_screen_burst_of_sync_routes_starts_no_thread_on_the_loop_and_keeps_ea
         assert all(body["guest"] is (name == OTHER) for name, body in seen)
         mes = {name: res.json()["username"] for name, path, res in got if path == "/api/auth/me"}
         assert mes == {OWNER: OWNER, OTHER: OTHER}
+        # one after another, the accounts in turn: anyio hands the last idle worker out first, so one worker
+        # serves both - each still sees its own request's view
+        served: dict[int, set[str]] = {}
+        for name in (OWNER, OTHER) * 5:
+            body = client.get("/api/anyio-view-probe", headers=cookies[name]).json()
+            assert body["guest"] is (name == OTHER)
+            served.setdefault(body["ident"], set()).add(name)
+        assert any(names == {OWNER, OTHER} for names in served.values())
     assert WorkerThread.MAX_IDLE_TIME == 10        # anyio's own again once the app stops

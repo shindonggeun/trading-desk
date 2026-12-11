@@ -602,8 +602,8 @@ def test_a_guests_primed_quotes_are_its_own_and_never_the_owners():
     with patch.object(prices.PriceSource, "quote", seen_quote), \
             patch.object(prices.PriceSource, "prime", seen_prime):
         items, owner_before, owner_after, calls = asyncio.run(run())
-    assert primed and all(not shared for shared, _ in primed)            # the owner's batch primed nothing
-    assert sorted(primed[-1][1]) == sorted(tickers)
+    assert len(primed) == 1 and not primed[0][0]                        # the guest's alone: the owner's primed nothing
+    assert sorted(primed[0][1]) == sorted(tickers)
     assert calls.get("broker_quotes") == 1 and "broker_quote" not in calls
     assert owner_after == owner_before                                   # the guest's quotes never land there
     assert not [t for t, item in items.items() if "error" in item]

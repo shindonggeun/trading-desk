@@ -587,7 +587,7 @@ def _screen_pools(default: ThreadPoolExecutor, prewarm_here: bool) -> list[Threa
     """#1360 the pools a screen request (or this process's prewarm, beside them on the same loop) starts threads
     on: the loop's default executor (asyncio.to_thread, its size as it is), desk.pools' and the sector screen's
     worker. Not the collector's or the analyst's: no screen waits on their loops. Not anyio's own workers either
-    (a sync ``def`` route's thread, started on the loop and let go after 10 s idle)."""
+    (a sync ``def`` route's thread: _anyio_workers_ahead, #1381)."""
     picked = [default, pools.SOURCE, pools.COMPUTE, pools.ADMISSION, day_sectors.SCREEN_WORKER]
     if prewarm_here:
         picked.append(pools.PREWARM)
@@ -623,6 +623,21 @@ def _switch_interval(seconds: float | None):
 def _prestart(picked: list[ThreadPoolExecutor]) -> None:
     filled = [f"{pool._thread_name_prefix}={pools.prestart(pool)}/{pool._max_workers}" for pool in picked]
     log.info("thread pools started ahead: %s", " ".join(filled))
+
+
+@asynccontextmanager
+async def _anyio_workers_ahead(screens: bool):
+    """#1381 a screen-serving process's sync ``def`` routes start no anyio worker on the loop: as many as anyio's
+    default limiter lets run at once started now (desk.pools.prestart_anyio), none let go while it serves."""
+    if not screens:
+        yield
+        return
+    with pools.anyio_workers_kept() as kept:
+        if kept:
+            log.info("anyio workers started ahead: %d", await pools.prestart_anyio())
+        else:
+            log.warning("anyio workers not kept: anyio's worker layout changed (#1381)")
+        yield
 
 
 @contextmanager
@@ -1862,9 +1877,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         # starts no thread on the loop
         if settings.role in ("all", "api"):
             await asyncio.to_thread(_prestart, _screen_pools(default_executor, here("prewarm") and feeds_on))
-        # #1380 a screen-serving process lets its loop take the GIL back sooner (SCREEN_SWITCH_SEC)
-        with _frozen_startup_heap(), _switch_interval(SCREEN_SWITCH_SEC if settings.role in ("all", "api") else None):
-            yield
+        # #1381 and anyio's workers (sync ``def`` routes), kept; #1380 the loop takes the GIL back sooner
+        async with _anyio_workers_ahead(settings.role in ("all", "api")):
+            screen_switch = SCREEN_SWITCH_SEC if settings.role in ("all", "api") else None
+            with _frozen_startup_heap(), _switch_interval(screen_switch):
+                yield
         if queue is not None:
             await queue.close()             # #688 first: claim nothing more, put back a claim under way, unlock
         if all_lock is not None:

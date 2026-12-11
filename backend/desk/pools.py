@@ -33,11 +33,14 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import math
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any
+
+import anyio.to_thread
 
 # #874 the burst's bar reads: the batch bars (desk.api BATCH_PARALLEL_CANDLES, 12), the levels' two a ticker
 # (BATCH_PARALLEL 4) and REFRESH_PARALLEL background reads. 14 = YAHOO_AT_ONCE less the quote board's daily closes
@@ -93,6 +96,61 @@ def prestart(pool: ThreadPoolExecutor, wait: float = PRESTART_WAIT_SEC) -> int:
     finally:
         gate.set()
     return len(pool._threads)
+
+
+# #1381 a sync ``def`` route (or dependency) runs on anyio's worker threads, not on the pools above. anyio starts one
+# on the event loop whenever none is idle, and lets go of a worker idle ``MAX_IDLE_TIME`` (10 s) the next time it
+# hands one out: a screen opened after a pause started 3-4 on the loop each burst (tests/loop_profile.py lines-mixed,
+# 66-75 starts in 20 bursts, ~1.4 ms each, 5.7 at most). A screen process starts them at startup instead - as many
+# as anyio's default limiter lets run at once, so a burst never finds none idle - and keeps them while it serves.
+
+
+@contextmanager
+def anyio_workers_kept() -> Iterator[bool]:
+    """Inside: anyio lets go of no idle worker (its asyncio backend's ``WorkerThread.MAX_IDLE_TIME``, anyio 4's
+    private layout); the previous value back on the way out. Yields whether it could: False when that layout is
+    gone (a newer anyio) - workers then expire as before, nothing fails."""
+    try:
+        from anyio._backends._asyncio import WorkerThread
+        before = WorkerThread.MAX_IDLE_TIME
+    except (ImportError, AttributeError):
+        yield False
+        return
+    WorkerThread.MAX_IDLE_TIME = math.inf
+    try:
+        yield True
+    finally:
+        WorkerThread.MAX_IDLE_TIME = before
+
+
+async def prestart_anyio(count: int | None = None, wait: float = PRESTART_WAIT_SEC) -> int:
+    """Start ``count`` of anyio's worker threads for this event loop now (None: as many as its default limiter lets
+    run at once); the number of workers that held a call. Called on the loop before it serves (anyio starts its
+    workers on the loop - here, while no request waits).
+
+    ``count`` calls at once, each held on a closed gate, so none finds an idle worker and each starts one; the gate
+    opens once all are held (or after ``wait``: a limiter with fewer free tokens)."""
+    loop = asyncio.get_running_loop()
+    if count is None:
+        count = int(anyio.to_thread.current_default_thread_limiter().total_tokens)
+    gate = threading.Event()
+    held: set[int] = set()
+    lock = threading.Lock()
+
+    def hold() -> None:
+        with lock:
+            held.add(threading.get_ident())
+        gate.wait(wait)
+
+    calls = [asyncio.ensure_future(anyio.to_thread.run_sync(hold)) for _ in range(count)]
+    deadline = loop.time() + wait
+    try:
+        while len(held) < count and loop.time() < deadline:
+            await asyncio.sleep(0.005)
+    finally:
+        gate.set()
+        await asyncio.gather(*calls, return_exceptions=True)
+    return len(held)
 
 
 async def run(pool: ThreadPoolExecutor, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:

@@ -1,12 +1,12 @@
 import "../styles/screens/components_MarketBoard.css"; // #1236 이 화면만 쓰는 전역 규칙 — 다른 import 보다 먼저(원래 순서 유지)
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { api, batchGet, type CloseCandles } from "../api";
+import { api, batchGet, type BoardLevels, type CloseCandles } from "../api";
 import { price } from "../format";
 import {
   type BoardMode, loadMarkets, loadMode, loadOpen, MARKETS_CHANGED, type MarketSymbol, saveMode, saveOpen,
 } from "../markets";
 import { chipText, gapTitle, nearest } from "../gapOdds";
-import type { Estimate, GapReport, SupportResistance } from "../types";
+import type { Estimate, GapReport } from "../types";
 import DeepRunConfirm from "./DeepRunConfirm";
 import FearIndexStrip from "./FearIndexStrip";
 import LiquidationPanel from "./LiquidationPanel";
@@ -39,7 +39,7 @@ interface Tile {
   bars: CloseCandles["bars"];
   last: number | null;
   change: number | null; // 전일 종가 대비 %
-  sr: (SupportResistance & { trendlines?: TrendSummary[] }) | null;
+  sr: BoardLevels | null;
   est: Extract<Estimate, { supported: true }> | null;
   error: boolean;
 }
@@ -176,8 +176,9 @@ function useTiles(all: MarketSymbol[], mode: BoardMode, enabled: boolean, seen: 
       const fresh = markets.map((m) => m.ticker).filter((t) => !asked.current.has(t));
       if (!alive || !fresh.length) return;
       // #705 지지 · 저항은 새로 보인 타일 전부 한 번에
-      batchGet<SupportResistance>("levels", fresh, {}, (t) => api.levels(t)).then((m) => {
-        for (const t of fresh) if (m[t]) set(t, { sr: m[t] as SupportResistance });
+      // #1405 보드 한 줄이 읽는 필드만(view=board) — 11종목 134 KB → 12 KB. 일괄 경로가 없으면 하나씩 전체를 받는다
+      batchGet<BoardLevels>("levels", fresh, { view: "board" }, (t) => api.levels(t)).then((m) => {
+        for (const t of fresh) if (m[t]) set(t, { sr: m[t] });
       });
       for (const ticker of fresh) {
         asked.current.add(ticker);

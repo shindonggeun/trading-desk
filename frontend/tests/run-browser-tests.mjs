@@ -62,6 +62,7 @@ const TESTS = [
   ["stock-social", "dev"],
   // the build: the dev server's StrictMode runs the options effect twice, and the test counts the requests
   ["us-flow-board", "build"],
+  ["weekly-map-chart", "loopback"],
 ];
 const TIMEOUT_MS = 240_000;
 

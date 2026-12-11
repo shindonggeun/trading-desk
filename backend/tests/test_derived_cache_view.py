@@ -556,6 +556,62 @@ def test_a_guests_playbooks_batch_reads_its_quotes_in_one_broker_call():
     assert seen["owner_warm"] == seen["guest_warm"] == {}
 
 
+def test_a_guests_primed_quotes_are_its_own_and_never_the_owners():
+    """#1367 security review: the guest's read-ahead quotes (prime) go to the guest's own source - after the owner's
+    batch held all twelve, the guest's still reads the broker itself, and a quote only the owner's source holds
+    (marked here) is in no guest item. The owner's source gains nothing from the guest's batch, and the owner's
+    batch primes nothing (its source shares the collector's quotes)."""
+    from unittest.mock import patch
+
+    from desk import prices
+    from tests.cold_burst_profile import FAVORITES, _Origin
+    from tests.owner_guest_batch_profile import desk
+
+    tickers = FAVORITES[:12]
+    origin = _Origin(5)
+    primed: list[tuple[bool, tuple[str, ...]]] = []
+    sources: dict[bool, prices.PriceSource] = {}
+    quote, prime = prices.PriceSource.quote, prices.PriceSource.prime
+
+    async def seen_quote(self, ticker):
+        sources[self.shared] = self
+        return await quote(self, ticker)
+
+    async def seen_prime(self, names):
+        primed.append((self.shared, tuple(names)))
+        return await prime(self, names)
+
+    async def batch(client) -> dict:
+        response = await client.get("/api/batch/playbooks", params={"tickers": ",".join(tickers)})
+        assert response.status_code == 200
+        return response.json()["items"]
+
+    async def run():
+        async with desk(origin, guests=1) as (owner, (guest,), reset):
+            reset()
+            await batch(owner)
+            main = sources[True]
+            assert set(tickers) <= set(main._quotes)
+            for ticker, (at, held) in list(main._quotes.items()):     # the owner's alone: a mark no guest may see
+                main._quotes[ticker] = (at, prices.Quote(ticker, 1.0, held.currency, "owner-only", held.fetched_at))
+            owner_held = dict(main._quotes)
+            origin.calls.clear()
+            items = await batch(guest)
+            return items, owner_held, dict(main._quotes), dict(origin.calls)
+
+    with patch.object(prices.PriceSource, "quote", seen_quote), \
+            patch.object(prices.PriceSource, "prime", seen_prime):
+        items, owner_before, owner_after, calls = asyncio.run(run())
+    assert primed and all(not shared for shared, _ in primed)            # the owner's batch primed nothing
+    assert sorted(primed[-1][1]) == sorted(tickers)
+    assert calls.get("broker_quotes") == 1 and "broker_quote" not in calls
+    assert owner_after == owner_before                                   # the guest's quotes never land there
+    assert not [t for t, item in items.items() if "error" in item]
+    assert "owner-only" not in repr(items)
+    lives = [item["live"] for item in items.values() if item.get("live")]
+    assert lives and all(live["source"] != "owner-only" and live["price"] != 1.0 for live in lives)
+
+
 def test_a_guests_yahoo_reads_take_a_few_source_threads_and_the_owners_all_it_had():
     """#1335 security review: a guest's blocking Yahoo reads (any route: a single chart too) run on desk.pools.SOURCE
     beside the owner's - GUEST_YAHOO_PARALLEL at a time, so they never take its 14 threads; the owner's as before."""

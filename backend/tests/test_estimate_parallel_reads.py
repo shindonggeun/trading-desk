@@ -1,15 +1,15 @@
-"""#1357 a cold off-hours estimate of a Korean stock reads its sources together, not one after another."""
+"""#1357 / #1399 a cold off-hours estimate of a Korean stock reads its sources together, not one after another."""
 
 import asyncio
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
 
 from desk import live_bars as lb
-from desk import market_calendar
-from desk.estimate import BinanceEstimator
+from desk import market_calendar, view
+from desk.estimate import BinanceEstimator, EstimateStages
 from desk.hyperliquid import Hyperliquid
 
 D = 0.2                                                         # each source's answer time
@@ -72,10 +72,11 @@ def _estimator(sources: Sources, now: datetime) -> BinanceEstimator:
                             hl=Hyperliquid(hl))
 
 
-def test_a_cold_off_hours_estimate_reads_its_sources_in_three_rounds():
+def test_a_cold_off_hours_estimate_reads_its_sources_in_two_rounds():
     """Before #1357: Hyperliquid's listing, the beta's closes, the close's mark, the mark now, the NXT trade and the
-    NXT trade's mark one after another (six answer times). Now: the closes beside the NXT trade, the close's mark,
-    then the mark now beside the NXT trade's mark - and the later sources are not looked up."""
+    NXT trade's mark one after another (six answer times); #1357: three rounds. #1399: the closes, the NXT trade, the
+    guessed close's mark and the mark now together, then the NXT trade's mark - and the later sources are not
+    looked up."""
     market_calendar.hours("kr", date(2026, 11, 6))             # the holiday tables' first build is not a read
     sources = Sources()
     est = _estimator(sources, FRIDAY_POST)
@@ -87,10 +88,86 @@ def test_a_cold_off_hours_estimate_reads_its_sources_in_three_rounds():
     (closes,), (nxt,) = sources.at("closes"), sources.at("nxt")
     (close_mark,), (nxt_mark,), (now_mark,) = (sources.at(f"klines {CLOSE_MINUTE}"), sources.at(f"klines {NXT_MINUTE}"),
                                                sources.at("/fapi/v1/premiumIndex"))
-    assert abs(nxt - closes) < D / 2                            # the NXT trade beside the closes
-    assert close_mark >= closes + D * .9
-    assert abs(nxt_mark - now_mark) < D / 2 and now_mark >= close_mark + D * .9
-    assert elapsed < 4.5 * D, elapsed                           # three answer times; before #1357 six
+    assert max(nxt, close_mark, now_mark) - closes < D / 2      # the first round: all four together
+    assert nxt_mark >= nxt + D * .9                             # the NXT trade's minute, once it is in
+    assert elapsed < 3.5 * D, elapsed                           # two answer times; #1357 three, before it six
+    assert r.to_dict() == _unhurried(FRIDAY_POST, "005930.KS")
+
+
+def _unhurried(now: datetime, ticker: str, closes=None, binance=None) -> dict:
+    """The same estimate read one round after another (the board's staged path reads nothing ahead, #1399)."""
+    sources = Sources()
+    est = _estimator(sources, now)
+    if closes is not None:
+        est._daily_closes = closes
+    if binance is not None:
+        est._http = httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(binance))
+
+    async def main():
+        stages = EstimateStages(asyncio.Semaphore(4), asyncio.Semaphore(4))
+        return (await est.estimate(ticker, stages=stages)).to_dict()
+
+    return asyncio.run(main())
+
+
+def test_a_holiday_close_guessed_wrong_is_read_after_the_closes_with_the_same_estimate():
+    """#1399 the close guessed ahead is the last weekday's; a holiday has none. The anchor reads the real close's
+    mark after the closes, as before, and the guess's failure (no mark there) is nobody's."""
+    sources = Sources()
+    friday = int(datetime(2026, 11, 6, 6, 30, tzinfo=UTC).timestamp() * 1000) - 60_000
+    thursday = int(datetime(2026, 11, 5, 6, 29, tzinfo=UTC).timestamp() * 1000)
+
+    def closes(ticker):
+        sources.mark("closes")
+        time.sleep(D)
+        return [(date(2026, 11, 4), 215000.0), (date(2026, 11, 5), 216000.0)]     # Friday: a holiday
+
+    async def binance(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("startTime") == str(friday):
+            sources.mark("klines guess")
+            await asyncio.sleep(D / 2)
+            return httpx.Response(200, json=[])                 # no mark there: the guess fails
+        return await sources.binance(request)
+
+    leaked = []
+
+    async def main():
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: leaked.append(context))
+        est = _estimator(sources, FRIDAY_POST)
+        est._http = httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(binance))
+        est._daily_closes = closes
+        out = await est.estimate("005930.KS")
+        await asyncio.sleep(D)
+        return out
+
+    r = asyncio.run(main())
+    import gc
+    gc.collect()
+    assert leaked == []
+    assert r.last_close_date == "2026-11-05" and r.anchor_source == "nxt"
+    assert len(sources.at("klines guess")) == 1
+    assert sources.at(f"klines {thursday}")[0] >= sources.at("closes")[0] + D * .9   # after the closes, as before
+    assert r.to_dict() == _unhurried(FRIDAY_POST, "005930.KS", closes)
+
+
+def test_a_guest_estimate_reads_ahead_in_its_own_view():
+    """#1335 / #1354: the NXT trade read ahead for a guest is the guest's - the owner's estimate reads its own."""
+    sources = Sources()
+    est = _estimator(sources, FRIDAY_POST)
+
+    async def as_guest():
+        view.GUEST.set(True)
+        return await est.estimate("005930.KS")
+
+    async def main():
+        guest = await asyncio.create_task(as_guest())
+        assert [k for k in est._nxt if not (isinstance(k, tuple) and k[0] == view.GUEST_KEY)] == []
+        owner = await est.estimate("005930.KS")
+        return guest, owner
+
+    guest, owner = asyncio.run(main())
+    assert guest.to_dict() == owner.to_dict()
+    assert len(sources.at("nxt")) == 2                          # one read per view
 
 
 def test_estimated_bars_read_the_nxt_trade_beside_the_closes():
@@ -185,3 +262,34 @@ def test_the_chart_live_bar_reads_the_estimate_beside_the_bars():
     out = asyncio.run(chart.get("005930.KS", "1d"))
     assert out["source"] == "nxt" and out["price"] == 219000.0
     assert abs(sources.at("closes")[0] - sources.at("bars")[0]) < D / 2
+
+
+def test_a_stock_without_its_own_contract_reads_the_nxt_trade_beside_the_beta_closes():
+    """#1399 207940: the index beta's closes, then the marks - the NXT trade is read beside the beta's closes, not
+    after them, so it too waits on its origins twice."""
+    sources = Sources()
+    days = [date(2026, 6, 1) + timedelta(days=i) for i in range(160)]
+    days = [d for d in days if d.weekday() < 5 and d <= date(2026, 11, 6)]
+
+    def closes(ticker):
+        sources.mark("closes")
+        time.sleep(D)
+        scale = 1.3 if ticker == "207940.KS" else 1.0
+        return [(d, 1000.0 * (1 + scale * .01 * ((i * 7) % 11))) for i, d in enumerate(days)]
+
+    async def binance(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/fapi/v1/premiumIndex":
+            sources.mark(request.url.path)
+            await asyncio.sleep(D)
+            return httpx.Response(200, json=[{"symbol": "KODEX200USDT", "markPrice": "166.65"}])
+        return await sources.binance(request)
+
+    est = _estimator(sources, FRIDAY_POST)
+    est._daily_closes = closes
+    est._http = httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(binance))
+    r = asyncio.run(est.estimate("207940.KS"))
+    elapsed = time.monotonic() - sources.t0 - sources.started[0][0]
+    assert (r.method, r.anchor_source) == ("index_beta", "nxt")
+    assert abs(sources.at("nxt")[0] - sources.at("closes")[0]) < D / 2
+    assert elapsed < 3.5 * D, elapsed                           # before #1399: the beta's closes, then three rounds
+    assert r.to_dict() == _unhurried(FRIDAY_POST, "207940.KS", closes, binance)

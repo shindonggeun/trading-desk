@@ -599,6 +599,17 @@ def _retrieved(task: asyncio.Future) -> None:
         task.exception()
 
 
+def _last_close(session: Session, now: datetime) -> datetime | None:
+    """#1399 the close ``_anchor_close`` most likely anchors on while the market cannot be open: the last weekday's
+    whose close has passed. A holiday's is a guess that misses (``_reads_ahead``)."""
+    day = now.astimezone(session.zone).date()
+    for _ in range(7):
+        if day.weekday() < 5 and (moment := session.close_moment(day)) <= now:
+            return moment
+        day -= timedelta(days=1)
+    return None
+
+
 def _korean(ticker: str) -> bool:
     """#1271 a Korean stock with sources beyond its first (Hyperliquid, the index beta) - not the beta's index."""
     return ticker.upper().endswith((".KS", ".KQ")) and ticker.upper() != BETA_INDEX
@@ -1073,16 +1084,30 @@ class BinanceEstimator:
 
     async def _compute(self, ticker: str, marks_age: float = MARKS_TTL_SEC,
                        stamps: dict[str, int] | None = None, stages: EstimateStages | None = None) -> Estimate | None:
+        session = session_of(ticker)
+        # #1399 a Korean stock's NXT trade (every source of one reads it off hours, _wants_nxt) beside its sources'
+        # lookup too - the index beta's closes (Yahoo) for a stock with no contract of its own
+        early = self._nxt_ahead(ticker, "index_beta", session, self._now()) if _korean(ticker) else None
         # #1357 the best source only: the later ones (Hyperliquid's listing, the beta's closes) are looked up when it
         # fails at read time (_sources), not before every cold estimate
-        async with stages.binance if stages else nullcontext():
-            found = await self.candidates(ticker, first=True)
+        try:
+            async with stages.binance if stages else nullcontext():
+                found = await self.candidates(ticker, first=True)
+        except BaseException:
+            if early is not None:
+                early.add_done_callback(_retrieved)
+            raise
         if not found:
+            if early is not None:
+                early.add_done_callback(_retrieved)
             return None
         now = self._now()
-        session = session_of(ticker)
         # #1357 a market that cannot be open now: the NXT trade the anchor reads (Naver) beside the closes (Yahoo)
-        early = self._nxt_ahead(ticker, found[0][1], session, now)
+        if early is None:
+            early = self._nxt_ahead(ticker, found[0][1], session, now)
+        # #1399 and, for a screen's estimate, the contract's marks it reads next beside them too (_reads_ahead)
+        ahead = (self._reads_ahead(found[0][0], session, now, early, marks_age)
+                 if early is not None and stages is None and stamps is None else {})
         # A board can fetch other tickers' closes while this ticker reads Binance. Each ticker
         # still derives the anchor minute from its own close and market clock exactly once.
         try:
@@ -1102,9 +1127,11 @@ class BinanceEstimator:
                     # #1357 the close's mark beside the NXT trade, then the mark now beside the NXT trade's mark
                     # (a missing close mark reads neither, as before)
                     anchor, nxt = await self._anchor_reads(ticker, contract, method, close_at, is_open,
-                                                           nxt=early if i == 0 else None)
+                                                           nxt=early if i == 0 else None, ahead=ahead)
+                    mark_now = ahead.get(("now", contract))
                     (anchor_price, anchor_at, at_anchor, source, nxt_open), mark = await self._anchor(
-                        contract, close, close_at, anchor, nxt, now, self._mark_now(contract, marks_age, stamps))
+                        contract, close, close_at, anchor, nxt, now,
+                        mark_now if mark_now is not None else self._mark_now(contract, marks_age, stamps), ahead=ahead)
                 read = contract, method, basis, multiple
             except Exception as exc:
                 first = first or exc
@@ -1167,11 +1194,11 @@ class BinanceEstimator:
         return asyncio.ensure_future(self._nxt_trade(ticker[:-3]))
 
     async def _anchor_reads(self, ticker: str, contract: str, method: str, close_at: datetime, is_open: bool,
-                            nxt: asyncio.Future | None = None) -> tuple:
+                            nxt: asyncio.Future | None = None, ahead: dict | None = None) -> tuple:
         """#1357 the contract's mark at the close and the NXT trade (when the anchor reads it, else None - ``nxt``:
         its read already started), read together: (mark at the close, NXT trade). The mark's failure is raised
         first, once both have finished."""
-        reads: list[Awaitable] = [self._mark_at(contract, close_at)]
+        reads: list[Awaitable] = [self._mark_ahead(ahead, contract, close_at)]
         wants = self._wants_nxt(ticker, method, is_open)
         if wants:
             reads.append(nxt if nxt is not None else self._nxt_trade(ticker[:-3]))
@@ -1180,7 +1207,7 @@ class BinanceEstimator:
         return tuple(_first_failure(await asyncio.gather(*reads, return_exceptions=True))) + ((None,) * (not wants))
 
     async def _anchor(self, contract: str, close: float, close_at: datetime, at_close: float, nxt, now: datetime,
-                      *also: Awaitable) -> tuple:
+                      *also: Awaitable, ahead: dict | None = None) -> tuple:
         """((price, moment, contract mark then, "close" | "nxt", NXT trading now), *also's results): the regular
         close, or for a Korean stock the NXT trade after it (#204, ``nxt`` from ``_anchor_reads``) - real trading
         since the close, so only the contract's move after that trade is a guess. #1357 ``also`` is read beside
@@ -1190,11 +1217,49 @@ class BinanceEstimator:
         if nxt and close_at < nxt[1] <= now:
             price, at, *rest = nxt
             moment = at.replace(second=0, microsecond=0)    # the 1-minute mark bar ending there
-            *got, at_nxt = _first_failure(await asyncio.gather(*also, self._mark_at(contract, moment),
+            *got, at_nxt = _first_failure(await asyncio.gather(*also, self._mark_ahead(ahead, contract, moment),
                                                                 return_exceptions=True))
             return ((price, moment, at_nxt, "nxt", bool(rest and rest[0])), *got)
         got = _first_failure(await asyncio.gather(*also, return_exceptions=True))
         return ((close, close_at, at_close, "close", False), *got)
+
+    def _reads_ahead(self, contract: str, session: Session, now: datetime, early: asyncio.Future,
+                     marks_age: float) -> dict[tuple, asyncio.Future]:
+        """#1399 a market that cannot be open now (``early``: the NXT trade's read, already started): the contract's
+        marks the anchor reads next, started before their inputs are known for sure - the mark at the close
+        ``_last_close`` guesses, the mark now, and (once the NXT trade is in) the mark of its minute. Keyed (contract,
+        moment) and ("now", contract); ``_mark_ahead`` takes one only for the very moment the anchor asks, so a guess
+        that misses (a holiday) is read after the closes as before. A cold estimate waits on its origins twice, not
+        three times. Each is a ``_mark_at`` / ``_mark_now`` read as before (their caches, flights and views)."""
+        close_at = _last_close(session, now)
+        ahead: dict[tuple, asyncio.Future] = {}
+
+        def start(key: tuple, read: Awaitable) -> None:
+            task = asyncio.ensure_future(read)
+            task.add_done_callback(_retrieved)          # a guess nobody takes: its failure is nobody's
+            ahead[key] = task
+
+        if close_at is not None:
+            start((contract, int(close_at.timestamp())), self._mark_at(contract, close_at))
+        start(("now", contract), self._mark_now(contract, marks_age, None))
+
+        def nxt_mark(task: asyncio.Future) -> None:
+            if task.cancelled() or task.exception() is not None:
+                return
+            nxt = task.result()
+            if not nxt or close_at is None or not close_at < nxt[1] <= now:      # as _anchor reads it
+                return
+            moment = nxt[1].replace(second=0, microsecond=0)
+            if (contract, int(moment.timestamp())) not in ahead:
+                start((contract, int(moment.timestamp())), self._mark_at(contract, moment))
+
+        early.add_done_callback(nxt_mark)
+        return ahead
+
+    def _mark_ahead(self, ahead: dict | None, contract: str, moment: datetime) -> Awaitable[float]:
+        """#1399 the mark at ``moment`` read ahead (``_reads_ahead``), else read now."""
+        started = (ahead or {}).get((contract, int(moment.timestamp())))
+        return started if started is not None else self._mark_at(contract, moment)
 
     async def _nxt_trade(self, code: str) -> tuple[float, datetime, bool] | None:
         """The NXT trade, cached for NXT_TTL_SEC (a board polls every few seconds); askers of one code at once

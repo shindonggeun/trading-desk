@@ -10,7 +10,7 @@ blocking reads (Yahoo ~0.2-1 s each, dozens at once) took its threads and every 
   default executor: here they queued behind the burst's bars (the board's cold p95 0.92 -> 1.07 s, measured as
   below), there they are a few at a time (desk.api BOARD_PARALLEL) and the bars no longer crowd them.
 - ``COMPUTE``: CPU work big enough to stall the event loop (a long chart's indicators, the lines screen's channels
-  and trendlines, the watchboard's rows - #1380). One thread: under the GIL more would not run it faster, and two
+  and trendlines - #1380, the watchboard's rows - #1306). One thread: under the GIL more would not run it faster, and two
   computing at once keep the GIL among themselves (with the sources' parsing) and starve the loop (#1380).
 - ``PREWARM``: desk.prewarm's passes (#864) - a slow pass never takes the pages' threads.
 - ``ADMISSION``: each request's policy and session checks (#858) - never behind a source read.
@@ -52,7 +52,8 @@ SOURCE_WORKERS = 14
 # threads, and the sources' parsing, handing the GIL round while the loop waited for it). tests/loop_profile.py
 # --scenario lines --samples 20 --slow-ms 5 (170 ms origins, 1 ms switch interval, 12 runs before / 17 after): a
 # burst's longest gap p50 21 -> 18 ms, p90 28 -> 24 ms, bursts over 30 ms 12 / 240 -> 3 / 340; wall and CPU the
-# same. A job queued behind a burst's lines waits no longer either: two threads take as long to clear the queue.
+# same. A job queued behind a burst's lines waits about as long as with two (measured: 152-165 ms with one, 219-228
+# with two, a 35 ms job behind 24 lines jobs); a short job right behind one long job now waits for it to finish.
 COMPUTE_WORKERS = 1
 PREWARM_WORKERS = 4      # #864
 ADMISSION_WORKERS = 4    # #858

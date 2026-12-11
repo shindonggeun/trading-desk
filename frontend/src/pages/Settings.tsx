@@ -18,6 +18,8 @@ type Step =
   | { kind: "codes"; codes: string[] }
   | { kind: "disable" };
 
+const QR_CHUNK_ERROR = "QR 화면을 불러오지 못했습니다. 연결을 확인하고 새로 고침한 뒤 다시 시도하세요.";
+
 function explain(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 403) return err.detail.includes("password") ? "비밀번호가 맞지 않습니다." : "코드가 맞지 않습니다. 앱에 새로 뜬 코드를 넣어 보세요.";
@@ -88,9 +90,16 @@ export default function Settings() {
   const startEnable = (e: React.FormEvent) => {
     e.preventDefault();
     run(async () => {
-      const { secret, uri } = await api.otpSetup(password);
       // #1402 QR 은 OTP 를 켤 때만 만든다 — qrcode 를 설정 화면 청크의 정적 의존에서 떼 첫 그림 앞 다운로드를 줄인다
-      const { default: QRCode } = await import("qrcode");
+      // #1410 청크는 등록 요청과 나란히 받고, 못 받으면 브라우저의 영어 문구 대신 한국어 안내를 보인다.
+      // otpSetup 이 먼저 실패해도 그 문구가 그대로 나가고, 청크 실패는 처리된 거부로 남는다(catch 를 미리 단다).
+      const loading = import("qrcode").then(
+        (mod) => mod.default,
+        () => { throw new Error(QR_CHUNK_ERROR); },
+      );
+      loading.catch(() => {});
+      const { secret, uri } = await api.otpSetup(password);
+      const QRCode = await loading;
       const qr = await QRCode.toDataURL(uri, { margin: 1, width: 220 });
       go({ kind: "enable-scan", secret, uri, qr });
     });

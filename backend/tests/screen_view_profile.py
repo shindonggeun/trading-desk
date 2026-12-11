@@ -16,8 +16,9 @@ Each path, ``--samples`` times, from empty caches:
 - guest_warm: the guest's again at once.
 
 Then ``burst8``: eight cold heavy requests at once (the dashboard's batches, the weekly map, the watch group) in the
-owner's or the guest's view, and meanwhile the owner's light requests (health, auth/me, sector tabs, analyses list):
-how long a light request takes beside them - beside the guest's, the owner's own cold favourites' sparks too.
+owner's or the guest's view, or (``both``, #1403) the guest's and the owner's own at once - the owner's timed -
+and meanwhile the owner's light requests (health, auth/me, sector tabs, analyses list): how long a light request
+takes beside them - beside the guest's, the owner's own cold favourites' sparks too.
 Prints p50 / p95 ms and the origin calls per path and state.
 """
 
@@ -253,22 +254,39 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, only: list[str] |
                 print(f"{name:<15}" + "".join(f"  {s} {row[s]['p50']:>5}/{row[s]['p95']:>5} ({row[s]['calls']})"
                                               for s in STATES), flush=True)
             if burst:
-                for who in ("owner", "guest"):
+                for who in ("owner", "guest", "both"):
                     light: dict[str, list[float]] = {n: [] for n in (*LIGHT, *(("owner_favs_5m_78",)
                                                                                if who == "guest" else ()))}
                     heavy: list[float] = []
+                    # "both" (#1403): the guest's burst and, 20 ms on, the owner's own - each path the owner's
+                    asked = [("guest" if who == "guest" else "owner", n) for n in HEAVY]
+                    by_path: dict[str, list[float]] = {n: [] for n in HEAVY}
+                    burst_calls: Counter = Counter()
                     for _ in range(samples):
                         reset()
-                        heavy_tasks = [asyncio.ensure_future(ask(who, n)) for n in HEAVY]
+                        before = Counter(origin.calls)
+                        beside = [asyncio.ensure_future(ask("guest", n)) for n in HEAVY] if who == "both" else []
+                        if beside:
+                            await asyncio.sleep(0.02)
+                        heavy_tasks = [asyncio.ensure_future(ask(w, n)) for w, n in asked]
                         await asyncio.sleep(0.02)
                         for n in LIGHT:
                             light[n].append(await ask("owner", n, LIGHT))
                         if who == "guest":           # the owner's own cold sparks beside the guest's burst
                             light["owner_favs_5m_78"].append(await ask("owner", "favs_5m_78"))
-                        heavy += await asyncio.gather(*heavy_tasks)
+                        took_heavy = await asyncio.gather(*heavy_tasks)
+                        await asyncio.gather(*beside)
+                        heavy += took_heavy
+                        for n, ms in zip(HEAVY, took_heavy, strict=True):
+                            by_path[n].append(ms)
                         await settle()
+                        burst_calls += Counter(origin.calls) - before
                     report["burst8"][who] = {**{n: round(_p(v, 0.95)) for n, v in light.items()},
-                                             "heavy_p95": round(_p(heavy, 0.95))}
+                                             "heavy_p95": round(_p(heavy, 0.95)),
+                                             # #1403 each heavy path's p50 / p95 in the burst, the origin calls a burst
+                                             "heavy_by_path": {n: [round(statistics.median(v)), round(_p(v, 0.95))]
+                                                               for n, v in by_path.items()},
+                                             "calls": {k: round(c / samples, 1) for k, c in burst_calls.items()}}
                     print(f"burst8 {who}: light p95 " + json.dumps(report["burst8"][who]), flush=True)
         finally:
             for cache in (sr._CACHE, oscillator._CACHE, gap_fill._CACHE, playbook_live._CACHE):

@@ -101,14 +101,17 @@ async function contrastViolations(page) {
         if (el && !verdict.has(el)) verdict.set(el, kind === "pass" ? "pass" : `${kind}: ${node.any[0]?.message ?? rule.help}`);
       }
     }
-    // shown on screen (a clipped 1px .sr-only label is not), with a letter or digit (a lone ✓ mark is not text)
+    // shown on screen (a clipped 1px .sr-only label is not) and enabled (WCAG exempts disabled controls; axe skips them)
     const shown = (el) => el.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true })
-      && el.getBoundingClientRect().width > 1 && el.getBoundingClientRect().height > 1;
-    const hasText = (el) => [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && /[\p{L}\p{N}]/u.test(n.textContent));
+      && el.getBoundingClientRect().width > 1 && el.getBoundingClientRect().height > 1
+      && !el.closest(':disabled, [aria-disabled="true"]');
+    const ownText = (el) => [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim();
     const pressed = [...document.querySelectorAll(".chip-on")].flatMap((chip) => [chip, ...chip.querySelectorAll("*")])
-      .filter((el) => hasText(el) && shown(el));
+      .filter((el) => ownText(el) && shown(el));
     for (const el of pressed) {
       if (verdict.get(el) === "pass" || serious.has(el)) continue;   // a serious violation is listed above already
+      // a lone mark (✓ · —) that axe skips or calls non-text is not text; a mark judged too short (×) still fails
+      if (!/[\p{L}\p{N}]/u.test(ownText(el)) && !(verdict.get(el) ?? "").includes("too short")) continue;
       found.push(`${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.trim().slice(0, 24)}" in .chip-on - ${verdict.get(el) ?? "not judged"}`);
     }
     return found;
@@ -131,7 +134,7 @@ try {
         await page.waitForLoadState("networkidle").catch(() => {});
         await page.waitForTimeout(600);   // fade-ins and late lazy chunks
         if (chipMuted) {
-          const n = await page.locator(".chip-on .muted").count();
+          const n = await page.locator(".chip-on .muted:visible").count();   // a hidden one would be skipped above
           if (n < chipMuted) failures.push(`${colorScheme} ${width} ${name}: ${n} .chip-on .muted, want ${chipMuted}+`);
         }
         const found = await contrastViolations(page);

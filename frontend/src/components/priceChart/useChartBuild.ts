@@ -62,7 +62,8 @@ export function useChartBuild(c: Ctx) {
   // 그리기(CPU 4배에서 200ms 남짓)가 그 글의 그리기를 막았다. 읽기 칸이 없거나 답 · 실패가 왔으면 바로, 늦어도 봉이 온 뒤
   // FIRST_DRAW_WAIT 뒤에는 만든다. 그 밖의 생성(주기 · 과거 봉 · 종목 전환 · 다른 화면)은 지금처럼 같은 커밋에서
   // 렌더 중에는 읽기만 — 커밋되지 않고 버려지는 렌더(동시 렌더 · 재시도)가 표시를 먼저 써 버리지 않게, 지우기는 마운트 effect 에서
-  const [waitsForRead] = useState(() => pageFirstChart);
+  // 가려진 탭(가운데 클릭으로 연 차트)은 rAF 가 멈춰 미루면 탭을 볼 때 생성이 몰린다 — 그때는 지금처럼 바로 만든다
+  const [waitsForRead] = useState(() => pageFirstChart && document.visibilityState !== "hidden");
   useEffect(() => { pageFirstChart = false; }, []);
   const builtOnce = useRef(!waitsForRead);
   const readSettled = !readOn || chartRead != null || readFailed;

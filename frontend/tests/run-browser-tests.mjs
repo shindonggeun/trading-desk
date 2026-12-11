@@ -24,7 +24,7 @@ const TESTS = [
   ["chart-older-bars", "build"],
   // the build: StrictMode's double effects on the dev server would double the request counts (#1342)
   ["chart-prefetch", "build"],
-  // the build: the dev server's StrictMode runs the chart effect twice, so the first-draw deferral is not the one measured (#1342)
+  // the build: the page-first-chart mark is module state, so measure the production bundle the LCP comes from (#1342)
   ["chart-first-draw", "build"],
   ["chart-read-tags", "dev"],
   ["chart-tail", "build"],

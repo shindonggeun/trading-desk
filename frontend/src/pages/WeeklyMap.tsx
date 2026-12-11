@@ -2,6 +2,7 @@ import "../styles/screens/pages_WeeklyMap.css"; // #1236 이 화면만 쓰는 �
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import InstrumentSearch, { type Picked } from "../components/InstrumentSearch";
+import ChunkFailed from "../components/ChunkFailed";
 import SectionBoundary from "../components/SectionBoundary";
 import WeeklyMapLegend from "../components/WeeklyMapLegend";
 import WeeklyPositionHelp from "../components/WeeklyPositionHelp";
@@ -95,8 +96,8 @@ function MapCard({ map, focused }: { map: Map; focused: boolean }) {
             : ` · 위치 그대로(${w.name})`}
         </p>
       )}
-      {/* 차트 청크를 못 받으면 화면 전체가 아니라 차트 자리만 — 차트가 데이터를 못 받을 때와 같은 글 */}
-      <SectionBoundary fallback={<p className="muted small">주봉 차트를 불러오지 못했습니다.</p>}>
+      {/* 차트 청크를 못 받으면 화면 전체가 아니라 차트 자리만 — 같은 높이에 새로 고침 안내(lazy 는 실패를 기억해 새로 고침해야 다시 받는다) */}
+      <SectionBoundary fallback={<div className="wm-chart-box"><div className="wm-chart"><ChunkFailed /></div></div>}>
         <Suspense fallback={<ChartSlot />}><WeeklyMapChart map={map} /></Suspense>
       </SectionBoundary>
       <dl className="wm-facts">

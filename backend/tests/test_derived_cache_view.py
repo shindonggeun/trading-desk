@@ -612,6 +612,46 @@ def test_a_guests_primed_quotes_are_its_own_and_never_the_owners():
     assert lives and all(live["source"] != "owner-only" and live["price"] != 1.0 for live in lives)
 
 
+@pytest.mark.parametrize("broken", ["fails", "hangs"])
+def test_a_guests_playbooks_batch_answers_when_its_quotes_read_fails_or_hangs(broken, monkeypatch):
+    """#1367 review: the guest's one-call quotes read (prime) failing or hanging (Toss' 429 retries, its timeout)
+    holds the batch at most api.PRIME_WAIT_SEC - then every item reads its own quote, as before #1367 (a failed read
+    already fell back to Yahoo for them), and answers."""
+    import time
+
+    from desk import api
+    from tests.cold_burst_profile import FAVORITES, _Broker, _Origin
+    from tests.owner_guest_batch_profile import desk
+
+    async def quotes(self, symbols):
+        self.origin.hit("broker_quotes")
+        if broken == "fails":
+            raise RuntimeError("rate limited")
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(_Broker, "quotes", quotes)
+    monkeypatch.setattr(api, "PRIME_WAIT_SEC", 0.2)
+    origin = _Origin(5)
+
+    async def run():
+        async with desk(origin, guests=1) as (_owner, (guest,), reset):
+            reset()
+            started = time.monotonic()
+            response = await guest.get("/api/batch/playbooks", params={"tickers": ",".join(FAVORITES[:12])})
+            return response, time.monotonic() - started, dict(origin.calls)
+
+    response, took, calls = asyncio.run(run())
+    items = response.json()["items"]
+    assert response.status_code == 200 and len(items) == 12
+    assert not [t for t, item in items.items() if "error" in item]
+    assert calls["broker_quotes"] == 1
+    if broken == "hangs":
+        assert calls["broker_quote"] == 12             # each item read its own past the wait
+    else:
+        assert "broker_quote" not in calls             # the read's own Yahoo fallback answered them (PriceSource.quotes)
+    assert took < 10
+
+
 def test_a_guests_yahoo_reads_take_a_few_source_threads_and_the_owners_all_it_had():
     """#1335 security review: a guest's blocking Yahoo reads (any route: a single chart too) run on desk.pools.SOURCE
     beside the owner's - GUEST_YAHOO_PARALLEL at a time, so they never take its 14 threads; the owner's as before."""

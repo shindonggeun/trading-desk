@@ -16,8 +16,10 @@ demand marks, the market stream), any other request a guest source of its own (`
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 import math
+import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
@@ -122,6 +124,15 @@ HISTORY_LIMIT_DAYS = {"1m": 7, "5m": 60, "15m": 60, "30m": 60, "60m": 730, "120m
 # (_close_reads) - the chart read's four, two. Not one width for all: ~700 rows parsed (~27 ms of a worker thread
 # holding the GIL) for every 5m chart's few days
 KRX_CLOSE_DAILY = {i: math.ceil(HISTORY_LIMIT_DAYS[i] * 5 / 7) + 5 for i in _MINUTES}
+# #1378 a ticker's Yahoo daily bars asked at once share one read (_DailyReads): a Yahoo read costs one request
+# whatever its count (a period), and the stock screen opening asked one ticker's daily bars five ways at once - the
+# lines' 300 (desk.channels), the chart read's 501, the closing buckets' 527 (KRX_CLOSE_DAILY), the oscillator's 800
+# and the gaps' 2,000 - five reads crowding desk.pools.SOURCE, each family (family_key) and reader its own. An ask
+# joins any read of the ticker under way as wide as it; one past BROKER_MAX_COUNT (Yahoo's alone) that finds a
+# narrower such read under way reads this wide - MAX_COUNT and the widest warm-up, any ask's - so the rest of the
+# burst joins it whichever came first. Only then: an ask alone (the market board's 300 a ticker, a line's refresh)
+# still reads its own count - ~2,900 rows parsed at every TTL for a 300-bar ask would be the burst's saving spent
+YAHOO_DAILY_WIDE = MAX_COUNT + max(WARMUP.values())
 # Short bars move, long ones barely do: cache each for about as long as it stays useful.
 _CANDLE_TTL = {"1m": CANDLE_TTL_SEC, "5m": CANDLE_TTL_SEC, "15m": 60.0, "30m": 60.0, "60m": 120.0, "120m": 120.0,
                "240m": 300.0, "1d": CANDLE_TTL_SEC, "1w": 300.0, "1M": 3600.0, "1y": 3600.0}
@@ -458,7 +469,8 @@ class PriceSource:
         # asks between the two counts take that answer until then instead of asking the source each time
         self._empty: dict[tuple, tuple[float, int, int, dict]] = {}
         self._quote_reads = Flights()     # #858 the bottom zone, the playbooks and the board asking one ticker at once
-        self._close_reads = Flights()     # #1372 a KRX ticker's closing-bucket daily bars, its minute charts at once
+        # #1378 a ticker's Yahoo daily bars, every ask under way at once one read (the closing buckets' #1372 among them)
+        self._daily = _DailyReads(lambda ticker, count: self._yahoo_candles(ticker, "1d", count))
         self._refresh_gate: asyncio.Semaphore | None = None    # #858 background reads of stale bars, per loop
         self._refresh_loop: asyncio.AbstractEventLoop | None = None
         self._queued: set[asyncio.Future] = set()     # background reads still waiting for the gate
@@ -854,7 +866,10 @@ class PriceSource:
             # wait for its minutes: all three are read at once - one wait on the sources, not three in a row
             tail = self._krx_tail_reads(ticker, interval) if interval in _MINUTES and is_krx(ticker) else None
             try:
-                bars = await _source_read(self._yahoo_candles, ticker, interval, fetch)
+                if interval == "1d":
+                    bars = await self._daily.aget(ticker, fetch)        # #1378 one read per ticker at a time
+                else:
+                    bars = await _source_read(self._yahoo_candles, ticker, interval, fetch)
             except BaseException:
                 for read in tail or ():
                     read.cancel()          # this caller's waits only: a shared read goes on for the others
@@ -910,16 +925,21 @@ class PriceSource:
 
     def _krx_tail_reads(self, ticker: str, interval: str) -> tuple[asyncio.Future, asyncio.Future]:
         """#1372 a KRX minute chart's two reads beside its minutes, started now: the closing buckets' Yahoo daily
-        bars (KRX_CLOSE_DAILY, one read per ticker and width at a time - _close_reads) and the late tail's 1-minute bars
-        (``candles``: its single flight and cache). Each a task of this caller's own: cancelling one leaves the
-        shared read to the others."""
-        width = KRX_CLOSE_DAILY[interval]
-        daily = asyncio.ensure_future(self._close_reads.run(
-            (ticker, width), lambda: _source_read(self._yahoo_candles, ticker, "1d", width)))
+        bars (KRX_CLOSE_DAILY; #1378 the ticker's daily read under way, if as wide - _DailyReads) and the late tail's
+        1-minute bars (``candles``: its single flight and cache). Each a task of this caller's own: cancelling one
+        leaves the shared read to the others."""
+        daily = asyncio.ensure_future(self._daily.aget(ticker, KRX_CLOSE_DAILY[interval]))
         recent = asyncio.ensure_future(self._recent_minutes(ticker))
         for read in (daily, recent):
             read.add_done_callback(_retrieved)          # a read nobody ends up waiting for (no minute bars)
         return daily, recent
+
+    def yahoo_bars(self, ticker: str, interval: str, count: int) -> list[Bar]:
+        """#1378 Yahoo's bars for a worker thread (desk.oscillator, desk.gap_fill: ``yahoo_fetch``) - the daily ones
+        through the ticker's read under way (_DailyReads), the screen's own asks among them. Never on the loop."""
+        if interval == "1d":
+            return self._daily.get(ticker, count)
+        return self._yahoo_candles(ticker, interval, count)
 
     async def _recent_minutes(self, ticker: str) -> dict:
         token = _FILLING.set(True)               # #689 a chart's tail: not a read that keeps the 1m collected
@@ -1038,6 +1058,94 @@ class ViewPrices:
 
         picked.__name__ = name
         return picked
+
+
+class _DailyReads:
+    """#1378 one PriceSource's Yahoo daily-bar reads under way, per ticker: an ask as wide as one of them or narrower
+    takes its last ``count`` bars (what a read of ``count`` gets: yahoo_candles cuts its own the same way, from bars
+    that never change with the period read - auto_adjust off) instead of reading again; a wider one reads its own
+    count, or YAHOO_DAILY_WIDE beside a narrower read past BROKER_MAX_COUNT. Only reads under way: nothing is kept
+    after one ends (the callers' caches keep their TTLs).
+
+    Asked from the loop (``aget``: the bars' families, the closing buckets) and from worker threads (``get``: the
+    oscillator, the gaps), so the reads are concurrent futures under a thread lock. A loop ask's read runs on
+    desk.pools.SOURCE (_source_read: its permits, the guest gate); a thread's in that thread, as its direct read did.
+    A thread joining a read waits holding no Yahoo permit (it takes none before its own read). Each PriceSource
+    has its own (desk.view: a guest's asks never join the owner's reads)."""
+
+    def __init__(self, read: Callable[[str, int], list[Bar]]) -> None:
+        self._read = read
+        self._lock = threading.Lock()
+        self._pending: dict[str, list[tuple[int, concurrent.futures.Future]]] = {}
+
+    def __len__(self) -> int:
+        with self._lock:
+            return sum(len(reads) for reads in self._pending.values())
+
+    def _claim(self, ticker: str, count: int) -> tuple[concurrent.futures.Future, int, bool]:
+        """(the read, its width, whether this ask starts it)."""
+        with self._lock:
+            under_way = self._pending.get(ticker, ())
+            for width, read in under_way:
+                if width >= count:
+                    return read, width, False
+            width = count
+            if count > BROKER_MAX_COUNT and any(w > BROKER_MAX_COUNT for w, _ in under_way):
+                width = max(count, YAHOO_DAILY_WIDE)       # a burst of the ticker's long asks: the rest join this
+            read = concurrent.futures.Future()
+            self._pending.setdefault(ticker, []).append((width, read))
+            return read, width, True
+
+    def _settle(self, ticker: str, read: concurrent.futures.Future, bars: list[Bar] | None = None,
+                exc: BaseException | None = None) -> None:
+        with self._lock:
+            reads = [entry for entry in self._pending.get(ticker, ()) if entry[1] is not read]
+            if reads:
+                self._pending[ticker] = reads
+            else:
+                self._pending.pop(ticker, None)
+            if read.done():
+                return
+            if exc is None:
+                read.set_result(bars)
+            elif isinstance(exc, asyncio.CancelledError):
+                read.cancel()
+            else:
+                read.set_exception(exc)
+
+    def _own(self, ticker: str, width: int, read: concurrent.futures.Future) -> list[Bar]:
+        """The read itself, in this thread; its answer (or failure) goes to every ask that joined it."""
+        try:
+            bars = self._read(ticker, width)
+        except BaseException as exc:
+            self._settle(ticker, read, exc=exc)
+            raise
+        self._settle(ticker, read, bars=bars)
+        return bars
+
+    def get(self, ticker: str, count: int) -> list[Bar]:
+        read, width, start = self._claim(ticker, count)
+        bars = self._own(ticker, width, read) if start else read.result()
+        return bars[-count:]
+
+    async def aget(self, ticker: str, count: int) -> list[Bar]:
+        read, width, start = self._claim(ticker, count)
+        if start:
+            task = asyncio.ensure_future(_source_read(self._own, ticker, width, read))
+
+            def ended(t: asyncio.Future) -> None:
+                # a read that never reached its thread (cancelled in the gate's queue, the loop closing): its
+                # joiners are not left waiting
+                if t.cancelled():
+                    self._settle(ticker, read, exc=asyncio.CancelledError())
+                elif (exc := t.exception()) is not None:
+                    self._settle(ticker, read, exc=exc)
+
+            task.add_done_callback(ended)
+        wait = asyncio.wrap_future(read)
+        wait.add_done_callback(_retrieved)      # an ask cut while it waited: the read's failure is nobody's
+        bars = await asyncio.shield(wait)       # an ask cut never cancels the read the others wait on
+        return bars[-count:]
 
 
 def _retrieved(task: asyncio.Future) -> None:

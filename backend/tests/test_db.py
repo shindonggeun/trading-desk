@@ -104,3 +104,51 @@ def test_0007_renames_old_board_favorites(db_url):
     engine.dispose()
     assert got == [(1, "NQ=F", "나스닥100 선물"), (1, "NVDA", "엔비디아"), (1, "SOXL", "SOXL"),
                    (2, "NQ=F", "나스닥 선물"), (2, "TQQQ", "내 TQQQ")]
+
+
+def test_0037_indexes_the_yahoo_ticker_and_lookups_answer_the_same(db_url):
+    """#1396 Universe.lookup matches ``yahoo OR symbol``: the index lets the database skip the whole listing, and
+    lookups and searches answer the same before and after it (and after a downgrade)."""
+    from alembic import command
+    from sqlalchemy import inspect, text
+
+    from desk.db import alembic_config, instruments, now
+    from desk.universe import Universe
+
+    config = alembic_config(db_url)
+    command.upgrade(config, "0036")
+    engine = make_engine(db_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(instruments.insert(), [
+                {"symbol": f"{i:06d}", "yahoo": f"{i:06d}.KS", "name": f"종목{i}", "name_key": f"종목{i}",
+                 "market": "KOSPI", "security_type": "STOCK", "updated_at": now()} for i in range(1, 400)
+            ] + [{"symbol": "BRK.B", "yahoo": "BRK-B", "name": "버크셔", "name_key": "버크셔", "market": "NYSE",
+                  "security_type": "STOCK", "updated_at": now()}])
+        universe = Universe(engine)
+        asked = ("000123.KS", "000123", "brk-b", "BRK.B", "NVDA", "")
+
+        def answers():
+            return [universe.lookup(t) for t in asked], universe.search("종목12"), universe.search("brk")
+
+        before = answers()
+        assert "ix_instruments_yahoo" not in {i["name"] for i in inspect(engine).get_indexes("instruments")}
+        command.upgrade(config, "0037")
+        assert "ix_instruments_yahoo" in {i["name"] for i in inspect(engine).get_indexes("instruments")}
+        assert answers() == before
+        assert before[0][:4] == [{"name": "종목123", "market": "KOSPI"}] * 2 + [{"name": "버크셔", "market": "NYSE"}] * 2
+        query = ("SELECT * FROM instruments WHERE yahoo = '000123.KS' OR symbol = '000123.KS'")
+        with engine.connect() as conn:
+            if engine.dialect.name == "postgresql":
+                conn.exec_driver_sql("SET enable_seqscan = off")   # 400 rows: a scan is cheaper here, not at 12k
+                plan = "\n".join(conn.exec_driver_sql("EXPLAIN " + query).scalars())
+                assert "Seq Scan" not in plan and "ix_instruments_yahoo" in plan
+            else:
+                plan = "\n".join(str(row[-1]) for row in conn.execute(text("EXPLAIN QUERY PLAN " + query)))
+                assert "ix_instruments_yahoo" in plan and "SCAN instruments" not in plan.replace("SCAN TABLE", "SCAN")
+        command.downgrade(config, "0036")
+        assert "ix_instruments_yahoo" not in {i["name"] for i in inspect(engine).get_indexes("instruments")}
+        assert answers() == before
+        command.upgrade(config, "head")
+    finally:
+        engine.dispose()

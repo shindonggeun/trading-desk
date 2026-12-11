@@ -125,6 +125,50 @@ def test_candles_batch_keeps_plain_json_items_and_partial_errors(db_url, monkeyp
     asyncio.run(check())
 
 
+def test_candles_batch_sends_only_close_when_asked_and_keeps_the_cached_bars_whole(db_url):
+    """#1404 ``fields=close``: each bar as {at, close} (the sparks draw nothing else); the answer without it and the
+    chart's own path keep every field - the cut is a copy, not the cached bars."""
+    origin = _Origin(0)
+
+    async def check():
+        def yahoo_candles(ticker, interval, count):
+            if ticker == "FAIL":
+                raise RuntimeError("fake Yahoo failure")
+            return origin.yahoo_candles(ticker, interval, count)
+
+        prices = PriceSource(_Broker(origin), yahoo_quote=origin.yahoo_quote, yahoo_candles=yahoo_candles)
+        app = api.create_app(Settings(database_url=db_url, fake_runs=True), prices=prices)
+        engine = make_engine(db_url)
+        try:
+            Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+        finally:
+            engine.dispose()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://testserver") as client:
+            assert (await client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})).status_code == 204
+            ask = {"tickers": "NVDA,FAIL", "interval": "5m", "count": 78}
+            full = (await client.get("/api/batch/candles", params=ask)).json()
+            slim = await client.get("/api/batch/candles", params={**ask, "fields": "close"})
+            again = (await client.get("/api/batch/candles", params=ask)).json()
+            chart = (await client.get("/api/candles", params={"ticker": "NVDA", "interval": "5m", "count": 78})).json()
+
+            assert slim.status_code == 200 and slim.headers["content-type"] == "application/json"
+            items = slim.json()["items"]
+            bars = full["items"]["NVDA"]["bars"]
+            assert len(bars) > 2 and set(bars[0]) >= {"at", "open", "high", "low", "close", "volume"}
+            assert items["NVDA"]["bars"] == [{"at": b["at"], "close": b["close"]} for b in bars]
+            assert {k: v for k, v in items["NVDA"].items() if k != "bars"} == {
+                k: v for k, v in full["items"]["NVDA"].items() if k != "bars"}
+            assert items["FAIL"] == full["items"]["FAIL"] == {"error": 503, "detail": "no candles for FAIL"}
+            assert again == full and chart["bars"] == bars          # the cached answer is still whole
+            for bad in ({**ask, "fields": "open"}, {**ask, "fields": ""}):
+                assert (await client.get("/api/batch/candles", params=bad)).status_code == 422
+            assert (await client.get("/api/batch/levels", params={"tickers": "NVDA", "fields": "close"})).status_code == 422
+            assert (await client.get("/api/batch/nope", params={"tickers": "NVDA", "fields": "close"})).status_code == 404
+
+    asyncio.run(check())
+
+
 def test_the_dashboard_reads_no_more_from_the_sources_in_any_state():
     """#858 the batch read-ahead only moves reads earlier: the whole first look asks each source as often as before
     when cold, after the TTLs (cached levels, playbooks and projections read nothing ahead) and warm."""

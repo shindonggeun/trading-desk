@@ -4181,9 +4181,18 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 wanted.append(ticker)
         return asyncio.ensure_future(prime(wanted)) if wanted else None
 
+    def _close_bars(item: dict) -> dict:
+        """#1404 a candles answer with each bar cut to ``{at, close}``: a new dict and new bars - the cached
+        answer the other screens (the chart) read stays whole."""
+        bars = item.get("bars")
+        if not isinstance(bars, list):
+            return item                        # a failed ticker's {"error", "detail"}
+        return {**item, "bars": [{"at": b["at"], "close": b["close"]} for b in bars]}
+
     @app.get("/api/batch/{kind}")
     async def batch(kind: str, tickers: str, request: Request, response: Response,
-                    horizon: str | None = None, interval: str | None = None, count: int = 120):
+                    horizon: str | None = None, interval: str | None = None, count: int = 120,
+                    fields: str | None = None):
         """#705 one call for a page that asked the same per-ticker path for many tickers (the dashboard's
         first visit: bottom zones, the market tiles' bars, levels and futures gaps, the today strip's
         playbooks and projections, the favourites' sparks - about 60 of its ~100 requests). ``kind``:
@@ -4191,7 +4200,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         (#1335 the view's lane: a guest's GUEST_BATCH_PARALLEL, #1366 its candles GUEST_YAHOO_BATCH), each
         answered by the same handler as its own path (same caches, same validation). ``items`` is keyed by
         the ticker as asked; a ticker that fails is ``{"error": status, "detail": ...}`` and the others
-        still come - like /api/estimates."""
+        still come - like /api/estimates. #1404 ``fields=close`` (candles only): each bar as ``{at, close}``
+        alone - the sparks draw nothing else, and OHLCV was ~60% of the favourites' 290 KB answer."""
         handlers = {
             "bottom-zone": lambda t: bottom_zone_of(t),
             "candles": lambda t: candles(t, interval=interval or "1d", count=count),
@@ -4204,6 +4214,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         fn = handlers.get(kind)
         if fn is None:
             raise HTTPException(404, f"kind must be one of {', '.join(handlers)}")
+        if fields is not None and (kind != "candles" or fields != "close"):
+            raise HTTPException(422, "fields=close is the only choice, for candles")
         names = list(dict.fromkeys(t for t in (x.strip() for x in tickers.split(",")) if t))
         if not names or len(names) > MAX_BOARD:
             raise HTTPException(422, f"between 1 and {MAX_BOARD} tickers")
@@ -4254,6 +4266,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         payload = {"kind": kind, "items": dict(await asyncio.gather(*(one(t) for t in names)))}
         if kind == "candles":
+            if fields == "close":
+                payload["items"] = {t: _close_bars(item) for t, item in payload["items"].items()}
             # PriceSource already builds plain JSON rows. Skip FastAPI's recursive conversion of every bar.
             return JSONResponse(payload)
         try:

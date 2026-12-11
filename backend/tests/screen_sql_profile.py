@@ -115,8 +115,10 @@ def _empty(url: str) -> None:
         engine.dispose()
 
 
-def seed(url: str, n: int, owner_id: int, guest_id: int, *, events_per_run: int = 30, listing: int = 12_000) -> str:
-    """A ``listing`` of instruments and ``n`` finished, scored Korean runs (one in four the guest's), ``events_per_run`` events each. The newest id."""
+def seed(url: str, n: int, owner_id: int, guest_id: int, *, events_per_run: int = 30, listing: int = 12_000,
+         tickers: int = 0) -> str:
+    """A ``listing`` of instruments and ``n`` finished, scored Korean runs (one in four the guest's), ``events_per_run`` events each.
+    ``tickers`` (#1397): that many distinct listed tickers instead of the eight in ``KR``. The newest id."""
     engine = db.make_engine(url)
     now = datetime.now(UTC)
     newest = ""
@@ -130,7 +132,7 @@ def seed(url: str, n: int, owner_id: int, guest_id: int, *, events_per_run: int 
             for i in range(n):
                 rid = f"r{i:06d}"
                 at = now - timedelta(hours=i * 3 + 1)
-                ticker = KR[i % len(KR)]
+                ticker = f"{i % tickers:06d}.KS" if tickers else KR[i % len(KR)]
                 entry = 10_000 + i
                 win = i % 3 != 0
                 outcome = {"status": "target" if win else "stop", "plan_at": at.isoformat(), "r": 2.0 if win else -1.0,
@@ -187,7 +189,8 @@ def _explain(url: str, statements: dict[str, tuple]) -> dict[str, str]:
     return found
 
 
-async def profile(url: str, n: int, *, protected: bool, explain: bool, show: str | None, events_per_run: int = 30) -> tuple[list, dict]:
+async def profile(url: str, n: int, *, protected: bool, explain: bool, show: str | None, events_per_run: int = 30,
+                  tickers: int = 0) -> tuple[list, dict]:
     """One fresh app on ``url`` with ``n`` runs: rows (route, account, phase, status, count, db_ms, ms) and the
     responses (route, account) -> body of the warm request."""
     rows, bodies, statements = [], {}, {}
@@ -208,7 +211,7 @@ async def profile(url: str, n: int, *, protected: bool, explain: bool, show: str
                 ids = dict(conn.execute(text("SELECT username, id FROM users")).all())
         finally:
             engine.dispose()
-        newest = seed(url, n, ids[OWNER], ids[GUEST], events_per_run=events_per_run)
+        newest = seed(url, n, ids[OWNER], ids[GUEST], events_per_run=events_per_run, tickers=tickers)
         clients = {}
         for name, user in (("owner", OWNER), ("guest", GUEST)):
             client = await stack.enter_async_context(httpx.AsyncClient(
@@ -272,6 +275,7 @@ def main() -> None:
     parser.add_argument("--explain", action="store_true", help="PostgreSQL: report statements with a Seq Scan")
     parser.add_argument("--show", help="print the statements of this route (as listed in ROUTES)")
     parser.add_argument("--events", type=int, default=30, help="events per run")
+    parser.add_argument("--tickers", type=int, default=0, help="distinct listed tickers the runs rotate (default: the 8 in KR)")
     parser.add_argument("--dump", help="write the warm responses of the last size to this JSON file")
     args = parser.parse_args()
     pg = os.getenv("DESK_TEST_DATABASE_URL")
@@ -286,7 +290,7 @@ def main() -> None:
         for i, n in enumerate(int(v) for v in args.runs.split(",")):
             url = pg or f"sqlite:///{(Path(temp) / f'desk{i}.db').as_posix()}"
             rows, bodies = asyncio.run(profile(url, n, protected=args.protected, explain=args.explain,
-                                               show=args.show, events_per_run=args.events))
+                                               show=args.show, events_per_run=args.events, tickers=args.tickers))
             _print(n, rows)
         if args.dump:
             Path(args.dump).write_text(json.dumps({f"{r} {w}": b for (r, w), b in bodies.items()}, sort_keys=True,

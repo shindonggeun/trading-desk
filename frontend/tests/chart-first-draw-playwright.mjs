@@ -31,15 +31,8 @@ async function visit(readMode) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.clock.setFixedTime(new Date(at));
-  await page.addInitScript(() => {
-    window.__first = {};
-    new MutationObserver(() => {
-      for (const [k, sel] of [["trend", ".chart-read-trend"], ["canvas", ".price-chart canvas"]]) {
-        if (window.__first[k] == null && document.querySelector(sel)) window.__first[k] = performance.now();
-      }
-    }).observe(document, { childList: true, subtree: true });
-  });
+  // 가짜 시계 — 첫 장면이 멈춰(pauseAt) 300ms 상한 타이머 · rAF(그린 다음 프레임)를 시험이 쥔다
+  await page.clock.install({ time: new Date(at) });
   let release;
   const gate = new Promise((done) => { release = done; });
   await page.route("**/*", async (route) => {
@@ -72,16 +65,19 @@ async function barsCommitted(page) {
 }
 
 try {
-  // 봉이 먼저 커밋되고 읽기 답이 바로 뒤에 와도(기다림 상한 300ms 안) 읽기 한 줄이 캔버스보다 먼저(같은 때 포함) 생긴다 —
-  // 예전에는 봉이 커밋되자마자 차트를 만들었다
+  // 봉이 먼저 커밋되고 읽기 답이 뒤에 와도 읽기 한 줄이 먼저 그려지고, 차트는 그 다음 프레임에 만든다 — 예전에는 봉이
+  // 커밋되자마자 차트를 만들었다. 시계를 멈춰 300ms 상한 타이머와 rAF 를 쥐므로 느린 러너에서도 시간에 기대지 않는다
   {
     const { page, errors, release } = await visit("held");
     await barsCommitted(page);
+    await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 1));
+    assert.equal(await page.locator(".price-chart canvas").count(), 0, "읽기 답 전에는 차트를 미룬다");
     release();
     await page.locator(".chart-read-trend").waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(300);   // 실제 시간 — 멈춘 시계에서는 rAF 가 돌지 않아 차트가 생기면 안 된다
+    assert.equal(await page.locator(".price-chart canvas").count(), 0, "차트는 읽기 한 줄이 그려진 다음 프레임에 만든다");
+    await page.clock.resume();
     await page.locator(".price-chart canvas").first().waitFor({ timeout: 10_000 });
-    const first = await page.evaluate(() => window.__first);
-    assert.ok(first.trend <= first.canvas, `읽기 한 줄(${first.trend}) 이 캔버스(${first.canvas}) 보다 먼저`);
     assert.equal(await page.locator(".tv-lightweight-charts").count(), 1, "차트는 하나만 만든다");
     assert.deepEqual(errors, []);
     await page.close();

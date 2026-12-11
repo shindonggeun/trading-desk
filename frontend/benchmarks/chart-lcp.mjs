@@ -64,9 +64,12 @@ const h2 = (process.env.BENCH_PROTO ?? "h2") === "h2";
 let https;
 if (h2) {
   const dir = process.env.BENCH_CERT_DIR ? resolve(process.env.BENCH_CERT_DIR) : mkdtempSync(join(tmpdir(), "chart-lcp-"));
-  if (!existsSync(join(dir, "cert.pem"))) {
+  // 만료된 인증서는 Chrome 이 디스크 캐시를 끄므로(ignoreHTTPSErrors 라 조용히) 다시 만든다 — 그때는 NSS 에 다시 넣는다
+  const fresh = () => { try { execFileSync("openssl", ["x509", "-checkend", "3600", "-noout", "-in", join(dir, "cert.pem")], { stdio: "ignore" }); return existsSync(join(dir, "key.pem")); } catch { return false; } };
+  if (!fresh()) {
+    if (process.env.BENCH_CERT_DIR) console.error(`새 인증서를 만들었다 — NSS 에 다시 넣는다: ${join(dir, "cert.pem")}`);
     mkdirSync(dir, { recursive: true });
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1",
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-subj", "/CN=127.0.0.1",
       "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem")], { stdio: "ignore" });
   }
   https = { key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")) };

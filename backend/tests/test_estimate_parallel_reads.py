@@ -74,8 +74,8 @@ def _estimator(sources: Sources, now: datetime) -> BinanceEstimator:
 
 def test_a_cold_off_hours_estimate_reads_its_sources_in_two_rounds():
     """Before #1357: Hyperliquid's listing, the beta's closes, the close's mark, the mark now, the NXT trade and the
-    NXT trade's mark one after another (six answer times); #1357: three rounds. #1399: the closes, the NXT trade, the
-    guessed close's mark and the mark now together, then the NXT trade's mark - and the later sources are not
+    NXT trade's mark one after another (six answer times); #1357: three rounds. #1399: the closes, the NXT trade and
+    the guessed close's mark together, then the mark now beside the NXT trade's mark - and the later sources are not
     looked up."""
     market_calendar.hours("kr", date(2026, 11, 6))             # the holiday tables' first build is not a read
     sources = Sources()
@@ -88,8 +88,9 @@ def test_a_cold_off_hours_estimate_reads_its_sources_in_two_rounds():
     (closes,), (nxt,) = sources.at("closes"), sources.at("nxt")
     (close_mark,), (nxt_mark,), (now_mark,) = (sources.at(f"klines {CLOSE_MINUTE}"), sources.at(f"klines {NXT_MINUTE}"),
                                                sources.at("/fapi/v1/premiumIndex"))
-    assert max(nxt, close_mark, now_mark) - closes < D / 2      # the first round: all four together
-    assert nxt_mark >= nxt + D * .9                             # the NXT trade's minute, once it is in
+    assert max(nxt, close_mark) - closes < D / 2                # the first round: the three together
+    assert min(nxt_mark, now_mark) >= close_mark + D * .9       # the second: once the close's mark is in
+    assert abs(nxt_mark - now_mark) < D / 2
     assert elapsed < 3.5 * D, elapsed                           # two answer times; #1357 three, before it six
     assert r.to_dict() == _unhurried(FRIDAY_POST, "005930.KS")
 
@@ -111,8 +112,9 @@ def _unhurried(now: datetime, ticker: str, closes=None, binance=None) -> dict:
 
 
 def test_a_holiday_close_guessed_wrong_is_read_after_the_closes_with_the_same_estimate():
-    """#1399 the close guessed ahead is the last weekday's; a holiday has none. The anchor reads the real close's
-    mark after the closes, as before, and the guess's failure (no mark there) is nobody's."""
+    """#1399 the close guessed ahead is the last trading day's; Yahoo may not have it (or the calendar may miss a
+    closure). The anchor reads the real close's mark after the closes, as before, and the guess's failure (no mark
+    there) is nobody's - nor does it read the mark now or the NXT trade's mark ahead."""
     sources = Sources()
     friday = int(datetime(2026, 11, 6, 6, 30, tzinfo=UTC).timestamp() * 1000) - 60_000
     thursday = int(datetime(2026, 11, 5, 6, 29, tzinfo=UTC).timestamp() * 1000)
@@ -120,7 +122,7 @@ def test_a_holiday_close_guessed_wrong_is_read_after_the_closes_with_the_same_es
     def closes(ticker):
         sources.mark("closes")
         time.sleep(D)
-        return [(date(2026, 11, 4), 215000.0), (date(2026, 11, 5), 216000.0)]     # Friday: a holiday
+        return [(date(2026, 11, 4), 215000.0), (date(2026, 11, 5), 216000.0)]     # no Friday close
 
     async def binance(request: httpx.Request) -> httpx.Response:
         if request.url.params.get("startTime") == str(friday):
@@ -291,5 +293,106 @@ def test_a_stock_without_its_own_contract_reads_the_nxt_trade_beside_the_beta_cl
     elapsed = time.monotonic() - sources.t0 - sources.started[0][0]
     assert (r.method, r.anchor_source) == ("index_beta", "nxt")
     assert abs(sources.at("nxt")[0] - sources.at("closes")[0]) < D / 2
-    assert elapsed < 3.5 * D, elapsed                           # before #1399: the beta's closes, then three rounds
+    assert elapsed < 2.8 * D, elapsed                           # two rounds; before #1399 the beta, then three
     assert r.to_dict() == _unhurried(FRIDAY_POST, "207940.KS", closes, binance)
+
+
+def test_a_failing_close_mark_reads_no_other_mark_ahead():
+    """#1399 the first source's close mark fails (Binance 5xx): as before, neither the mark now nor the NXT trade's
+    mark is read for it - a rate-limited Binance is not asked more - and the next source takes over."""
+    sources = Sources()
+
+    async def binance(request: httpx.Request) -> httpx.Response:
+        sources.mark(f"binance {request.url.path}")
+        await asyncio.sleep(D / 4)
+        return httpx.Response(503)
+
+    async def hyperliquid(request: httpx.Request) -> httpx.Response:
+        import json
+        body = json.loads(request.content)
+        if body["type"] == "metaAndAssetCtxs":
+            return httpx.Response(200, json=[{"universe": [{"name": "xyz:SMSN"}]}, [{"markPx": "150.00"}]])
+        start = body["req"]["startTime"]
+        return httpx.Response(200, json=[{"t": start, "o": "147", "h": "147", "l": "147", "c": "147"}])
+
+    leaked = []
+
+    async def main():
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: leaked.append(context))
+        est = BinanceEstimator(
+            http=httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(binance)),
+            daily_closes=sources.closes, now=lambda: FRIDAY_POST, after_hours=sources.nxt,
+            hl=Hyperliquid(httpx.AsyncClient(base_url="https://hl.test", transport=httpx.MockTransport(hyperliquid))))
+        out = await est.estimate("005930.KS")
+        await asyncio.sleep(D)
+        return out
+
+    r = asyncio.run(main())
+    assert r.contract == "xyz:SMSN"
+    assert sources.at("binance /fapi/v1/markPriceKlines") and sources.at("binance /fapi/v1/premiumIndex") == []
+    assert len(sources.at("binance /fapi/v1/markPriceKlines")) == 1          # the close's only, not the NXT minute's
+    assert leaked == []
+
+
+def test_failed_closes_start_nothing_more():
+    """#1399 the closes fail: no mark now and no NXT trade's mark starts after the compute has failed."""
+    sources = Sources()
+
+    def closes(ticker):
+        sources.mark("closes")
+        time.sleep(D)
+        raise ValueError("no Yahoo bars")
+
+    async def main():
+        est = _estimator(sources, FRIDAY_POST)
+        est._daily_closes = closes
+        with pytest.raises(ValueError, match="no Yahoo bars"):
+            await est.estimate("005930.KS")
+        await asyncio.sleep(2 * D)
+
+    asyncio.run(main())
+    assert sources.at("/fapi/v1/premiumIndex") == [] and sources.at(f"klines {NXT_MINUTE}") == []
+
+
+def test_no_source_leaves_the_nxt_read_retrieved():
+    """#1399 the NXT trade is read before the sources are looked up; a stock with none leaves no failure behind."""
+    leaked = []
+
+    def nxt(code):
+        raise RuntimeError("Naver down")
+
+    async def main():
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: leaked.append(context))
+        sources = Sources()
+        est = _estimator(sources, FRIDAY_POST)
+        est._after_hours = nxt
+        est._daily_closes = lambda ticker: []                    # no beta: no source at all
+        assert await est.estimate("123456.KS") is None
+        await asyncio.sleep(D / 2)
+
+    asyncio.run(main())
+    import gc
+    gc.collect()
+    assert leaked == []
+
+
+def test_the_collector_reads_no_mark_ahead_and_keeps_its_stamp():
+    """#999 / #1399 the collector's mark now goes through its pass (``stamps``): its Binance stamp comes back."""
+    sources = Sources()
+    night = datetime(2026, 11, 6, 12, 30, tzinfo=UTC)          # 21:30 KST: NXT closed, an estimate
+
+    def nxt(code):
+        return 219000.0, NXT_AT, False
+
+    async def binance(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/fapi/v1/premiumIndex":
+            sources.mark("premiumIndex")
+            return httpx.Response(200, json=[{"symbol": "SAMSUNGUSDT", "markPrice": "166.65", "time": 1762432200000}])
+        return await sources.binance(request)
+
+    est = _estimator(sources, night)
+    est._after_hours = nxt
+    est._http = httpx.AsyncClient(base_url="https://fapi.test", transport=httpx.MockTransport(binance))
+    got = asyncio.run(est.collect("005930.KS"))
+    assert got is not None and got[1] is not None
+    assert len(sources.at("premiumIndex")) == 1

@@ -97,6 +97,8 @@ def prestart(pool: ThreadPoolExecutor, wait: float = PRESTART_WAIT_SEC) -> int:
 # hands one out: a screen opened after a pause started 3-4 on the loop each burst (tests/loop_profile.py lines-mixed,
 # 66-75 starts in 20 bursts, ~1.4 ms each, 5.7 at most). A screen process starts them at startup instead - as many
 # as anyio's default limiter lets run at once, so a burst never finds none idle - and keeps them while it serves.
+# That holds for calls on the default limiter (Starlette's run_in_threadpool): a call on a limiter of its own (a sync
+# ``yield`` dependency's exit, abandon_on_cancel) can still find none idle in a full burst - the desk has none.
 
 
 @contextmanager

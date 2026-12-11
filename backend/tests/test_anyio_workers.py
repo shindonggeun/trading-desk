@@ -4,6 +4,7 @@ and each request's view (desk.view, #1335 · #1354) still reaches the worker tha
 
 import asyncio
 import math
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -80,6 +81,11 @@ def test_anyio_starts_workers_on_the_loop_after_a_pause_unless_they_are_kept():
         assert _burst(4, aged=True) == []
     assert WorkerThread.MAX_IDLE_TIME == 10
 
+
+def test_without_anyios_worker_layout_nothing_is_kept_and_nothing_fails():
+    with patch.dict(sys.modules, {"anyio._backends._asyncio": None}), pools.anyio_workers_kept() as kept:
+        assert kept is False
+    assert WorkerThread.MAX_IDLE_TIME == 10
 
 def test_prestart_anyio_starts_as_many_workers_as_the_default_limiter_and_holds_none():
     async def go():

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, batchGet, type Candles } from "../api";
+import { api, batchGet, type CloseCandles } from "../api";
 import { byAsked } from "../ticker";
 import { boardBadge, boardBadgeClass, boardReason, quoteSourceShort } from "../korean";
 import { clearFavoriteError, moveFavorite, removeFavorite, useFavorites } from "../favorites";
@@ -69,7 +69,7 @@ function useSeen<T extends Element>(): [(el: T | null) => void, boolean] {
   return [setEl, seen];
 }
 
-type SparkData = [Candles | null, EstimatedCandles | { ticker: string; supported: false } | null];
+type SparkData = [CloseCandles | null, EstimatedCandles | { ticker: string; supported: false } | null];
 // #705 같은 순간(50ms 안)에 보인 작은 차트들은 종목마다 2건 대신 일괄 2건으로 — 같은 주기라 다음 차례도 함께 모인다
 let sparkBatch: { tickers: Set<string>; p: Promise<Record<string, SparkData>> } | null = null;
 function sparkData(ticker: string): Promise<SparkData> {
@@ -79,7 +79,7 @@ function sparkData(ticker: string): Promise<SparkData> {
       sparkBatch = null;
       const list = [...tickers];
       const [real, est] = await Promise.all([
-        batchGet<Candles>("candles", list, { interval: "5m", count: 78 }, (t) => api.candles(t, "5m", 78)),
+        batchGet<CloseCandles>("candles", list, { interval: "5m", count: 78, fields: "close" }, (t) => api.candles(t, "5m", 78)),
         batchGet<SparkData[1]>("estimate-candles", list, { interval: "5m" }, (t) => api.estimateCandles(t, "5m")),
       ]);
       return Object.fromEntries(list.map((t) => [t, [real[t] ?? null, est[t] ?? null] as SparkData]));

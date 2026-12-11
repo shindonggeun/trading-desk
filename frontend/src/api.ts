@@ -256,6 +256,10 @@ export interface Candles {
   delay_sec?: number | null;
 }
 
+/** #1404 GET /api/batch/candles?fields=close — 봉마다 at · close 만(작은 차트는 종가 선만 그린다). 일괄 경로가 없는 서버에서
+ *  하나씩 받은 전체 봉(Candles)도 이 모양에 맞는다 */
+export type CloseCandles = Omit<Candles, "bars"> & { bars: Pick<Candles["bars"][number], "at" | "close">[] };
+
 /** #653 GET /api/candles/live — 마지막 봉을 지금 값으로 이어 붙인 것. bar.at 은 봉 시작(UTC ISO).
  *  state: updated(마지막 봉이 움직임) · appended(새 봉) · price_only(봉은 그대로, 값만 — 체결 · 추정이 없거나 추정이 실제 봉 칸에 듦) */
 export interface CandleLive {

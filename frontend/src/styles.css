@@ -12,6 +12,7 @@
   --border: #2a3038;      /* 구분선 */
   --text: #e8eaed;
   --muted: #959ca6;       /* #1286 --surface-2 5.4:1 · 진행 줄(#2b3036) 4.8:1 */
+  --muted-on-3: #959ca6;  /* #1377 눌린 칩(--surface-3) 안 보조 글자 — 어둡게는 --muted 그대로 4.66:1 */
   --accent: #c9d1db;      /* 링크 · 진입선 — 색이 아니라 밝기로 구분 */
   --focus: #e8eaed;
   --up: #f45a5e;          /* 오름 — #1286 --surface-2 위 작은 글자 4.6:1 */
@@ -53,6 +54,7 @@
     --border: #e1e4e9;
     --text: #191f28;
     --muted: #5f6b7a;
+    --muted-on-3: #4a5564;  /* #1377 --muted 는 --surface-3 위 3.83:1 — 한 단계 짙게 5.35:1 */
     --accent: #333d4b;
     --focus: #191f28;
     --up: #d42030;          /* #1215 흰 바탕 5.2:1 · 바탕(--bg) 4.75:1 — 4.5:1 이상 */
@@ -192,6 +194,8 @@ legend { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
 .chip input { position: absolute; opacity: 0; pointer-events: none; }
 .chip:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
 .chip-on { color: var(--text) !important; background: var(--surface-3); font-weight: 650; box-shadow: inset 0 0 0 1px var(--muted); }
+/* #1377 눌린 칩 안 보조 글자(건수 · 거래 시간 · 기대 R): .muted 를 --surface-3 바탕에 맞춘 색으로. 화면별 CSS 는 두지 않는다 */
+.chip-on .muted { color: var(--muted-on-3); }
 
 .table-wrap { overflow-x: auto; }
 table.runs { width: 100%; border-collapse: collapse; }

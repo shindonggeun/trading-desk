@@ -2,6 +2,7 @@ import "../styles/screens/pages_WeeklyMap.css"; // #1236 이 화면만 쓰는 �
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import InstrumentSearch, { type Picked } from "../components/InstrumentSearch";
+import SectionBoundary from "../components/SectionBoundary";
 import WeeklyMapLegend from "../components/WeeklyMapLegend";
 import WeeklyPositionHelp from "../components/WeeklyPositionHelp";
 import { useFavorites } from "../favorites";
@@ -94,7 +95,10 @@ function MapCard({ map, focused }: { map: Map; focused: boolean }) {
             : ` · 위치 그대로(${w.name})`}
         </p>
       )}
-      <Suspense fallback={<ChartSlot />}><WeeklyMapChart map={map} /></Suspense>
+      {/* 차트 청크를 못 받으면 화면 전체가 아니라 차트 자리만 — 차트가 데이터를 못 받을 때와 같은 글 */}
+      <SectionBoundary fallback={<p className="muted small">주봉 차트를 불러오지 못했습니다.</p>}>
+        <Suspense fallback={<ChartSlot />}><WeeklyMapChart map={map} /></Suspense>
+      </SectionBoundary>
       <dl className="wm-facts">
         <Fact name="검정선(20주)" value={price(map.lines.black.price)} sub={pct(map.lines.black.pct)} cls={tone(map.lines.black.pct)} />
         <Fact name="빨간선(60주)" value={price(map.lines.red.price)} sub={pct(map.lines.red.pct)} cls={tone(map.lines.red.pct)} />

@@ -2,15 +2,18 @@
 //   npm run build && node benchmarks/chart-lcp.mjs <playwright/index.mjs> [label] [runs=3] [dist 폴더, 기본 dist]
 // vite preview(dist)에 픽스처 API 를 붙여 Playwright(PLAYWRIGHT_CHANNEL, 기본 chrome)로 연다. 백엔드는 띄우지 않는다.
 // /assets 는 nginx.conf.template 처럼 gzip 5 · Cache-Control immutable(vite preview 는 압축하지 않아 대역폭에 묶인다).
-// BENCH_PROTO=h2(기본): 자체 서명 TLS · HTTP/2 — 운영 인그레스처럼 요청을 한 연결에 다중화한다. 자체 서명 인증서에서는
-//   Chrome 이 디스크 캐시를 쓰지 않아 재방문 값은 BENCH_PROTO=h1(평문 HTTP/1.1, 호스트당 연결 6개)로 잰다.
+// BENCH_PROTO=h2(기본): 자체 서명 TLS · HTTP/2 — 운영 인그레스처럼 요청을 한 연결에 다중화한다. 믿지 않는 인증서에서는
+//   Chrome 이 디스크 캐시를 쓰지 않는다. 재방문은 BENCH_CERT_DIR(key.pem · cert.pem 을 만들어 두고 다시 쓰는 폴더)의 인증서를
+//   NSS 에 믿음으로 넣고(certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n chart-lcp -i <폴더>/cert.pem) HTTP/2 로 재거나,
+//   BENCH_PROTO=h1(평문 HTTP/1.1, 호스트당 연결 6개)로 잰다.
+// 글꼴(/assets/*.woff2)도 nginx 처럼 immutable 로 준다 — 빠지면 재방문마다 글꼴 재검증(304)이 HTTP/1.1 연결을 차지해 API 가 밀린다.
 // 390: 모바일 에뮬레이션 DPR 3 · CPU 4배 · Fast 4G(9 / 1.5 Mbps, RTT 165ms). 1440: 제한 없음.
 // 첫 방문 = 새 컨텍스트, 재방문 = 같은 컨텍스트에서 두 번째. 각 값은 runs 회 중앙값.
 // ready = 가격 캔버스와 차트 읽기 칸이 모두 생긴 시각, read = 차트 읽기 칸에 그 주기 설명(.chart-read-head)이 생긴 시각,
 // head = 국장 머리줄 등락(.krs-change)에 글이 들어간 시각(ms, 탐색 시작부터). 국장 LCP 는 차트가 아직 없을 때 화면 안에 든
 // 아래쪽 글(krs-foot)이 되기도 해 head · read 를 함께 본다.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -60,9 +63,12 @@ function handleApi(req, res) {
 const h2 = (process.env.BENCH_PROTO ?? "h2") === "h2";
 let https;
 if (h2) {
-  const dir = mkdtempSync(join(tmpdir(), "chart-lcp-"));
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
-    "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem")], { stdio: "ignore" });
+  const dir = process.env.BENCH_CERT_DIR ? resolve(process.env.BENCH_CERT_DIR) : mkdtempSync(join(tmpdir(), "chart-lcp-"));
+  if (!existsSync(join(dir, "cert.pem"))) {
+    mkdirSync(dir, { recursive: true });
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1",
+      "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem")], { stdio: "ignore" });
+  }
   https = { key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")) };
 }
 const TYPES = { ".js": "text/javascript", ".css": "text/css" };
@@ -73,6 +79,12 @@ const server = await preview({ root, configFile: false, logLevel: "error", build
     srv.middlewares.use((req, res, next) => {
       if ((req.url ?? "").startsWith("/api/")) return handleApi(req, res);
       const path = (req.url ?? "").split("?")[0];
+      if (path.startsWith("/assets/") && path.endsWith(".woff2")) {
+        let font;
+        try { font = readFileSync(join(outDir, path)); } catch { return next(); }
+        res.writeHead(200, { "Content-Type": "font/woff2", "Content-Length": font.length, "Cache-Control": "public, max-age=2592000, immutable" });
+        return res.end(font);
+      }
       const ext = path.match(/\.(js|css)$/)?.[0];
       if (!path.startsWith("/assets/") || !ext) return next();
       let body = gz.get(path);

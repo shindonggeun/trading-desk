@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from .line_watch_bars import TIMEFRAMES
 
 SCHEMA_VERSION = 1
 ARM_GAPS = {"levels_missing", "levels_outside_direction", "reference_unavailable_at_alert", "incomplete"}
+_SUBMICROSECOND = re.compile(r"[.,][0-9]{6}[0-9]*[1-9]")
 
 
 def _object(value, path: str, fields: str) -> dict:
@@ -47,15 +49,22 @@ def _price(value, path: str) -> float:
     raise ValueError(f"{path}: expected a finite positive number")
 
 
+def _parse_iso_timestamp(value: str) -> datetime:
+    # fromisoformat silently truncates fractions past six digits.
+    if _SUBMICROSECOND.search(value):
+        raise ValueError("timestamp exceeds microsecond precision")
+    return datetime.fromisoformat(value)
+
+
 def _timestamp(value, path: str) -> datetime:
     value = _text(value, path)
     try:
-        stamp = datetime.fromisoformat(value)
+        stamp = _parse_iso_timestamp(value)
         if stamp.utcoffset() is not None:
             return stamp.astimezone(UTC)
     except (ValueError, OverflowError):
         pass
-    raise ValueError(f"{path}: expected an ISO timestamp with a UTC offset")
+    raise ValueError(f"{path}: expected an ISO timestamp with a UTC offset and microsecond precision or coarser")
 
 
 def _series(value, path: str) -> replay.Series:

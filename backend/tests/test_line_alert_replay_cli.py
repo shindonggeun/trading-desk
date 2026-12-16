@@ -73,6 +73,25 @@ def test_later_cutoff_uses_new_bar_without_backfilling_late_reference(document):
     assert first["arms"]["baseline"]["status"] == "reference_unavailable_at_alert"
 
 
+def test_cli_rejects_submicrosecond_reference_that_would_match_the_alert(document, tmp_path):
+    path = tmp_path / "replay.json"
+    reference = document["baseline"][0]
+    reference["available_at"] = "2026-11-16T22:03:00.000000001Z"
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+    rejected = _run(path)
+    assert rejected.returncode == 2 and rejected.stdout == ""
+    assert "baseline[0].available_at" in rejected.stderr
+    assert "microsecond" in rejected.stderr
+
+    # Extra trailing zeros are exact, and a reference available at the alert is allowed.
+    reference["available_at"] = "2026-11-17T07:03:00.000000000+09:00"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    accepted = _run(path)
+    assert accepted.returncode == 0 and accepted.stderr == ""
+    assert json.loads(accepted.stdout)["table"][0]["arms"]["baseline"]["status"] == "target_first"
+
+
 def test_late_bar_capture_cannot_mark_an_alert_stale_before_the_cutoff(document):
     alert = next(row for row in document["alerts"] if row["message_id"] == "sample-a")
     anchor, following = document["bars"][:2]

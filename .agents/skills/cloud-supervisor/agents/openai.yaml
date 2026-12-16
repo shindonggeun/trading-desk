@@ -1,0 +1,6 @@
+interface:
+  display_name: "Cloud 감독"
+  short_description: "Codex Cloud 작업 배정과 GitHub PR 감독"
+  default_prompt: "$cloud-supervisor로 Cloud 작업 세션 수와 재사용 또는 생성 방식을 확인해 주세요."
+policy:
+  allow_implicit_invocation: false

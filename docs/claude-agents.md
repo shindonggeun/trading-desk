@@ -8,7 +8,7 @@ commerce-foundry 의 구성을 이 저장소 규모(1인, Python 백엔드 하�
 
 | 스킬 | 하는 일 | 실행 |
 |------|---------|------|
-| `/dev-orchestrator` | 작업을 유형 · 복잡도(T0~T3)로 분류하고 필요한 역할만 골라 탐색 → 계획 → 구현 → 검증 → 검토 → 반영 | 메인 세션 |
+| `/orchestrator` | 작업을 유형 · 복잡도(T0~T3)로 분류하고 필요한 역할만 골라 탐색 → 계획 → 구현 → 검증 → 검토 → 반영 | 메인 세션 |
 | `/issue` | 한국어 템플릿으로 이슈를 쓰고 `gh issue create` 로 등록 | 메인 세션 |
 | `/issue-start <번호>` | 이슈를 읽어 브랜치(또는 워크트리)를 `origin/develop` 에서 `--no-track` 으로 따고 작업 계획을 낸다 | `git-ops` 포크 |
 | `/pr 검증: ...` | 템플릿을 채워 develop 대상 PR 을 만든다. 검증 결과가 인자에 없으면 만들지 않는다 | `git-ops` 포크 |
@@ -57,6 +57,7 @@ AGENTS.md                         CLAUDE.md 본문을 Codex 표기로 바꾼 것
 .codex/agents/<역할>.toml          Codex 하위 에이전트 7개 (생성본, 이름은 밑줄)
 .codex/agent-models.json          Codex 역할별 모델 등급 · 추론 강도 (직접 고친다)
 .agents/skills/codex-team/SKILL.md Codex 전용 스킬 — 독립 Codex 세션 팀(직접 고친다, docs/codex-team.md)
+.agents/skills/cloud-supervisor/ Codex 전용 스킬 — Codex Cloud 작업 배정과 GitHub PR 감독 (직접 고친다)
 scripts/sync-agent-skills.py      생성 · 검사. CI codex-check 가 PR 마다 검사한다
 ```
 
@@ -70,15 +71,15 @@ python -B -X utf8 -m unittest discover -s scripts -p "test_*.py"
 
 | Claude Code | Codex | 비고 |
 |-------------|-------|------|
-| `/issue` · `/issue-start <번호>` · `/pr 검증: ...` · `/dev-orchestrator` | `$issue` · `$issue-start <번호>` · `$pr 검증: ...` · `$dev-orchestrator` | Codex 는 `/issue-start` · `/pr` 를 포크하지 않는다 — 메인 세션이 실행하거나 `git_ops` 에 맡긴다 |
+| `/issue` · `/issue-start <번호>` · `/pr 검증: ...` · `/orchestrator` | `$issue` · `$issue-start <번호>` · `$pr 검증: ...` · `$orchestrator` | Codex 는 `/issue-start` · `/pr` 를 포크하지 않는다 — 메인 세션이 실행하거나 `git_ops` 에 맡긴다 |
 | `explorer` (Haiku 5.5 · medium) | `explorer` | fast · medium |
 | `git-ops` (Haiku 5.5 · low) | `git_ops` | fast · low |
-| `architect` (Fable 5.2 · max) | `architect` | design · max |
+| `architect` (Fable 5.2 · max) | `architect` | design · xhigh (설계에 필요하면 max) |
 | `implementer` (Sonnet 5.5 · high) | `implementer` | work · high |
 | `senior-implementer` (Opus 5.5 · xhigh) | `senior_implementer` | work · xhigh |
 | `security-reviewer` · `reviewer` (Opus 5.5 · xhigh) | `security_reviewer` · `reviewer` | work · xhigh |
 
-Codex 등급은 `.codex/agent-models.json` 의 `models` 에서 실제 ID 로 바뀐다(fast `gpt-6.1-terra` · design `gpt-6.2-astra` · work `gpt-6.2-sol`).
+Codex 등급은 `.codex/agent-models.json` 의 `models` 에서 실제 ID 로 바뀐다(fast `gpt-6.1-terra` · design `gpt-6.3-astra` · work `gpt-6.2-sol`).
 역할마다 `roles.<역할>` 에 등급과 effort 를 적고, 역할 목록은 `.claude/agents` 와 같아야 한다(스크립트가 검사한다).
 
 - 하위 에이전트는 `spawn_agent(agent_type="security_reviewer", ...)` 로 띄우고 `wait_agent` 로 모은다. 위임이 허용되지 않았거나

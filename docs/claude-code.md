@@ -14,7 +14,7 @@ CLAUDE.md                       project memory Claude Code loads in every sessio
 .claude/skills/<name>/SKILL.md  skills you call as /<name>
 .claude/agents/<role>.md        subagents (role, model, effort, tools) the skills and the main session start
 AGENTS.md, .agents/, .codex/    Codex copies, generated from the Claude files — except .codex/agent-models.json and
-                                .agents/skills/codex-team/SKILL.md, which are edited by hand
+                                the Codex-only skills codex-team and cloud-supervisor
 scripts/sync-agent-skills.py    generates and checks the Codex copies (CI: codex-check)
 scripts/check_github_template.py  checks an issue or PR body against the real template before it is posted
 ```
@@ -26,7 +26,7 @@ regardless of the language you type in.
 
 | Skill | What it does |
 | --- | --- |
-| `/dev-orchestrator` | Classifies a task by type (SIMPLE · FEATURE · BUG · REFACTOR · ARCHITECTURE · LARGE_FEATURE) and complexity (T0–T3), then runs only the roles it needs: explore → plan → implement → verify → review → ship |
+| `/orchestrator` | Classifies a task by type (SIMPLE · FEATURE · BUG · REFACTOR · ARCHITECTURE · LARGE_FEATURE) and complexity (T0–T3), then runs only the roles it needs: explore → plan → implement → verify → review → ship |
 | `/issue` | Writes an issue from the Korean template, checks it, and creates it with `gh issue create` |
 | `/issue-start <number>` | Reads the issue, creates the branch (or a worktree) from `origin/develop` with `--no-track`, and turns the issue's checklist into a work plan |
 | `/pr 검증: ...` | Fills in the PR template and opens a PR to `develop`. It refuses to open one without verification results in the argument (`검증` = "verification"), e.g. `/pr 검증: pytest 24 passed · ruff OK · npm run build OK` |
@@ -36,7 +36,7 @@ A typical session:
 ```text
 /issue add a CSV export to the backtest screen        → issue #N
 /issue-start N                                         → branch (a worktree with --worktree) + plan
-/dev-orchestrator                                      → classify, implement, run checks, review
+/orchestrator                                      → classify, implement, run checks, review
 /pr 검증: ruff OK · pytest 2,6xx passed · npm run build OK
 ```
 
@@ -95,6 +95,7 @@ python -X utf8 scripts/sync-agent-skills.py            # check (same as CI)
 
 ## Codex
 
-Codex reads `AGENTS.md`, `.agents/skills/*` (called as `$issue`, `$issue-start`, `$pr`, `$dev-orchestrator`) and `.codex/agents/*.toml`.
-Role model tiers are set in `.codex/agent-models.json`, edited by hand like the Codex-only skill `.agents/skills/codex-team/SKILL.md`. Details and the role mapping are in
+Codex reads `AGENTS.md`, `.agents/skills/*` (called as `$issue`, `$issue-start`, `$pr`, `$orchestrator`) and `.codex/agents/*.toml`.
+Role model tiers are set in `.codex/agent-models.json`. The Codex-only skills `$codex-team` and
+`$cloud-supervisor` coordinate local sessions and Codex Cloud workers, respectively. Details and the role mapping are in
 [docs/claude-agents.md](claude-agents.md#codex).

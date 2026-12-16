@@ -59,7 +59,7 @@ description: "trading-desk GitHub 이슈 번호로 작업을 시작한다. 이�
      - 프런트: 워크트리 `frontend/` 에서 `npm ci` 뒤 `npm run build`
 
 5. **작업 계획** — 이슈의 `작업 상세 내용` · `완료 기준` 을 순서대로 정리한다.
-   - 인증 · 세션 · 스키마 · 배포 이슈면 `$dev-orchestrator` 로 분류(T2~T3)를 권한다.
+   - 인증 · 세션 · 스키마 · 배포 이슈면 `$orchestrator` 로 분류(T2~T3)를 권한다.
 
 ## 출력
 

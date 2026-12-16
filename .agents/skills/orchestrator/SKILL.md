@@ -32,6 +32,24 @@ Git 규칙의 정본은 [docs/git-workflow.md](../../../docs/git-workflow.md) �
 - Codex 에서는 `spawn_agent(agent_type="explorer", ...)` 처럼 `.codex/agents/` 의 이름(하이픈 대신 밑줄)을 쓴다.
   위임이 허용되지 않았거나 하위 에이전트를 쓸 수 없으면 메인 세션이 `.agents/roles/<역할>.md` 를 읽고 같은 순서로 직접 한다.
 
+### Antigravity 모델 라우팅
+
+Antigravity 모델 · 추론 강도의 정본은 `.antigravity/agent-models.json` 이며, 커스텀 에이전트는 `.agents/agents/<역할>.md` 다.
+
+| 일 | 맡는 곳 | Antigravity 모델 · 추론 | subagent 티어 |
+|----|---------|-------------------------|---------------|
+| 분류 · 계획 · 검증 실행 · 완료 판단 | 메인 세션 | 세션 모델 | — |
+| 아키텍처 설계 (`ARCHITECTURE`, `T3`) | `architect` | `gemini-4-carbon-high` · `high` | `pro` |
+| 일반 기능 개발 · DTO · 테스트 코드 작성 (`T0` ~ `T1`) | `implementer` 또는 메인 세션 | `gemini-4-hydrogen-high` (가벼운 작업 `gemini-4-hydrogen-medium`) · `high` | `flash` |
+| 복잡한 리팩토링 · 어려운 개발 · 중요 비즈니스 로직 (`T2` ~ `T3`) | `senior-implementer` | `gemini-4-neon-xhigh` · `xhigh` | `pro` |
+| 코드 리뷰 | `reviewer` | `gemini-4-neon-xhigh` · `xhigh` | `pro` |
+| 보안 검토 | `security-reviewer` | `gemini-4-neon-xhigh` (교차 보안 설계 `gemini-4-carbon-high`) · `xhigh` | `pro` |
+| 위치 · 호출 흐름 탐색 | `explorer` | `gemini-4-hydrogen-medium` · `medium` | `flash` |
+| 단순 문서 · git/gh 기계 작업 | `/issue-start` · `/pr` · `git-ops` | `gemini-4-hydrogen-low` · `low` | `flash` |
+
+- Antigravity 에서는 `invoke_subagent(TypeName="<역할>", ...)` 로 `.agents/agents/<역할>.md` 를 띄운다(`model` 은 `pro` · `flash` · `inherit` 티어 사용).
+- 정확한 모델 ID·추론 강도(`gemini-4-carbon-high` · `gemini-4-neon-xhigh` · `gemini-4-hydrogen-high` 등)를 역할마다 고정할 때는 `/swarm` 의 `model` 인자 또는 `agy --agent <역할> --model <모델ID>` 를 쓴다.
+
 ## 착수와 배정
 
 1. 기존 이슈·PR·작업 경로와 완료 기준을 확인한다. 이슈 등록이 요청에 포함되면 `$issue`, 분기할 때는 `$issue-start`를 사용한다.

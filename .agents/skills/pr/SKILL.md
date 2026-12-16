@@ -6,7 +6,8 @@ description: "trading-desk Pull Request 를 한국어 템플릿으로 작성하�
 # PR
 
 > Claude Code 에서는 이 스킬이 `git-ops` 하위 에이전트로 포크된다. Codex 에서는 메인 세션이 그대로 실행하거나,
-> 위임이 허용되면 인자 · 저장소 경로를 담아 `git_ops` 에 맡긴다.
+> 위임이 허용되면 인자 · 저장소 경로를 담아 `git_ops` 에 맡긴다. Antigravity 에서는 메인 세션이 실행하거나
+> `invoke_subagent(TypeName="git-ops", ...)` 로 `.agents/agents/git-ops.md` 에 맡긴다.
 
 trading-desk PR 본문을 작성하고 **gh 로 생성**한다. 대화 기록 없이 실행되므로 필요한 정보는 인자와 저장소에서만 얻는다.
 
@@ -48,7 +49,7 @@ trading-desk PR 본문을 작성하고 **gh 로 생성**한다. 대화 기록 �
 
 2. **이슈 번호** — 브랜치명 `<type>/<영역>/<번호>-<요약>` 에서 읽는다. `gh issue view <번호> --json title` 로 **PR 제목을 이슈 제목과 같게** 둔다. 번호를 못 찾으면 멈춘다.
 
-3. **라벨** — 경로로 정한다: `backend/**` → `backend`, `frontend/**` → `frontend`, `docker-compose*.yml` · `deploy/**` · `scripts/**` · `.github/**` · `.claude/**` · `.agents/**` · `.codex/**` → `infra`.
+3. **라벨** — 경로로 정한다: `backend/**` → `backend`, `frontend/**` → `frontend`, `docker-compose*.yml` · `deploy/**` · `scripts/**` · `.github/**` · `.claude/**` · `.agents/**` · `.codex/**` · `.antigravity/**` → `infra`.
    타입 라벨: `feat` → `enhancement`, `fix` → `bug`, `docs` → `documentation`. 인증 · 세션 · 브로커 키를 건드렸으면 `security`.
 
 4. **본문** — 템플릿을 채워 파일 편집 도구로 저장소 밖 임시 파일에 저장한다.
@@ -82,5 +83,5 @@ trading-desk PR 본문을 작성하고 **gh 로 생성**한다. 대화 기록 �
 ## Rules
 
 - 한국어로 쓴다. 기능 단위로 묶고 파일 나열식 changelog 를 피한다.
-- 제목 prefix: `backend/` → `[BE]`, `frontend/` → `[FE]`, 문서만 → `[DOCS]`, 배포 · CI · Claude · Codex 설정 → `[INFRA]`.
+- 제목 prefix: `backend/` → `[BE]`, `frontend/` → `[FE]`, 문서만 → `[DOCS]`, 배포 · CI · Claude · Codex · Antigravity 설정 → `[INFRA]`.
 - 토스 키 · 계좌 · 비밀번호 · 세션 토큰 · 서버 `.env` 값은 넣지 않는다.

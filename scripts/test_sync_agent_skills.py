@@ -63,6 +63,49 @@ class ProfileTest(unittest.TestCase):
             sync.validate_catalog(catalog, profiles)
 
 
+class AntigravityProfileTest(unittest.TestCase):
+    def _write(self, data):
+        path = Path(tempfile.mkdtemp()) / "agent-models.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def _base_models(self):
+        return {
+            "design": "gemini-4-carbon-high",
+            "deep": "gemini-4-neon-xhigh",
+            "standard": "gemini-4-hydrogen-high",
+            "fast": "gemini-4-hydrogen-medium",
+            "fast_low": "gemini-4-hydrogen-low",
+        }
+
+    def test_repo_antigravity_profiles_cover_every_claude_role(self):
+        profiles = sync.load_antigravity_profiles(sync.ANTIGRAVITY_MODEL_CONFIG)
+        self.assertEqual(set(profiles), {p.stem for p in (sync.ROOT / ".claude/agents").glob("*.md")})
+
+    def test_bad_antigravity_subagent_model_is_rejected(self):
+        path = self._write({
+            "models": self._base_models(),
+            "roles": {"architect": {"model": "design", "effort": "high", "subagent_model": "ultra"}},
+        })
+        with self.assertRaises(ValueError):
+            sync.load_antigravity_profiles(path)
+
+    def test_bad_antigravity_effort_is_rejected(self):
+        path = self._write({
+            "models": self._base_models(),
+            "roles": {"architect": {"model": "design", "effort": "max", "subagent_model": "pro"}},
+        })
+        with self.assertRaises(ValueError):
+            sync.load_antigravity_profiles(path)
+
+    def test_antigravity_tools_scope_write_permissions(self):
+        self.assertNotIn("edit_file", sync.antigravity_tools("Read, Grep, Glob, Bash"))
+        self.assertNotIn("write_file", sync.antigravity_tools("Read, Grep, Glob, Bash"))
+        self.assertIn("write_file", sync.antigravity_tools("Bash, Read, Grep, Glob, Write"))
+        self.assertNotIn("edit_file", sync.antigravity_tools("Bash, Read, Grep, Glob, Write"))
+        self.assertIn("edit_file", sync.antigravity_tools("Read, Grep, Glob, Bash, Edit, Write"))
+
+
 class RepoInSyncTest(unittest.TestCase):
     def test_generated_files_match_sources(self):
         with redirect_stdout(io.StringIO()) as out:
@@ -73,6 +116,15 @@ class RepoInSyncTest(unittest.TestCase):
         roles = {p.stem.replace("-", "_") for p in (sync.ROOT / ".claude/agents").glob("*.md")}
         agents = {p.stem for p in (sync.ROOT / ".codex/agents").glob("*.toml")}
         self.assertEqual(roles, agents)
+
+    def test_every_role_has_an_antigravity_agent(self):
+        roles = {p.stem for p in (sync.ROOT / ".claude/agents").glob("*.md")}
+        agents = {p.stem for p in (sync.ROOT / ".agents/agents").glob("*.md")}
+        self.assertEqual(roles, agents)
+
+    def test_gemini_md_and_agy_cloud_supervisor_exist(self):
+        self.assertTrue((sync.ROOT / "GEMINI.md").is_file())
+        self.assertTrue((sync.ROOT / ".agents/skills/agy-cloud-supervisor/SKILL.md").is_file())
 
 
 if __name__ == "__main__":

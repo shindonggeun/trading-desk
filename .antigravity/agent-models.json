@@ -1,0 +1,47 @@
+{
+  "models": {
+    "design": "gemini-4-carbon-high",
+    "deep": "gemini-4-neon-xhigh",
+    "standard": "gemini-4-hydrogen-high",
+    "fast": "gemini-4-hydrogen-medium",
+    "fast_low": "gemini-4-hydrogen-low"
+  },
+  "roles": {
+    "architect": {
+      "model": "design",
+      "effort": "high",
+      "subagent_model": "pro"
+    },
+    "implementer": {
+      "model": "standard",
+      "effort": "high",
+      "subagent_model": "flash"
+    },
+    "senior-implementer": {
+      "model": "deep",
+      "effort": "xhigh",
+      "subagent_model": "pro"
+    },
+    "reviewer": {
+      "model": "deep",
+      "effort": "xhigh",
+      "subagent_model": "pro"
+    },
+    "security-reviewer": {
+      "model": "deep",
+      "effort": "xhigh",
+      "subagent_model": "pro",
+      "alt_model": "design"
+    },
+    "explorer": {
+      "model": "fast",
+      "effort": "medium",
+      "subagent_model": "flash"
+    },
+    "git-ops": {
+      "model": "fast_low",
+      "effort": "low",
+      "subagent_model": "flash"
+    }
+  }
+}

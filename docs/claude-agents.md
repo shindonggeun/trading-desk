@@ -95,3 +95,29 @@ Codex CLI 0.171.0에서 신뢰된 프로젝트의 유효한 `.codex/agents/archi
 - 설정 파일은 `python -X utf8 scripts/sync-agent-skills.py`로 대조한다. CLI에 번들된 모델과 추론 강도는 `codex debug models --bundled`로, 실행 중인 App Server의 카탈로그는 `model/list`로 확인한다.
 - 실행 중인 App Server에서 저장소 경로를 `cwd`로 지정해 `config/read`를 읽으면 사용자 등록의 출처를 확인할 수 있다. 응답의 `agents`는 설정 테이블이다. 프로젝트 역할 파일을 검색해 얻은 최종 역할 목록은 별도이므로, 여기에 사용자 `architect`가 표시돼도 어느 역할 파일이 선택됐는지는 이 조회만으로 알 수 없다.
 - 이미 생성된 하위 스레드가 있으면 `thread/read`에서 `includeTurns: false`로 역할, 모델, 추론 강도와 부모 스레드를 대조한다. 부모 스레드에 Git SHA가 기록돼 있으면 현재 리비전과 대조한다. 턴 완료 여부는 `thread/turns/list`에서 `itemsView: notLoaded`로 확인할 수 있다. 역할 이름과 모델 카탈로그만 확인했거나 일치하는 실행 기록이 없으면 #717의 실행 검증을 미확인으로 남긴다. [App Server 조회 API](https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server/README.md) · [#717](https://github.com/shindonggeun/trading-desk/issues/717)
+
+## Antigravity
+
+Google Antigravity(`agy` · App · Remote Agents)도 같은 Claude 원본(`.claude/`)에서 생성한 에이전트 · 스킬 구성을 쓴다.
+
+```text
+GEMINI.md                                      Antigravity 모델 · 에이전트 · 스킬 지침 (생성본)
+.antigravity/agent-models.json                 Antigravity 역할별 모델 ID · 추론 강도 · subagent 티어 (직접 고친다)
+.agents/agents/<역할>.md                       Antigravity 커스텀 에이전트 7개 (생성본, YAML frontmatter)
+.agents/skills/<이름>/SKILL.md                 공용 스킬 4개(생성본) — /orchestrator · /issue · /issue-start · /pr
+.agents/skills/agy-cloud-supervisor/           Antigravity 전용 스킬 — Remote Agents · /swarm 작업 배정과 PR 감독 (직접 고친다)
+```
+
+| 작업 | 역할 | 모델 ID · 추론 | subagent 티어 | 쓰기 |
+|------|------|----------------|---------------|------|
+| 아키텍처 설계 | `architect` | `gemini-4-carbon-high` · high | `pro` | 아니오 |
+| 일반 기능 개발 · DTO · 테스트 코드 작성 | `implementer` | `gemini-4-hydrogen-high` (가벼운 변경 `gemini-4-hydrogen-medium`) · high | `flash` | 예 |
+| 복잡한 리팩토링 · 어려운 개발 · 중요 비즈니스 로직 | `senior-implementer` | `gemini-4-neon-xhigh` · xhigh | `pro` | 예 |
+| 코드 리뷰 | `reviewer` | `gemini-4-neon-xhigh` · xhigh | `pro` | 아니오 |
+| 보안 검토 | `security-reviewer` | `gemini-4-neon-xhigh` (교차 보안 설계 `gemini-4-carbon-high`) · xhigh | `pro` | 아니오 |
+| 위치 · 호출 흐름 탐색 | `explorer` | `gemini-4-hydrogen-medium` · medium | `flash` | 아니오 |
+| 단순 문서 · git/gh 기계 작업 | `git-ops` | `gemini-4-hydrogen-low` · low | `flash` | 저장소 밖 임시 파일만 |
+
+- Antigravity 커스텀 에이전트(`.agents/agents/*.md`)의 frontmatter `model` 은 공식 규격(`inherit` · `flash` · `pro`)을 따르고, 정확한 모델 ID(`gemini-4-carbon-high` 등)는 `/swarm` 의 `model` 인자 또는 `agy --agent <역할> --model <모델ID>` 로 고정한다.
+- 모델을 바꿀 때는 `.antigravity/agent-models.json` 을 고치고 `agy models` 로 실제 ID를 확인한 뒤 `python -X utf8 scripts/sync-agent-skills.py --write` 를 실행한다.
+- 작업 트리에서 `agy -p /agents`(또는 세션 안 `/agents`)와 `agy -p /skills` 로 커스텀 에이전트 7종과 스킬이 정상 로드되는지 확인할 수 있다. Remote Agents(`agy --remote-agent`)에서도 저장소에 커밋된 `AGENTS.md` · `GEMINI.md` · `.agents/skills/` · `.agents/agents/` 가 자동으로 로드된다.

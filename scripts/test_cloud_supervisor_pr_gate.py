@@ -48,6 +48,7 @@ class CheckTest(unittest.TestCase):
     def test_codex_workflow_is_required_for_the_configured_paths(self):
         paths_to_check = [
             ".agents/skills/orchestrator/SKILL.md", ".claude/skills/orchestrator/SKILL.md",
+            ".agents/agents/architect.md", ".antigravity/agent-models.json", "GEMINI.md",
             "scripts/test_sync_agent_skills.py", ".github/workflows/codex-check.yml",
         ]
         good = job("ci", "ci-ok")

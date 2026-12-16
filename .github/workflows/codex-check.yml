@@ -1,15 +1,17 @@
 name: codex-check
 
-# Claude 원본(CLAUDE.md · .claude/)과 Codex 생성본(AGENTS.md · .agents/ · .codex/agents/)의 어긋남을 잡는다.
+# Claude 원본(CLAUDE.md · .claude/)과 Codex · Antigravity 생성본(AGENTS.md · GEMINI.md · .agents/ · .codex/agents/)의 어긋남을 잡는다.
 on:
   pull_request:
     paths:
       - 'CLAUDE.md'
       - 'AGENTS.md'
+      - 'GEMINI.md'
       - '.claude/agents/**'
       - '.claude/skills/**'
       - '.agents/**'
       - '.codex/**'
+      - '.antigravity/**'
       - 'scripts/*.py'
       - '.github/workflows/codex-check.yml'
   push:
@@ -17,10 +19,12 @@ on:
     paths:
       - 'CLAUDE.md'
       - 'AGENTS.md'
+      - 'GEMINI.md'
       - '.claude/agents/**'
       - '.claude/skills/**'
       - '.agents/**'
       - '.codex/**'
+      - '.antigravity/**'
       - 'scripts/*.py'
       - '.github/workflows/codex-check.yml'
 

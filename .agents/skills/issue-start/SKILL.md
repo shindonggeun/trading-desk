@@ -6,7 +6,8 @@ description: "trading-desk GitHub 이슈 번호로 작업을 시작한다. 이�
 # Issue Start
 
 > Claude Code 에서는 이 스킬이 `git-ops` 하위 에이전트로 포크된다. Codex 에서는 메인 세션이 그대로 실행하거나,
-> 위임이 허용되면 인자 · 저장소 경로를 담아 `git_ops` 에 맡긴다.
+> 위임이 허용되면 인자 · 저장소 경로를 담아 `git_ops` 에 맡긴다. Antigravity 에서는 메인 세션이 실행하거나
+> `invoke_subagent(TypeName="git-ops", ...)` 로 `.agents/agents/git-ops.md` 에 맡긴다.
 
 이슈 하나의 작업을 규칙대로 시작한다. 대화 기록 없이 실행되므로 필요한 정보는 인자(이슈 번호, `--worktree`)와 저장소에서만 얻는다.
 

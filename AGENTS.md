@@ -98,4 +98,4 @@ compose `environment` 에는 앱이 읽는 키만 나열한다 — 새 env 키�
 - 역할 지침은 `.agents/roles/*.md`, 하위 에이전트 정의는 `.codex/agents/*.toml`(이름은 `git_ops` · `security_reviewer` 처럼 밑줄).
   모델 · 추론 강도는 `.codex/agent-models.json` 에서 고친다. 대응표와 사용법은 [docs/claude-agents.md](docs/claude-agents.md) 의 Codex 절.
 - 하위 에이전트는 위임이 허용된 경우에만 쓴다. 아니면 메인 세션이 같은 역할을 차례로 한다. 쓰기 역할은 한 번에 하나만.
-- `AGENTS.md` · `.agents/roles/` · `.codex/agents/`와 공용 스킬은 생성본이다. `codex-team`과 `cloud-supervisor`는 Codex 전용 원본이다.
+- `AGENTS.md` · `.agents/roles/` · `.codex/agents/` · `GEMINI.md` · `.agents/agents/`와 공용 스킬은 생성본이다. `codex-team`과 `cloud-supervisor`는 Codex 전용 원본, `agy-cloud-supervisor`는 Antigravity 전용 원본이다.

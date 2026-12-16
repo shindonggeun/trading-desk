@@ -58,8 +58,8 @@ def validate_pr(pr, issue, branch, head):
 
 def requires_codex_check(paths):
     return any(
-        path in {"CLAUDE.md", "AGENTS.md", ".github/workflows/codex-check.yml"}
-        or path.startswith((".claude/agents/", ".claude/skills/", ".agents/", ".codex/"))
+        path in {"CLAUDE.md", "AGENTS.md", "GEMINI.md", ".github/workflows/codex-check.yml"}
+        or path.startswith((".claude/agents/", ".claude/skills/", ".agents/", ".codex/", ".antigravity/"))
         or (PurePosixPath(path).parent == PurePosixPath("scripts") and path.endswith(".py"))
         for path in paths
     )

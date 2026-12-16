@@ -94,6 +94,25 @@ def test_naive_dst_gap_and_fold_need_unambiguous_evidence():
     assert result["alerts"] == []
 
 
+def test_submicrosecond_telegram_times_are_not_rounded_into_another_event():
+    rows = [
+        _message(1, date="2026-11-16T22:03:00.000000001Z"),
+        _message(2, date="2026-11-17T07:03:00,000000001"),
+        _message(3, date="2026-11-17T07:03:00.000000000",
+                 text=TEXT.replace("08:00:00+09:00", "08:00:00.000000001+09:00")),
+        _message(4, date="2026-11-17T07:03:00.000001000"),
+    ]
+    result = importer.build_report({"messages": rows}, _template(), ZoneInfo("Asia/Seoul"))
+    assert result["import_validation"] == [
+        {"row": 1, "code": "invalid_observed_at"},
+        {"row": 2, "code": "invalid_observed_at"},
+        {"row": 3, "code": "invalid_bar_at"},
+    ]
+    [alert] = result["alerts"]
+    assert alert["observed_at"] == "2026-11-16T22:03:00.000001+00:00"
+    assert result["replay"]["table"][0]["status"] == "matched"
+
+
 def test_bad_export_cli_rejects_duplicate_json_keys_without_echoing_input(tmp_path):
     archive, template = tmp_path / "export.json", tmp_path / "template.json"
     archive.write_text('{"PRIVATE_KEY": 1, "PRIVATE_KEY": 2, "messages": []}', encoding="utf-8")

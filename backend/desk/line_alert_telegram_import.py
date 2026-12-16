@@ -63,7 +63,7 @@ def _observed(row: dict, zone: ZoneInfo | None) -> datetime:
         if "date" in row:
             if not isinstance(raw, str) or "T" not in raw or not raw.isprintable():
                 raise ValueError
-            stamp = datetime.fromisoformat(raw)
+            stamp = replay._parse_iso_timestamp(raw)
             if stamp.utcoffset() is not None:
                 candidates = {stamp.astimezone(UTC)}
             elif zone is not None:

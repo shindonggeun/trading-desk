@@ -18,8 +18,8 @@ _SPEC.loader.exec_module(sync)
 
 class AdaptTest(unittest.TestCase):
     def test_skill_calls_become_codex_calls(self):
-        self.assertEqual(sync.adapt("`/issue-start 2` · (/pr, base) · `/dev-orchestrator`"),
-                         "`$issue-start 2` · ($pr, base) · `$dev-orchestrator`")
+        self.assertEqual(sync.adapt("`/issue-start 2` · (/pr, base) · `/orchestrator`"),
+                         "`$issue-start 2` · ($pr, base) · `$orchestrator`")
 
     def test_paths_are_left_alone(self):
         text = "origin/pr · /api/issue · feature/be/1-pr · /prompt · /issues · docs/pr.md"
@@ -29,8 +29,8 @@ class AdaptTest(unittest.TestCase):
         self.assertIn(".agents/roles", sync.adapt("하위 에이전트(.claude/agents)"))
 
     def test_role_names_become_codex_names_but_skill_names_stay(self):
-        self.assertEqual(sync.adapt("`git-ops` · `senior-implementer` · `issue-start` · `dev-orchestrator`"),
-                         "`git_ops` · `senior_implementer` · `issue-start` · `dev-orchestrator`")
+        self.assertEqual(sync.adapt("`git-ops` · `senior-implementer` · `issue-start` · `orchestrator`"),
+                         "`git_ops` · `senior_implementer` · `issue-start` · `orchestrator`")
 
 
 class ProfileTest(unittest.TestCase):

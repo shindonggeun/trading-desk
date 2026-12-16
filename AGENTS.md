@@ -84,17 +84,18 @@ compose `environment` 에는 앱이 읽는 키만 나열한다 — 새 env 키�
 - Git 흐름 정본: [docs/git-workflow.md](docs/git-workflow.md) — `이슈($issue) → 브랜치($issue-start) → PR($pr, base develop) → Rebase and merge`.
   자동화와 위임 작업도 게시 전에 `.github/ISSUE_TEMPLATE/` 또는 `.github/PULL_REQUEST_TEMPLATE.md`의 실제 본문을 읽고, 해당 스킬의 템플릿 검사를 통과한 파일을 `--body-file`로 제출한다.
   커밋 `[BE|FE|INFRA|DOCS] type: 요약 (#번호)`, 본문은 한국어 변경 목록. 경로를 하나씩 스테이징한다(`git add -A` · `git stash` 금지).
-- 스킬 · 에이전트: [docs/claude-agents.md](docs/claude-agents.md). 비단순 작업은 `$dev-orchestrator` 로 분류한다 — 인증 · 세션 · 브로커 키 · 스키마 · 배포가 T3 신호다.
+- 스킬 · 에이전트: [docs/claude-agents.md](docs/claude-agents.md). 비단순 작업은 `$orchestrator` 로 분류한다 — 인증 · 세션 · 브로커 키 · 스키마 · 배포가 T3 신호다.
 - 저장소는 **공개(public, Apache-2.0)**다. 토스 키 · 계좌 정보 · 비밀번호 · 세션 토큰 · 서버 `.env` 값은 어디에도 쓰지 않는다. 키 이름만 `.env.example` 에.
 - 모든 파일은 UTF-8(no BOM), LF (`.editorconfig`, `.gitattributes`).
 - 홈랩 인프라(nginx 인그레스 · 인증서 · PostgreSQL · fail2ban)는 이 저장소가 아니라 `D:\ProjectWorkSpace\Infra`(**공개** 저장소, 작업 트리를 다른 세션과 공유 — 워크트리로 작업).
 
 ## Codex 에서
 
-- 스킬은 `.agents/skills/<이름>/SKILL.md` — `$issue` · `$issue-start <번호>` · `$pr 검증: ...` · `$dev-orchestrator` 로 부른다.
+- 스킬은 `.agents/skills/<이름>/SKILL.md` — `$issue` · `$issue-start <번호>` · `$pr 검증: ...` · `$orchestrator` 로 부른다.
   독립 Codex 세션끼리 감독 · 작업 역할로 메시지를 주고받을 때는 `$codex-team`([docs/codex-team.md](docs/codex-team.md), Codex 전용).
+  OpenAI Codex Cloud 작업 세션의 배정과 PR 감독에는 `$cloud-supervisor`([운영 스킬](.agents/skills/cloud-supervisor/SKILL.md))를 쓴다.
   스킬 본문의 `/스킬명` 이 남아 있으면 같은 워크플로를 뜻한다.
 - 역할 지침은 `.agents/roles/*.md`, 하위 에이전트 정의는 `.codex/agents/*.toml`(이름은 `git_ops` · `security_reviewer` 처럼 밑줄).
   모델 · 추론 강도는 `.codex/agent-models.json` 에서 고친다. 대응표와 사용법은 [docs/claude-agents.md](docs/claude-agents.md) 의 Codex 절.
 - 하위 에이전트는 위임이 허용된 경우에만 쓴다. 아니면 메인 세션이 같은 역할을 차례로 한다. 쓰기 역할은 한 번에 하나만.
-- `AGENTS.md` · `.agents/` · `.codex/agents/` 는 생성본이다. 직접 고치지 않는다.
+- `AGENTS.md` · `.agents/roles/` · `.codex/agents/`와 공용 스킬은 생성본이다. `codex-team`과 `cloud-supervisor`는 Codex 전용 원본이다.

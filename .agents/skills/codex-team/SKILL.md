@@ -29,7 +29,7 @@ description: trading-desk 의 독립 Codex 세션을 역할명(supervisor · S1 
 
 ## 감독 규칙 (trading-desk)
 
-- 감독이 `$issue` 로 이슈 선정 · 등록, `$dev-orchestrator` 로 분류 · 계획 · 최종 검증 판단을 맡는다. 작업자 한 명에게 미완 배정은 한 건만.
+- 감독이 `$issue` 로 이슈 선정 · 등록, `$orchestrator` 로 분류 · 계획 · 최종 검증 판단을 맡는다. 작업자 한 명에게 미완 배정은 한 건만.
 - 작업자는 이슈 하나당 워크트리 하나(`../trading-desk-wt/<번호>-<요약>`, `origin/develop` 에서 `--no-track`)에서 일한다. 메인 체크아웃(develop)은 건드리지 않는다.
 - PC 자원을 나눠 쓴다 — 전체 `pytest` · 프론트 빌드 같은 무거운 실행은 한 번에 한 세션만, 전경에서. 감독이 순서를 정한다.
 - 커밋은 `[BE|FE|INFRA|DOCS] type: 요약 (#번호)` + 한국어 변경 목록 본문 + 실제 작성 도구의 `Co-Authored-By`. 경로를 하나씩 `git add` 하고 `git add -A` · `git stash` 는 쓰지 않는다([docs/git-workflow.md](../../../docs/git-workflow.md)).

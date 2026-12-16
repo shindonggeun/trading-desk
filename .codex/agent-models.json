@@ -1,13 +1,13 @@
 {
   "models": {
     "fast": "gpt-6.1-terra",
-    "design": "gpt-6.2-astra",
+    "design": "gpt-6.3-astra",
     "work": "gpt-6.2-sol"
   },
   "roles": {
     "explorer": {"model": "fast", "effort": "medium"},
     "git-ops": {"model": "fast", "effort": "low"},
-    "architect": {"model": "design", "effort": "max"},
+    "architect": {"model": "design", "effort": "xhigh"},
     "implementer": {"model": "work", "effort": "high"},
     "senior-implementer": {"model": "work", "effort": "xhigh"},
     "reviewer": {"model": "work", "effort": "xhigh"},

@@ -1,9 +1,9 @@
 ---
-name: dev-orchestrator
-description: "trading-desk 개발 작업을 SIMPLE·FEATURE·BUG·REFACTOR·ARCHITECTURE·LARGE_FEATURE 유형과 복잡도 T0–T3 로 분류한 뒤, 필요한 하위 에이전트(.agents/roles)만 골라 탐색 → 계획 → 구현 → 검증 → 검토 → 반영 순서로 진행한다. 인증·세션·브로커 키·DB 스키마·배포처럼 실수 비용이 큰 신호를 세어 검토 깊이를 정한다. $dev-orchestrator 요청과 비단순 개발 작업이 트리거다."
+name: orchestrator
+description: "trading-desk 개발 작업을 SIMPLE·FEATURE·BUG·REFACTOR·ARCHITECTURE·LARGE_FEATURE 유형과 복잡도 T0–T3 로 분류한 뒤, 필요한 하위 에이전트(.agents/roles)만 골라 탐색 → 계획 → 구현 → 검증 → 검토 → 반영 순서로 진행한다. 인증·세션·브로커 키·DB 스키마·배포처럼 실수 비용이 큰 신호를 세어 검토 깊이를 정한다. $orchestrator 요청과 비단순 개발 작업이 트리거다."
 ---
 
-# Development Orchestrator
+# Trading Desk Orchestrator
 
 메인 세션이 작업 유형과 복잡도를 정한 뒤 필요한 역할만 실행한다. 역할 표의 정본은 [docs/claude-agents.md](../../../docs/claude-agents.md),
 Git 규칙의 정본은 [docs/git-workflow.md](../../../docs/git-workflow.md) 다.
@@ -17,16 +17,26 @@ Git 규칙의 정본은 [docs/git-workflow.md](../../../docs/git-workflow.md) �
 | 분류 · 계획 · 검증 실행 · 완료 판단 | 메인 세션 | 세션 모델 |
 | 위치 · 호출 흐름을 모르는 탐색 | `explorer` | fast · medium |
 | 이슈 시작, 푸시 · PR 생성, diff 확인, 머지 후 정리 | `$issue-start` · `$pr` · `git_ops` | fast · low |
-| 설계 (`ARCHITECTURE`, `T3`) | `architect` | design · max |
+| 설계 (`ARCHITECTURE`, `T3`) | `architect` | `gpt-6.3-astra` · `xhigh` (필요하면 max) |
 | 단순 구현 (`T0` ~ `T1`) | `implementer` 또는 메인 세션 | work · high |
 | 어려운 구현 · 치명적 버그 · 중요한 기능 (`T2` ~ `T3`) | `senior_implementer` | work · xhigh |
 | 검토 | `security_reviewer` · `reviewer` | work · xhigh |
 
 - 위치를 아는 파일 몇 개 읽기, 커밋 한 번 같은 단일 작업은 메인 세션이 직접 한다. 하위 에이전트는 띄우는 비용이 더 크다.
-- `max` 는 설계에만 쓴다 — 토큰이 많이 들고 과하게 생각하기 쉽다.
+- 기본 설계는 `spawn_agent(agent_type="architect", ...)`로 부른다. 이름이 지정된 역할은 로드된 모델·추론을 사용한다.
+  오래 열린 세션에서 역할 목록이 이전 모델을 표시하면 새 세션에서 갱신된 역할을 확인한다.
+- 여러 경계가 얽힌 설계나 어려운 대안 비교에 `max`가 필요하면, 호출별 설정을 지원하는 경우
+  `agent_type="default"`, `model="gpt-6.3-astra"`, `reasoning_effort="max"`로 읽기 전용 `architect` 역할 지침을 전달한다.
+  모델을 직접 지정할 수 없는 환경에서는 기본 역할의 실제 설정과 수행 방식을 보고한다.
 - 하위 에이전트는 대화 기록을 보지 못한다. 경로 · 브랜치 · 이슈 번호 · 검증 결과 · 원하는 출력 형식을 프롬프트에 담는다.
 - Codex 에서는 `spawn_agent(agent_type="explorer", ...)` 처럼 `.codex/agents/` 의 이름(하이픈 대신 밑줄)을 쓴다.
   위임이 허용되지 않았거나 하위 에이전트를 쓸 수 없으면 메인 세션이 `.agents/roles/<역할>.md` 를 읽고 같은 순서로 직접 한다.
+
+## 착수와 배정
+
+1. 기존 이슈·PR·작업 경로와 완료 기준을 확인한다. 이슈 등록이 요청에 포함되면 `$issue`, 분기할 때는 `$issue-start`를 사용한다.
+2. 배정마다 이슈·작업 목표·소유 경로·보존할 동작·완료 기준·대상 검증과 통합 순서를 전달한다. 탐색과 설계는 읽기 전용으로 요청한다.
+3. 메인 세션이 분류·통합·최종 검증을 맡는다. 진행 중 계약이나 소유 경로가 바뀌면 배정과 통합 순서를 갱신한다.
 
 ## 1. CLASSIFY
 
@@ -81,7 +91,8 @@ Git 규칙의 정본은 [docs/git-workflow.md](../../../docs/git-workflow.md) �
 | `T2` · `T3` · 치명적 버그 | `senior_implementer` (고정한 설계 · 보존할 동작 · 검증 방법을 넘긴다) |
 
 - **병렬 구현**: 계획에서 파일이 겹치지 않는 조각(BE · FE, 서로 다른 모듈)으로 나뉘면 조각마다 구현 역할을 **한 메시지에서 병렬로** 띄운다.
-  조각마다 맡을 파일 목록을 프롬프트에 적고 그 밖의 파일은 고치지 않게 한다. 같은 워크트리를 쓰되 커밋 · 스테이징은 메인 세션이 모두 끝난 뒤 한다.
+  조각마다 별도 워크트리와 소유 파일을 지정하고 위임 및 작업 경로 쓰기 권한이 확인될 때만 병렬로 진행한다.
+  메인 세션이 소유 경로의 결과만 통합한다. 격리나 통합 순서를 확보할 수 없으면 쓰기 역할을 한 번에 하나씩 실행한다.
   앞 조각의 결과(API 계약 등)가 필요하면 계약을 먼저 고정해 프롬프트에 넣고, 고정할 수 없으면 순서대로 한다.
 - 공유 파일(`api.py`, `store.py`, `settings.py`, `frontend/src/api.ts`)을 고치는 쓰기는 한 조각에만 맡긴다 — 두 구현 역할이 같은 파일을 동시에 고치지 않는다.
 - 구현 역할이 범위 밖 신호(인증 · 브로커 · 스키마 · 동시성)로 멈추면 등급을 올려 다시 고정한다.
@@ -121,7 +132,7 @@ cd frontend && npm run build
 ## 완료 조건
 
 1. 요청한 동작이 구현되었다.
-2. ruff · pytest · 프론트 빌드가 실제로 돌아 통과했다.
+2. 변경 영역에 필요한 검증을 실제로 실행해 통과했다. 스킬·생성 규칙만 바뀌면 동기화 검사와 스크립트 테스트를 실행한다.
 3. 필요한 검토가 끝났고 CRITICAL/HIGH 가 해결되었다.
 4. 불필요한 변경 · 비밀 값 커밋이 없다.
-5. 보고에 `TYPE`, `COMPLEXITY`(T3 면 해당 신호), 사용한 역할, 실행한 검증, 남은 위험이 있다.
+5. 보고에 `TYPE`, `COMPLEXITY`(T3 면 해당 신호), 실제 사용한 역할·모델·추론, 실행한 검증, 남은 작업이 있다.

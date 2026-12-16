@@ -6,7 +6,7 @@
 
 ## 새 감독 채팅에서 지시하기
 
-> 이 프로젝트의 감독 역할을 인수해줘. `$codex-team`을 적용하고 기존 역할·인계·미완료 작업을 확인해. 이전 작업을 중복 배정하지 말고 전경 연결된 S1·S2와 협업해. 이슈 선정·등록은 `$issue`, 개발 분류·계획·최종 검증 판단은 `$dev-orchestrator`, 커밋·푸시·PR 생성은 `$pr` 절차에 따라 감독이 맡아. 작업자는 배정된 구현·대상 테스트·검토 결과를 감독에게 넘기고, 머지는 내가 할게.
+> 이 프로젝트의 감독 역할을 인수해줘. `$codex-team`을 적용하고 기존 역할·인계·미완료 작업을 확인해. 이전 작업을 중복 배정하지 말고 전경 연결된 S1·S2와 협업해. 이슈 선정·등록은 `$issue`, 개발 분류·계획·최종 검증 판단은 `$orchestrator`, 커밋·푸시·PR 생성은 `$pr` 절차에 따라 감독이 맡아. 작업자는 배정된 구현·대상 테스트·검토 결과를 감독에게 넘기고, 머지는 내가 할게.
 
 스킬이 목록에 아직 보이지 않으면 `.agents/skills/codex-team/SKILL.md`를 읽으라고 덧붙인다. 감독 세션 안에서 다음을 실행한다. `CODEX_THREAD_ID`로 현재 채팅을 식별한다. 첫 등록에는 `--takeover`가 필요 없고, 기존 감독에서 새 감독으로 바꿀 때 명시적으로 붙인다.
 
@@ -50,7 +50,7 @@ python -B -X utf8 scripts/codex_team.py send supervisor --from-role S1 --message
 python -B -X utf8 scripts/codex_team.py ack S1 <메시지-ID> completed
 ```
 
-`completed`는 작업자의 보고 상태이며 검증·머지·이슈 종료를 대신하지 않는다. 감독은 실제 근거를 대조하고 `$issue`·`$dev-orchestrator`·`$pr`에 따른 이슈·분류·PR 작업을 직접 처리한다. 미완 작업은 상태를 완료로 바꾸지 않고 역할 인수와 inbox로 이어간다. 작업자끼리도 같은 `send S2 --from-role S1` 형식으로 협의할 수 있다.
+`completed`는 작업자의 보고 상태이며 검증·머지·이슈 종료를 대신하지 않는다. 감독은 실제 근거를 대조하고 `$issue`·`$orchestrator`·`$pr`에 따른 이슈·분류·PR 작업을 직접 처리한다. 미완 작업은 상태를 완료로 바꾸지 않고 역할 인수와 inbox로 이어간다. 작업자끼리도 같은 `send S2 --from-role S1` 형식으로 협의할 수 있다.
 
 감독에게 보내는 모든 보고는 inbox에만 저장된다. 작업자는 일반 `send supervisor`를 사용하고,
 감독은 사용자 요청을 마친 뒤 기존 팀 점검에서 `inbox supervisor`를 조회한다. 기존 `--live` 발신도

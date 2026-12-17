@@ -1,7 +1,8 @@
 """#887 Cboe delayed-quote source, against a fixture in Cboe's delayed-quote file shape."""
 
 import asyncio
-from datetime import UTC, date, datetime
+import json
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -35,7 +36,7 @@ class Cdn:
     async def __call__(self, url):
         self.urls.append(url)
         await asyncio.sleep(0)
-        ticker = url.rsplit("/", 1)[1].removesuffix(".json")
+        ticker = url.rsplit("/", 1)[1]
         return self.answers.get(ticker, (200, RAW))
 
 
@@ -51,7 +52,7 @@ def test_parse_reads_expiries_adjusted_roots_and_declared_timing():
     assert len(near) == 7 and [c.symbol for c in near if not c.standard] == ["NVDA1261211C00180000"]
     first = near[0]
     assert (first.side, first.strike, first.volume, first.oi) == ("call", 180.0, 15320.0, 21050.0)
-    stamp = datetime(2026, 12, 4, 16, 15, 2, tzinfo=opt.ET)
+    stamp = datetime(2026, 12, 4, 16, 15, 2, tzinfo=UTC)
     assert snap.volume == opt.MetricTime(date(2026, 12, 4), stamp, 900)
     assert snap.oi == opt.MetricTime()   # Cboe does not stamp open interest
     assert snap.spot == opt.Underlying(183.42, stamp, 900)
@@ -84,9 +85,9 @@ def test_detail_reports_cboe_ratios_label_and_delay():
     assert near["volume"]["put_call_ratio"] == pytest.approx(22450 / 45550)
     assert (near["oi"]["calls"], near["oi"]["puts"]) == (93150, 55569)
     assert near["volume"]["trade_date"] == "2026-12-04" and near["volume"]["delay_sec"] == 900
-    assert near["volume"]["as_of"] == "2026-12-04T21:15:02+00:00"
+    assert near["volume"]["as_of"] == "2026-12-04T16:15:02+00:00"
     assert (near["oi"]["trade_date"], near["oi"]["as_of"], near["oi"]["delay_sec"]) == (None, None, None)
-    assert near["spot"] == {"price": 183.42, "as_of": "2026-12-04T21:15:02+00:00", "delay_sec": 900}
+    assert near["spot"] == {"price": 183.42, "as_of": "2026-12-04T16:15:02+00:00", "delay_sec": 900}
     assert near["excluded_contracts"] == 1   # the adjusted NVDA1 series
     assert near["top"]["oi"]["calls"][0] == {"strike": 200.0, "count": 41890}
     # a missing volume keeps the ratio out instead of counting it as zero
@@ -101,7 +102,7 @@ def test_one_download_serves_catalog_and_every_chain_until_the_cache_expires():
     async def go():
         await asyncio.gather(source.catalog("NVDA"), source.chain("NVDA", NEAR), source.chain("NVDA", FAR))
         await source.chain("NVDA", NEAR)
-        assert cdn.urls == ["https://cdn.cboe.com/api/global/delayed_quotes/options/NVDA.json"]
+        assert cdn.urls == ["https://www-api.cboe.com/delayed_quote/api/v2/options/NVDA"]
         clock.t += cboe.CACHE_SEC
         await source.catalog("NVDA")
         assert len(cdn.urls) == 2
@@ -133,7 +134,7 @@ def test_not_found_is_not_listed_but_a_refusal_is_a_failure():
         assert (refused["status"], refused["reason"]) == ("unavailable", "catalog_unavailable")
         with pytest.raises(RuntimeError):
             await source.catalog("NVDA")
-        assert cdn.urls.count(cboe.positioning.CBOE_URL.format(ticker="NVDA")) == 1   # failure held FAIL_SEC
+        assert cdn.urls.count(cboe.positioning.cboe_url("NVDA")) == 1   # failure held FAIL_SEC
         cdn.answers.pop("NVDA")
         clock.t += cboe.FAIL_SEC
         assert (await source.catalog("NVDA")).expirations == (NEAR, FAR)
@@ -183,3 +184,84 @@ def test_a_detail_timeout_is_not_held_while_the_download_lands():
     first, retry = asyncio.run(go())
     assert first["reason"] == "catalog_unavailable"
     assert retry["status"] == "ok"   # not stuck behind a 30-second failure entry
+
+
+def test_evening_utc_timestamp_gives_previous_new_york_trade_date_and_keeps_iso_offset():
+    payload = {
+        "success": True,
+        "timestamp": "2026-12-17 00:25:02",
+        "data": {
+            "current_price": 140.5,
+            "options": [{"option": "NVDA261218C00140000", "volume": 100, "open_interest": 200}],
+        },
+    }
+    cdn = Cdn({"NVDA": (200, json.dumps(payload).encode())})
+    source, _ = _source(cdn)
+    now = datetime(2026, 12, 17, 1, 0, tzinfo=UTC)   # 20:00 on 2026-12-16 in New York
+
+    got = asyncio.run(opt.OptionsDetail(source, now=lambda: now).get("NVDA"))
+    assert got["status"] == "ok"
+    assert got["volume"]["as_of"] == "2026-12-17T00:25:02+00:00"
+    assert got["volume"]["trade_date"] == "2026-12-16"
+    assert got["spot"]["as_of"] == "2026-12-17T00:25:02+00:00"
+
+    iso_snap = cboe.parse({**payload, "timestamp": "2026-12-16T19:25:02-05:00"}, "NVDA")
+    assert iso_snap.volume.as_of == datetime.fromisoformat("2026-12-16T19:25:02-05:00")
+    assert iso_snap.volume.as_of.utcoffset() == timedelta(hours=-5)
+    assert iso_snap.volume.trade_date == date(2026, 12, 16)
+
+
+def test_400_no_options_is_not_listed_while_other_400_200_false_and_403_fail_safely(caplog):
+    cdn = Cdn({
+        "BRKA": (400, b'{"success": false, "error": "No options for this symbol"}'),
+        "EMPTY": (400, b""),
+        "HTML": (400, b"<!DOCTYPE html><title>Bad Request secret-html-body</title>"),
+        "OTHER": (400, b'{"success": false, "error": "secret-400-message"}'),
+        "UNSUCC": (200, b'{"success": false, "error": "secret-200-message", "data": {"options": []}}'),
+        "DENIED": (403, b"Cloudflare secret-403-body"),
+    })
+    source, clock = _source(cdn)
+    detail = opt.OptionsDetail(source, now=lambda: NOW, clock=clock)
+
+    async def go():
+        unlisted = await detail.get("BRKA")
+        again = await detail.get("BRKA")
+        failures = {t: await detail.get(t) for t in ("EMPTY", "HTML", "OTHER", "UNSUCC", "DENIED")}
+        return unlisted, again, failures
+
+    with caplog.at_level("INFO", logger=cboe.__name__):
+        unlisted, again, failures = asyncio.run(go())
+
+    assert (unlisted["status"], unlisted["reason"], unlisted["source"]) == ("no_options", "not_listed", "cboe")
+    assert again == unlisted and cdn.urls.count(cboe.positioning.cboe_url("BRKA")) == 1
+    for ticker, res in failures.items():
+        assert (res["status"], res["reason"]) == ("unavailable", "catalog_unavailable"), ticker
+
+    messages = [r.getMessage() for r in caplog.records if r.name == cboe.__name__]
+    for marker in ("secret-html-body", "secret-400-message", "secret-200-message", "secret-403-body"):
+        assert all(marker not in msg for msg in messages)
+    for ticker, expected_status in (("EMPTY", "400"), ("HTML", "400"), ("OTHER", "400"), ("DENIED", "403")):
+        matched = [msg for msg in messages if ticker in msg]
+        assert matched and expected_status in matched[0]
+
+
+def test_hyphenated_share_class_normalizes_request_url_and_matches_unpunctuated_root():
+    payload = {
+        "success": True,
+        "timestamp": "2026-12-04 16:15:02",
+        "data": {
+            "current_price": 465.0,
+            "options": [
+                {"option": "BRKB261211C00460000", "volume": 12, "open_interest": 34},
+                {"option": "BRKB1261211C00460000", "volume": 1, "open_interest": 2},
+            ],
+        },
+    }
+    cdn = Cdn({"BRK.B": (200, json.dumps(payload).encode())})
+    source, _ = _source(cdn)
+    got = asyncio.run(opt.OptionsDetail(source, now=lambda: NOW).get("BRK-B"))
+    assert cdn.urls == ["https://www-api.cboe.com/delayed_quote/api/v2/options/BRK.B"]
+    assert got["status"] == "ok"
+    assert got["expirations"] == [NEAR.isoformat()]
+    assert got["volume"]["calls"] == 12 and got["oi"]["calls"] == 34
+    assert got["excluded_contracts"] == 1

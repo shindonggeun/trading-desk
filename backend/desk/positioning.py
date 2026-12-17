@@ -9,9 +9,9 @@ Keyless sources, US-listed tickers only for now:
   US close. Files are kept as raw bytes and searched per symbol (a parsed table is ~4x larger).
 - Yahoo short interest (yfinance ``info``): shares short as a share of float and days to cover,
   updated twice a month by the exchanges.
-- Cboe delayed option quotes (cdn.cboe.com/api/global/delayed_quotes/options/<T>.json, 2-6 MB, 15-min
-  delay): open interest, volume and implied volatility per contract, the underlying price and its
-  30-day IV. Yahoo's chains are the fallback - they zero open interest for hours around the daily
+- Cboe delayed option quotes (www-api.cboe.com/delayed_quote/api/v2/options/<T>, 2-6 MB,
+  15-min delay): open interest, volume and implied volatility per contract, the underlying price and
+  its 30-day IV. Yahoo's chains are the fallback - they zero open interest for hours around the daily
   reset. From up to OPTION_EXPIRIES expiries within 1..OPTION_DAYS days: put/call ratios, the strikes
   with the most call open interest above the price (call walls) and put open interest below it (put
   walls), max pain of the heaviest expiry and the implied move.
@@ -43,8 +43,9 @@ from . import market_calendar, net
 log = logging.getLogger(__name__)
 
 FINRA_URL = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{day:%Y%m%d}.txt"
-CBOE_URL = "https://cdn.cboe.com/api/global/delayed_quotes/options/{ticker}.json"
+CBOE_URL = "https://www-api.cboe.com/delayed_quote/api/v2/options/{ticker}"
 CBOE_MAX_BYTES = 30_000_000   # SPY is ~6 MB
+ERROR_MAX_BYTES = 4096
 FINRA_MAX_BYTES = 5_000_000
 FINRA_DAYS = 20               # trading days of short-volume history
 FINRA_LOOKBACK = 35           # calendar days walked back to find them (holidays, weekends)
@@ -80,24 +81,61 @@ def user_agent() -> str:
     return os.getenv("SEC_EDGAR_USER_AGENT") or "trading-desk/1.0 (personal research)"
 
 
+def cboe_url(ticker: str) -> str:
+    return CBOE_URL.format(ticker=ticker.upper().replace("-", "."))
+
+
+def is_cboe_no_options(status: int, body: bytes) -> bool:
+    if status == 404:
+        return True
+    if status != 400 or not body:
+        return False
+    try:
+        payload = json.loads(body)
+    except (UnicodeDecodeError, ValueError, TypeError):
+        return False
+    return (isinstance(payload, dict) and payload.get("success") is False
+            and str(payload.get("error") or "").strip().lower() == "no options for this symbol")
+
+
+def _content_length(response: httpx.Response) -> int | None:
+    raw = response.headers.get("content-length")
+    if not raw:
+        return None
+    try:
+        size = int(raw)
+    except ValueError:
+        return None
+    return size if size >= 0 else None
+
+
+async def _read_body(response: httpx.Response, url: str, limit: int) -> bytes:
+    size = _content_length(response)
+    if size is not None and size > limit:
+        raise ValueError(f"{url} is {size} bytes")
+    chunks, got = [], 0
+    async for chunk in response.aiter_bytes():
+        got += len(chunk)
+        if got > limit:
+            raise ValueError(f"{url} is over {limit} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _fetch(client: httpx.AsyncClient | None, url: str, limit: int) -> tuple[int, bytes]:
-    """(status, body) with the body read up to ``limit`` bytes (more raises)."""
+    """(status, body) with the body read up to ``limit`` bytes (more raises; 400 caps at ERROR_MAX_BYTES)."""
     own = client is None
     client = client or net.async_client(timeout=TIMEOUT_SEC, follow_redirects=True)
     try:
         async with client.stream("GET", url, headers={"User-Agent": user_agent()}) as response:
-            if response.status_code != 200:
-                return response.status_code, b""
-            size = int(response.headers.get("content-length") or 0)
-            if size > limit:
-                raise ValueError(f"{url} is {size} bytes")
-            chunks, got = [], 0
-            async for chunk in response.aiter_bytes():
-                got += len(chunk)
-                if got > limit:
-                    raise ValueError(f"{url} is over {limit} bytes")
-                chunks.append(chunk)
-            return 200, b"".join(chunks)
+            if response.status_code == 200:
+                return 200, await _read_body(response, url, limit)
+            if response.status_code == 400:
+                try:
+                    return 400, await _read_body(response, url, min(limit, ERROR_MAX_BYTES))
+                except ValueError:
+                    return 400, b""
+            return response.status_code, b""
     finally:
         if own:
             await client.aclose()
@@ -193,6 +231,8 @@ def parse_cboe(raw: bytes | dict, ticker: str, today: date) -> dict | None:
     """{spot, iv30, chains: [(expiry, calls, puts)]} from Cboe's delayed quotes. Contract symbols are
     ROOT + YYMMDD + C/P + strike x 1000 (8 digits); adjusted roots (after splits: "B1VDA") are left out."""
     payload = json.loads(raw) if isinstance(raw, bytes | str) else raw
+    if isinstance(payload, dict) and payload.get("success") is False:
+        return None
     data = (payload or {}).get("data") or {}
     root = ticker.upper().replace(".", "").replace("-", "")
     by_day: dict[date, tuple[list[dict], list[dict]]] = {}
@@ -221,8 +261,8 @@ def parse_cboe(raw: bytes | dict, ticker: str, today: date) -> dict | None:
 
 
 async def cboe_options(ticker: str, today: date, client: httpx.AsyncClient | None = None) -> dict | None:
-    status, body = await _fetch(client, CBOE_URL.format(ticker=ticker.upper()), CBOE_MAX_BYTES)
-    if status in (403, 404):
+    status, body = await _fetch(client, cboe_url(ticker), CBOE_MAX_BYTES)
+    if status == 403 or is_cboe_no_options(status, body):
         return None                       # no listed options
     if status != 200:
         raise httpx.HTTPError(f"Cboe answered {status}")

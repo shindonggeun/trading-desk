@@ -1,9 +1,9 @@
 """Cboe delayed option quotes as the #887 option-detail source.
 
 Owner decision (2026-12-01): Cboe's public delayed quotes are the source, for this one-person,
-non-commercial desk. One JSON per underlying (cdn.cboe.com/api/global/delayed_quotes/options/<T>.json,
-the page behind cboe.com/delayed_quotes) carries every listed contract with its volume and open
-interest, the underlying price and the snapshot time. Quotes are 15 minutes delayed.
+non-commercial desk. One JSON per underlying (www-api.cboe.com/delayed_quote/api/v2/options/<T>,
+the endpoint behind www.cboe.com/data/quotes/<T>/options) carries every listed contract with its
+volume and open interest, the underlying price and the snapshot time. Quotes are 15 minutes delayed.
 
 Terms-minded use (the response and the screen say "지연 견적 · 원천 Cboe"):
 
@@ -21,12 +21,13 @@ Field meaning:
 - Contract symbols are OSI without padding: ROOT + YYMMDD + C/P + strike x 1000. A root other than the
   ticker's own (an adjusted series after a split or a deal: "NVDA1", "B1VDA") is passed on as a
   non-standard contract, so it is counted as excluded instead of mixed into the ratios.
-- ``volume`` is the day's volume as of the snapshot ``timestamp`` (New York wall time). Its trade date
-  is that timestamp's date and its delay the declared 15 minutes.
+- ``volume`` is the day's volume as of the snapshot ``timestamp`` (UTC). Its trade date is that
+  timestamp's date in New York (``America/New_York``) and its delay the declared 15 minutes.
 - ``open_interest`` is OCC's start-of-day figure. Cboe does not stamp it, so its date and time stay
   unknown (None) rather than guessed.
-- A 404 means no listed options. Any other refusal (Cloudflare's 403 for an unregistered client, a 5xx)
-  is a failure, never "not listed".
+- A 404 or a 400 with ``{"success": false, "error": "No options for this symbol"}`` means no listed
+  options. Any other refusal (Cloudflare's 403 for an unregistered client, other 400s, a 5xx) is a
+  failure, never "not listed".
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 
@@ -81,15 +82,15 @@ _NOT_LISTED = "not_listed"   # Cboe has no option file for the underlying
 _FAILED = "failed"           # the last download failed; asked again after FAIL_SEC
 
 
-def _wall_time(value: object) -> datetime | None:
-    """Cboe's ``timestamp`` ("2026-12-04 16:15:02", New York) or an ISO string, as an aware datetime."""
+def _timestamp(value: object) -> datetime | None:
+    """Cboe's ``timestamp`` ("2026-12-17 00:25:02", UTC) or an ISO string, as an aware datetime."""
     if not isinstance(value, str) or not value.strip():
         return None
     try:
         parsed = datetime.fromisoformat(value.strip())
     except ValueError:
         return None
-    return parsed.replace(tzinfo=ET) if parsed.tzinfo is None else parsed
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
 
 
 def _root(ticker: str) -> str:
@@ -99,6 +100,8 @@ def _root(ticker: str) -> str:
 def parse(raw: bytes | str | dict, ticker: str) -> Snapshot:
     """A Snapshot from one Cboe delayed-quote file; raises ValueError/TypeError on a body that is not one."""
     payload = json.loads(raw) if isinstance(raw, bytes | str) else raw
+    if isinstance(payload, dict) and payload.get("success") is False:
+        raise ValueError("Cboe reported an unsuccessful payload")
     data = payload.get("data") if isinstance(payload, dict) else None
     rows = data.get("options") if isinstance(data, dict) else None
     if not isinstance(rows, list):
@@ -122,7 +125,7 @@ def parse(raw: bytes | str | dict, ticker: str) -> Snapshot:
         contracts.setdefault(expiry, []).append(OptionContract(
             symbol=match[0], side="call" if match["side"] == "C" else "put", strike=int(match["strike"]) / 1000,
             volume=row.get("volume"), oi=row.get("open_interest"), standard=own))
-    stamp = _wall_time(payload.get("timestamp"))
+    stamp = _timestamp(payload.get("timestamp"))
     trade_date = stamp.astimezone(ET).date() if stamp else None
     price = data.get("current_price")
     return Snapshot(
@@ -173,16 +176,21 @@ class CboeOptions:
 
     async def _load(self, ticker: str, cache: TTLCache[str, Snapshot | str]) -> Snapshot | str:
         await self._wait_turn()
+        failed_status: int | None = None
         try:
-            status, body = await self._fetch(positioning.CBOE_URL.format(ticker=ticker))
-            if status == 404:
+            status, body = await self._fetch(positioning.cboe_url(ticker))
+            if positioning.is_cboe_no_options(status, body):
                 cache.put(ticker, _NOT_LISTED)
                 return _NOT_LISTED
             if status != 200:
+                failed_status = status
                 raise httpx.HTTPError(f"Cboe answered {status}")
             snapshot = await asyncio.to_thread(parse, body, ticker)
         except Exception as exc:  # noqa: BLE001 - kept briefly, then asked again
-            log.info("cboe option detail for %s failed (%s)", ticker, type(exc).__name__)
+            if failed_status is not None:
+                log.info("cboe option detail for %s failed (%s, status=%s)", ticker, type(exc).__name__, failed_status)
+            else:
+                log.info("cboe option detail for %s failed (%s)", ticker, type(exc).__name__)
             # a marker, not the exception: its traceback would hold the partial body for FAIL_SEC
             cache.put(ticker, _FAILED, ttl=min(FAIL_SEC, cache.ttl))
             return _FAILED

@@ -71,8 +71,126 @@ def test_parse_cboe_keeps_the_tickers_own_root_and_the_window():
     assert calls == [{"strike": 185.0, "oi": 3112, "volume": 9891, "iv": 0.75}]
     assert puts == [{"strike": 180.0, "oi": 15030, "volume": 8860, "iv": None}]   # 0 IV = unknown
     assert pz.parse_cboe({"data": {"options": []}}, "NVDA", TODAY) is None
+    assert pz.parse_cboe({"success": False, "data": {"options": [{"option": "NVDA261113C00185000", "open_interest": 1}]}},
+                         "NVDA", TODAY) is None
+    assert pz.parse_cboe(b'{"success": false, "error": "No options for this symbol"}', "NVDA", TODAY) is None
     brk = {"data": {"options": [{"option": "BRKB261113C00500000", "open_interest": 1}]}}
     assert pz.parse_cboe(brk, "BRK.B", TODAY)["chains"]
+
+
+def test_cboe_url_and_no_options_detection():
+    assert pz.cboe_url("nvda") == "https://www-api.cboe.com/delayed_quote/api/v2/options/NVDA"
+    assert pz.cboe_url("brk-b") == "https://www-api.cboe.com/delayed_quote/api/v2/options/BRK.B"
+    assert pz.cboe_url("BF.B") == "https://www-api.cboe.com/delayed_quote/api/v2/options/BF.B"
+
+    assert pz.is_cboe_no_options(404, b"") is True
+    assert pz.is_cboe_no_options(400, b'{"success": false, "error": "No options for this symbol"}') is True
+    assert pz.is_cboe_no_options(400, b'{"success": false, "error": "  no options for this symbol "}') is True
+    for status, body in [
+        (400, b""),
+        (400, b"<html>bad</html>"),
+        (400, b"[]"),
+        (400, b"\xff\xfe"),
+        (400, b'{"success": true, "error": "No options for this symbol"}'),
+        (400, b'{"error": "No options for this symbol"}'),
+        (400, b'{"success": false, "error": "Rate limit exceeded"}'),
+        (403, b'{"success": false, "error": "No options for this symbol"}'),
+        (200, b'{"success": false, "error": "No options for this symbol"}'),
+        (500, b'{"success": false, "error": "No options for this symbol"}'),
+    ]:
+        assert pz.is_cboe_no_options(status, body) is False
+
+
+def test_fetch_reads_bounded_400_and_discards_oversized_or_403_bodies():
+    class Chunked(httpx.AsyncByteStream):
+        def __init__(self, chunks):
+            self._chunks = chunks
+
+        async def __aiter__(self):
+            for chunk in self._chunks:
+                yield chunk
+
+    small = b'{"success":false,"error":"No options for this symbol"}'
+    oversized = b"x" * (pz.ERROR_MAX_BYTES + 1)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/400-small":
+            return httpx.Response(400, content=small)
+        if path == "/400-bad-cl":
+            return httpx.Response(400, headers={"content-length": "not-an-int"}, stream=Chunked([small]))
+        if path == "/400-big-cl":
+            return httpx.Response(400, headers={"content-length": str(pz.ERROR_MAX_BYTES + 1)},
+                                  stream=Chunked([small]))
+        if path == "/400-big-stream":
+            return httpx.Response(400, stream=Chunked([b"a" * 2048, b"b" * 2049]))
+        if path == "/400-over-limit":
+            return httpx.Response(400, content=b"x" * 100)
+        if path == "/403":
+            return httpx.Response(403, content=b"cloudflare block")
+        return httpx.Response(200, content=oversized)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return (
+                await pz._fetch(client, "https://example.test/400-small", pz.CBOE_MAX_BYTES),
+                await pz._fetch(client, "https://example.test/400-bad-cl", pz.CBOE_MAX_BYTES),
+                await pz._fetch(client, "https://example.test/400-big-cl", pz.CBOE_MAX_BYTES),
+                await pz._fetch(client, "https://example.test/400-big-stream", pz.CBOE_MAX_BYTES),
+                await pz._fetch(client, "https://example.test/400-over-limit", 50),
+                await pz._fetch(client, "https://example.test/403", pz.CBOE_MAX_BYTES),
+            )
+
+    r_small, r_bad_cl, r_big_cl, r_big_stream, r_limit, r_403 = asyncio.run(go())
+    assert r_small == (400, small)
+    assert r_bad_cl == (400, small)
+    assert r_big_cl == (400, b"")
+    assert r_big_stream == (400, b"")
+    assert r_limit == (400, b"")
+    assert r_403 == (403, b"")
+
+
+def test_cboe_options_uses_v2_url_and_handles_400_no_options():
+    urls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        symbol = request.url.path.rsplit("/", 1)[1]
+        if symbol == "BRK.B":
+            return httpx.Response(200, json={
+                "success": True,
+                "data": {"current_price": 465.0, "options": [
+                    {"option": "BRKB261113C00470000", "open_interest": 120, "volume": 10, "iv": 0.25},
+                ]},
+            })
+        if symbol == "BRK.A":
+            return httpx.Response(400, json={"success": False, "error": "No options for this symbol"})
+        if symbol == "FAIL":
+            return httpx.Response(400, json={"success": False, "error": "Invalid request"})
+        if symbol == "BLOCKED":
+            return httpx.Response(403, text="blocked")
+        return httpx.Response(404)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            brk_b = await pz.cboe_options("BRK-B", TODAY, client=client)
+            brk_a = await pz.cboe_options("BRK.A", TODAY, client=client)
+            blocked = await pz.cboe_options("BLOCKED", TODAY, client=client)
+            missing = await pz.cboe_options("ZZZZ", TODAY, client=client)
+            with pytest.raises(httpx.HTTPError):
+                await pz.cboe_options("FAIL", TODAY, client=client)
+            return brk_b, brk_a, blocked, missing
+
+    brk_b, brk_a, blocked, missing = asyncio.run(go())
+    assert urls == [
+        "https://www-api.cboe.com/delayed_quote/api/v2/options/BRK.B",
+        "https://www-api.cboe.com/delayed_quote/api/v2/options/BRK.A",
+        "https://www-api.cboe.com/delayed_quote/api/v2/options/BLOCKED",
+        "https://www-api.cboe.com/delayed_quote/api/v2/options/ZZZZ",
+        "https://www-api.cboe.com/delayed_quote/api/v2/options/FAIL",
+    ]
+    assert brk_b["spot"] == 465.0 and brk_b["chains"][0][0] == date(2026, 11, 13)
+    assert brk_a is None and blocked is None and missing is None
 
 
 # --- short volume -----------------------------------------------------------------------------

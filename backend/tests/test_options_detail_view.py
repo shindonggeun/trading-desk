@@ -270,5 +270,5 @@ def test_a_guests_cboe_downloads_under_way_are_bounded_and_the_owners_are_not():
         return await asyncio.ensure_future(guest("MU"))           # free again once they landed
 
     assert asyncio.run(go()) is not None
-    assert sorted(u.rsplit("/", 1)[1] for u in cdn.urls) == ["AMD.json", "MU.json", "MU.json", "NVDA.json"]
+    assert sorted(u.rsplit("/", 1)[1] for u in cdn.urls) == ["AMD", "MU", "MU", "NVDA"]
     assert source._guest_cache.get("MU") is not None and not source._guest_flights

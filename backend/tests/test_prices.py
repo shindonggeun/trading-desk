@@ -1089,3 +1089,89 @@ def test_a_private_source_calls_the_broker_two_at_a_time():
 
     asyncio.run(main())
     assert broker.calls == 5 and broker.most == prices_mod.PRIVATE_BROKER_PARALLEL
+
+
+def test_failed_reads_are_recorded_before_inflight_is_cleared():
+    """#858: an in-flight read failing records its error into every waiting FAILED_READS dict before leaving
+    _inflight, so a sibling ask running before the first waiter resumes from shield() never starts a second read."""
+    from desk.prices import FAILED_READS, family_key
+
+    calls = []
+    yahoo_candles, gate, begun = _gated_yahoo(calls)
+
+    def failing(ticker, interval, count):
+        yahoo_candles(ticker, interval, count)
+        raise RuntimeError("Yahoo down")
+
+    source = PriceSource(MockBroker(), yahoo_candles=failing, clock=Clock())
+    key = family_key("^KS11", "1w", 156)
+
+    async def main():
+        # 1) Starter in another context + waiter with FAILED_READS: when starter wakes before waiter,
+        #    a sibling in waiter's FAILED_READS context still sees the failure and never re-reads.
+        failed: dict = {}
+
+        async def starter():
+            with pytest.raises(RuntimeError, match="Yahoo down"):
+                await source.candles("^KS11", "1w", 156)
+            # Runs right after _inflight is popped and before `waiter` resumes from await shield()
+            token = FAILED_READS.set(failed)
+            try:
+                with pytest.raises(RuntimeError, match="Yahoo down"):
+                    await source.candles("^KS11", "1w", 156)
+            finally:
+                FAILED_READS.reset(token)
+
+        async def waiter():
+            token = FAILED_READS.set(failed)
+            try:
+                with pytest.raises(RuntimeError, match="Yahoo down"):
+                    await source.candles("^KS11", "1w", 156)
+            finally:
+                FAILED_READS.reset(token)
+
+        t_starter = asyncio.create_task(starter())
+        await begun("^KS11", 156)
+        t_waiter = asyncio.create_task(waiter())
+        await asyncio.sleep(0)                           # waiter joined _inflight[key]
+        inflight = source._inflight[key]
+        seen = []
+        inflight.add_done_callback(lambda _: seen.append((key in source._inflight, key in failed)))
+        gate("^KS11", 156).set()
+        await asyncio.gather(t_starter, t_waiter)
+        assert calls == [("^KS11", 156)]
+        assert seen == [(False, True)]                   # _inflight cleared and failed[key] already populated
+        assert not source._inflight and not source._failed_sinks
+
+        # 2) Same-context starter: done callback sees failed[key] already set as soon as _inflight is cleared,
+        #    and a cancelled pending task does not poison FAILED_READS or leak _failed_sinks.
+        calls.clear()
+        failed2: dict = {}
+        token = FAILED_READS.set(failed2)
+        try:
+            read_ahead = asyncio.create_task(source.candles("^KQ11", "1w", 156))
+            await begun("^KQ11", 156)
+            key2 = family_key("^KQ11", "1w", 156)
+            inflight2 = source._inflight[key2]
+            seen2 = []
+            inflight2.add_done_callback(lambda _: seen2.append((key2 in source._inflight, key2 in failed2)))
+            gate("^KQ11", 156).set()
+            with pytest.raises(RuntimeError, match="Yahoo down"):
+                await read_ahead
+            assert seen2 == [(False, True)]
+
+            read3 = asyncio.create_task(source.candles("^SOX", "1w", 156))
+            try:
+                await begun("^SOX", 156)
+                key3 = family_key("^SOX", "1w", 156)
+                source._inflight[key3].cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await read3
+                assert key3 not in failed2 and not source._failed_sinks
+            finally:
+                gate("^SOX", 156).set()
+        finally:
+            FAILED_READS.reset(token)
+
+    asyncio.run(main())
+    assert calls == [("^KQ11", 156), ("^SOX", 156)]

@@ -466,6 +466,8 @@ class PriceSource:
         self._candles: dict[tuple, tuple[float, dict, float, int]] = {}
         self._inflight: dict[tuple, asyncio.Future] = {}   # #536 single-flight, per family
         self._widths: dict[asyncio.Future, int] = {}         # #874 the count each read in flight reads
+        # #858 FAILED_READS dicts waiting on an in-flight read: recorded in done() before _inflight is cleared
+        self._failed_sinks: dict[asyncio.Future, dict[int, dict]] = {}
         self._asked: dict[tuple, dict[int, float]] = {}      # #874 a family's counts asked lately -> when
         # #874 review: a family's read came back empty or failed - no read ahead of its TTL before this (clock)
         self._quiet: dict[tuple, float] = {}
@@ -768,12 +770,12 @@ class PriceSource:
             if failed is not None and key in failed:
                 raise failed[key]
             pending = self._start(key, width, self._fetch_candles(ticker, interval, width, indicators, key, ttl))
-        try:
-            got = await asyncio.shield(pending)
-        except Exception as exc:
-            if failed is not None and not pending.cancelled():
+        if failed is not None:
+            if not pending.done():
+                self._failed_sinks.setdefault(pending, {})[id(failed)] = failed
+            elif not pending.cancelled() and isinstance((exc := pending.exception()), Exception):
                 failed[key] = exc
-            raise
+        got = await asyncio.shield(pending)
         if not got["bars"]:
             kept = self._candles.get(key)
             if kept and kept[3] >= count and kept[1].get("bars"):
@@ -816,12 +818,16 @@ class PriceSource:
         self._widths[task] = width
 
         def done(t: asyncio.Future) -> None:
+            sinks = self._failed_sinks.pop(t, None)
+            if not t.cancelled():
+                exc = t.exception()                  # retrieved: nobody may be left waiting for it
+                if sinks and isinstance(exc, Exception):
+                    for sink in sinks.values():
+                        sink[key] = exc
             if self._inflight.get(key) is t:
                 self._inflight.pop(key, None)
             self._queued.discard(t)
             self._widths.pop(t, None)
-            if not t.cancelled():
-                t.exception()                  # retrieved: nobody may be left waiting for it
 
         task.add_done_callback(done)
         return task

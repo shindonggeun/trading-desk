@@ -43,6 +43,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
 import re
 import tempfile
 import threading
@@ -153,6 +154,24 @@ DOLLARS_FILED_FROM = date(2023, 1, 3)
 HR_FORMS = ("13F-HR", "13F-HR/A")
 NT_FORMS = ("13F-NT", "13F-NT/A")
 CACHE_DIR = Path.home() / ".tradingagents" / "desk-cache" / "funds13f"   # the backend's volume
+STATE_FILE = "state.json"
+STATE_VERSION = 1
+STATE_MAX_BYTES = 64 * 1024 * 1024   # refuse oversized state.json unread so a damaged file cannot exhaust api RAM
+_AUX_FILES = ("amendments.json", "cusip_tickers.json", "cusip_searched.json")
+_DEFAULT_CACHE_DIR = object()
+_VIEW_KEYS = frozenset({
+    "id", "name", "manager", "quarter", "period_of_report", "filed_at", "form",
+    "reported_by", "prev_quarter", "quarters", "total_value", "options_value",
+    "count", "holdings", "summary", "bullets",
+})
+_HOLDING_KEYS = frozenset({
+    "ticker", "name", "cusip", "title", "put_call", "share_type",
+    "shares", "value", "weight", "change", "change_shares", "prev_shares", "change_pct",
+})
+_REPORTED_BY_KEYS = frozenset({"name", "cik", "own_rows", "scope"})
+_TABLE_ROW_KEYS = frozenset({"name", "title", "cusip", "put_call", "shares", "share_type", "value"})
+_CHANGE_VALUES = frozenset({"new", "increase", "decrease", "unchanged", "sold"})
+_PUT_CALL_VALUES = frozenset({"PUT", "CALL"})
 
 
 # ------------------------------------------------------------------ quarters
@@ -510,33 +529,224 @@ def _view_key(fund_id: str, period: str, prev_period: str, periods: dict) -> tup
             tuple(f["accession"] for f in periods.get(prev_period, [])))
 
 
+def _latest_key_for(fund_id: str, periods: dict[str, list[dict]]) -> tuple | None:
+    if not periods:
+        return None
+    period = max(periods)
+    prev_period = period_of(previous_quarter(quarter_of(date.fromisoformat(period)))).isoformat()
+    return _view_key(fund_id, period, prev_period, periods)
+
+
+def _is_iso_date(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def _is_valid_quarter(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        period_of(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _finite_num(value: object) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _clean_reported_by(value: object) -> tuple[bool, dict | None]:
+    if value is None:
+        return True, None
+    if not isinstance(value, dict) or not _REPORTED_BY_KEYS <= value.keys():
+        return False, None
+    name = value["name"]
+    cik = value["cik"]
+    own_rows = value["own_rows"]
+    scope = value["scope"]
+    if (not isinstance(name, str)
+            or not isinstance(cik, str) or not CIK_RE.fullmatch(cik)
+            or not isinstance(own_rows, bool)
+            or (scope is not None and not isinstance(scope, str))):
+        return False, None
+    return True, {"name": name, "cik": cik, "own_rows": own_rows, "scope": scope}
+
+
+def _clean_holding(h: object) -> dict | None:
+    if not isinstance(h, dict) or not _HOLDING_KEYS <= h.keys():
+        return None
+    ticker = h["ticker"]
+    name = h["name"]
+    cusip = h["cusip"]
+    title = h["title"]
+    put_call = h["put_call"]
+    share_type = h["share_type"]
+    shares = h["shares"]
+    value = _finite_num(h["value"])
+    weight = h["weight"]
+    change = h["change"]
+    change_shares = h["change_shares"]
+    prev_shares = h["prev_shares"]
+    change_pct = h["change_pct"]
+    if ((ticker is not None and not isinstance(ticker, str))
+            or not isinstance(name, str) or not isinstance(cusip, str) or not isinstance(title, str)
+            or (put_call is not None and put_call not in _PUT_CALL_VALUES)
+            or not isinstance(share_type, str) or not share_type
+            or isinstance(shares, bool) or not isinstance(shares, int)
+            or value is None
+            or (weight is not None and _finite_num(weight) is None)
+            or (change is not None and change not in _CHANGE_VALUES)
+            or (change_shares is not None and (isinstance(change_shares, bool) or not isinstance(change_shares, int)))
+            or (prev_shares is not None and (isinstance(prev_shares, bool) or not isinstance(prev_shares, int)))
+            or (change_pct is not None and _finite_num(change_pct) is None)):
+        return None
+    return {
+        "ticker": ticker,
+        "name": name,
+        "cusip": cusip,
+        "title": title,
+        "put_call": put_call,
+        "share_type": share_type,
+        "shares": shares,
+        "value": value,
+        "weight": weight,
+        "change": change,
+        "change_shares": change_shares,
+        "prev_shares": prev_shares,
+        "change_pct": change_pct,
+    }
+
+
+def _clean_view(fid: str, period: str, view: object) -> dict | None:
+    if not isinstance(view, dict) or not _VIEW_KEYS <= view.keys():
+        return None
+    if (view["id"] != fid or view["period_of_report"] != period
+            or not isinstance(view["name"], str) or not isinstance(view["manager"], str)
+            or not _is_iso_date(view["filed_at"])
+            or view["form"] not in HR_FORMS + NT_FORMS):
+        return None
+    try:
+        expected_quarter = quarter_of(date.fromisoformat(period))
+    except ValueError:
+        return None
+    if view["quarter"] != expected_quarter:
+        return None
+    rb_ok, cleaned_rb = _clean_reported_by(view["reported_by"])
+    if not rb_ok:
+        return None
+    if view["prev_quarter"] is not None and not _is_valid_quarter(view["prev_quarter"]):
+        return None
+    if not isinstance(view["quarters"], list) or not all(_is_valid_quarter(q) for q in view["quarters"]):
+        return None
+    total_value = _finite_num(view["total_value"])
+    options_value = _finite_num(view["options_value"])
+    if (total_value is None or options_value is None
+            or isinstance(view["count"], bool) or not isinstance(view["count"], int)):
+        return None
+    if not isinstance(view["summary"], str):
+        return None
+    if not isinstance(view["bullets"], list) or not all(isinstance(b, str) for b in view["bullets"]):
+        return None
+    if not isinstance(view["holdings"], list):
+        return None
+    cleaned_holdings: list[dict] = []
+    for item in view["holdings"]:
+        cleaned = _clean_holding(item)
+        if cleaned is None:
+            return None
+        cleaned_holdings.append(cleaned)
+    return {
+        "id": fid,
+        "name": view["name"],
+        "manager": view["manager"],
+        "quarter": expected_quarter,
+        "period_of_report": period,
+        "filed_at": view["filed_at"],
+        "form": view["form"],
+        "reported_by": cleaned_rb,
+        "prev_quarter": view["prev_quarter"],
+        "quarters": list(view["quarters"]),
+        "total_value": total_value,
+        "options_value": options_value,
+        "count": view["count"],
+        "holdings": cleaned_holdings,
+        "summary": view["summary"],
+        "bullets": list(view["bullets"]),
+    }
+
+
+def _clean_table(cached: object) -> list[dict] | None:
+    if not isinstance(cached, dict) or not isinstance(cached.get("rows"), list):
+        return None
+    cleaned: list[dict] = []
+    for row in cached["rows"]:
+        if not isinstance(row, dict) or not _TABLE_ROW_KEYS <= row.keys():
+            return None
+        name = row["name"]
+        title = row["title"]
+        cusip = row["cusip"]
+        put_call = row["put_call"]
+        shares = row["shares"]
+        share_type = row["share_type"]
+        value = _finite_num(row["value"])
+        if (not isinstance(name, str) or not isinstance(title, str) or not isinstance(cusip, str)
+                or (put_call is not None and put_call not in _PUT_CALL_VALUES)
+                or isinstance(shares, bool) or not isinstance(shares, int)
+                or not isinstance(share_type, str) or not share_type
+                or value is None):
+            return None
+        cleaned.append({
+            "name": name,
+            "title": title,
+            "cusip": cusip,
+            "put_call": put_call,
+            "shares": shares,
+            "share_type": share_type,
+            "value": value,
+        })
+    return cleaned
+
+
 # ------------------------------------------------------------------ the desk's view
 
 class Funds:
     """Each fund's 13F periods (from its submissions) and the tables read so far (memory + disk)."""
 
-    def __init__(self, edgar: Edgar | None = None, cache_dir: str | Path | None = CACHE_DIR,
+    def __init__(self, edgar: Edgar | None = None, cache_dir: str | Path | None | object = _DEFAULT_CACHE_DIR,
                  figi: Callable[[list[str]], dict[str, str | None]] | None = None,
                  search: Callable[[str], str | None] | None = None,
                  today=lambda: datetime.now(UTC).date(), clock=time.monotonic, sleep=time.sleep) -> None:
         self.edgar = edgar or Edgar()
-        self.dir = Path(cache_dir) if cache_dir else None
+        resolved_dir = CACHE_DIR if cache_dir is _DEFAULT_CACHE_DIR else cache_dir
+        self.dir = Path(resolved_dir) if resolved_dir else None
         self.figi = figi or _openfigi
         self.search = search or _openfigi_search
         self._today, self._clock, self._sleep = today, clock, sleep
-        self._net = threading.RLock()                        # one SEC / OpenFIGI fetch at a time
+        self._net = threading.RLock()                        # lock order: _net -> _save_lock -> _state_lock
         self._save_lock = threading.Lock()
+        self._state_lock = threading.RLock()
+        self._state_stamp: tuple[int, int, int] | None = None
+        self._aux_stamps: dict[str, tuple[int, int, int] | None] = {}
         self.periods: dict[str, dict[str, list[dict]]] = {}  # fund id → period → its filings
         self.errors: dict[str, str | None] = {}
         self._lasting: dict[str, bool] = {}                  # an error that a retry will not fix
         self.checked_at: str | None = None
+        self.saved: bool = True
         self._tables: OrderedDict[str, list[dict]] = OrderedDict()   # accession → merged rows
         self._views: OrderedDict[tuple, dict] = OrderedDict()
         self._latest: dict[str, tuple[tuple, dict]] = {}     # fund id → latest submission key and view
         self._fails: dict[str, tuple[float, str]] = {}
-        self._kinds: dict[str, str | None] = self._load_json("amendments.json") or {}
-        self._tickers: dict[str, str | None] = self._load_json("cusip_tickers.json") or {}
-        self._searched: set[str] = set(self._load_json("cusip_searched.json") or [])   # CINS names tried once
+        self._kinds: dict[str, str | None] = {}
+        self._tickers: dict[str, str | None] = {}
+        self._searched: set[str] = set()                     # CINS names tried once
+        self._sync_aux()
         self._search_at = 0.0
         self._figi_until = 0.0
 
@@ -544,24 +754,356 @@ class Funds:
     def _load_json(self, name: str):
         if not self.dir:
             return None
+        path = self.dir / name
         try:
-            return json.loads((self.dir / name).read_text(encoding="utf-8"))
+            st = path.stat()
+            if st.st_size > STATE_MAX_BYTES:
+                log.warning("13F cache %s too large (%d bytes, cap %d)", name, st.st_size, STATE_MAX_BYTES)
+                return None
+            return json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
 
-    def _save_json(self, name: str, value) -> None:
+    def _save_json_stamped(self, name: str, value) -> tuple[int, int, int] | None:
         if not self.dir:
-            return
+            return None
         with self._save_lock:
+            tmp_path: Path | None = None
             try:
                 self.dir.mkdir(parents=True, exist_ok=True)
                 text = json.dumps(value, ensure_ascii=False)
                 with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.dir, delete=False,
                                                  suffix=".tmp") as tmp:
+                    tmp_path = Path(tmp.name)
                     tmp.write(text)
-                Path(tmp.name).replace(self.dir / name)
-            except OSError as exc:
+                target = self.dir / name
+                tmp_path.replace(target)
+                tmp_path = None
+                st = target.stat()
+                stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+                if name in _AUX_FILES:
+                    with self._state_lock:
+                        self._aux_stamps[name] = stamp
+                elif name == STATE_FILE:
+                    with self._state_lock:
+                        self._state_stamp = stamp
+                return stamp
+            except (OSError, TypeError, ValueError) as exc:
                 log.warning("funds13f cache %s not written: %s", name, exc)
+                return None
+            finally:
+                if tmp_path is not None:
+                    try:
+                        tmp_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+    def _save_json(self, name: str, value) -> tuple[int, int, int] | None:
+        return self._save_json_stamped(name, value)
+
+    def _save_state(self) -> None:
+        if not self.dir:
+            self.saved = True
+            return
+        with self._state_lock:
+            payload = {
+                "version": STATE_VERSION,
+                "share_rule": SHARE_RULE,
+                "checked_at": self.checked_at,
+                "periods": {
+                    fid: {period: [dict(f) for f in fs] for period, fs in pmap.items()}
+                    for fid, pmap in self.periods.items()
+                },
+                "errors": dict(self.errors),
+                "lasting": dict(self._lasting),
+                "latest": {
+                    fid: {
+                        "key": [key[0], key[1], list(key[2]), list(key[3])],
+                        "view": view,
+                    }
+                    for fid, (key, view) in self._latest.items()
+                },
+            }
+        saved = self._save_json_stamped(STATE_FILE, payload) is not None
+        with self._state_lock:
+            self.saved = saved
+
+    def _sync_aux(self) -> None:
+        if not self.dir:
+            return
+        with self._state_lock:
+            for name in _AUX_FILES:
+                path = self.dir / name
+                try:
+                    st = path.stat()
+                except FileNotFoundError:
+                    self._aux_stamps[name] = None
+                    continue
+                except OSError as exc:
+                    log.warning("13F aux %s stat failed: %s", name, type(exc).__name__)
+                    continue
+                stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+                if stamp == self._aux_stamps.get(name):
+                    continue
+                if st.st_size > STATE_MAX_BYTES:
+                    log.warning("13F aux %s too large (%d bytes, cap %d)", name, st.st_size, STATE_MAX_BYTES)
+                    self._aux_stamps[name] = stamp
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except FileNotFoundError:
+                    self._aux_stamps[name] = None
+                    continue
+                except UnicodeDecodeError as exc:
+                    log.warning("13F aux %s invalid UTF-8: %s", name, type(exc).__name__)
+                    self._aux_stamps[name] = stamp
+                    continue
+                except OSError as exc:
+                    log.warning("13F aux %s read failed: %s", name, type(exc).__name__)
+                    continue
+                try:
+                    data = json.loads(text)
+                except ValueError as exc:
+                    log.warning("13F aux %s invalid JSON: %s", name, type(exc).__name__)
+                    self._aux_stamps[name] = stamp
+                    continue
+                if name == "amendments.json":
+                    if not isinstance(data, dict) or not all(
+                        isinstance(k, str) and (v is None or isinstance(v, str)) for k, v in data.items()
+                    ):
+                        log.warning("13F aux %s invalid schema", name)
+                        self._aux_stamps[name] = stamp
+                        continue
+                    for acc, kind in data.items():
+                        if acc not in self._kinds or (self._kinds[acc] is None and kind is not None):
+                            self._kinds[acc] = kind
+                elif name == "cusip_tickers.json":
+                    if not isinstance(data, dict) or not all(
+                        isinstance(k, str) and (v is None or isinstance(v, str)) for k, v in data.items()
+                    ):
+                        log.warning("13F aux %s invalid schema", name)
+                        self._aux_stamps[name] = stamp
+                        continue
+                    for cusip, ticker in data.items():
+                        if cusip not in self._tickers or ticker is not None:
+                            self._tickers[cusip] = ticker
+                elif name == "cusip_searched.json":
+                    if not isinstance(data, list) or not all(isinstance(x, str) for x in data):
+                        log.warning("13F aux %s invalid schema", name)
+                        self._aux_stamps[name] = stamp
+                        continue
+                    self._searched.update(data)
+                self._aux_stamps[name] = stamp
+
+    def _take_state(self, data: object) -> tuple[
+        dict[str, dict[str, list[dict]]],
+        dict[str, str | None],
+        dict[str, bool],
+        str | None,
+        dict[str, tuple[tuple, dict]],
+        bool,
+    ] | None:
+        if not isinstance(data, dict):
+            return None
+        version = data.get("version")
+        if type(version) is not int or version != STATE_VERSION:
+            return None
+        raw_periods = data.get("periods")
+        if not isinstance(raw_periods, dict):
+            return None
+        checked_at = data.get("checked_at")
+        if checked_at is not None:
+            if not isinstance(checked_at, str) or not checked_at:
+                return None
+            try:
+                dt = datetime.fromisoformat(checked_at)
+            except ValueError:
+                return None
+            if dt.tzinfo is None or dt.utcoffset() is None:
+                return None
+
+        parsed_periods: dict[str, dict[str, list[dict]]] = {}
+        for fid, pmap in raw_periods.items():
+            if not isinstance(fid, str) or fid not in BY_ID or not isinstance(pmap, dict):
+                return None
+            parsed_pmap: dict[str, list[dict]] = {}
+            for period_key, fs in pmap.items():
+                if not _is_iso_date(period_key) or not isinstance(fs, list) or not fs:
+                    return None
+                try:
+                    period_of(previous_quarter(quarter_of(date.fromisoformat(period_key))))
+                except ValueError:
+                    return None
+                parsed_fs: list[dict] = []
+                for f in fs:
+                    if not isinstance(f, dict):
+                        return None
+                    form = f.get("form")
+                    acc = f.get("accession")
+                    filed_at = f.get("filed_at")
+                    f_period = f.get("period")
+                    if (form not in HR_FORMS + NT_FORMS
+                            or not isinstance(acc, str) or not ACC_RE.fullmatch(acc)
+                            or not _is_iso_date(filed_at)
+                            or f_period != period_key):
+                        return None
+                    parsed_fs.append({"form": form, "accession": acc, "filed_at": filed_at, "period": f_period})
+                parsed_pmap[period_key] = parsed_fs
+            parsed_periods[fid] = parsed_pmap
+
+        parsed_errors: dict[str, str | None] = {}
+        if "errors" in data:
+            raw_errors = data["errors"]
+            if not isinstance(raw_errors, dict):
+                return None
+            for fid, err in raw_errors.items():
+                if not isinstance(fid, str) or fid not in BY_ID or (err is not None and not isinstance(err, str)):
+                    return None
+                parsed_errors[fid] = err
+
+        parsed_lasting: dict[str, bool] = {}
+        if "lasting" in data:
+            raw_lasting = data["lasting"]
+            if not isinstance(raw_lasting, dict):
+                return None
+            for fid, flag in raw_lasting.items():
+                if not isinstance(fid, str) or fid not in BY_ID or not isinstance(flag, bool):
+                    return None
+                parsed_lasting[fid] = flag
+
+        share_rule_ok = type(data.get("share_rule")) is int and data.get("share_rule") == SHARE_RULE
+        parsed_latest: dict[str, tuple[tuple, dict]] = {}
+        if "latest" in data:
+            raw_latest = data["latest"]
+            if not isinstance(raw_latest, dict):
+                return None
+            for fid, entry in raw_latest.items():
+                if not isinstance(fid, str) or fid not in BY_ID or not isinstance(entry, dict):
+                    return None
+                raw_key = entry.get("key")
+                view = entry.get("view")
+                if not isinstance(raw_key, list) or len(raw_key) != 4:
+                    return None
+                k_fid, k_period, cur_accs, prev_accs = raw_key
+                fund_periods = parsed_periods.get(fid) or {}
+                if (k_fid != fid or not isinstance(k_period, str) or k_period not in fund_periods
+                        or not isinstance(cur_accs, list) or not isinstance(prev_accs, list)
+                        or not all(isinstance(a, str) for a in cur_accs)
+                        or not all(isinstance(a, str) for a in prev_accs)):
+                    return None
+                cleaned_view = _clean_view(fid, k_period, view)
+                if cleaned_view is None:
+                    return None
+                if not share_rule_ok and any(r.own_rows for r in BY_ID[fid].reporters):
+                    continue
+                key = (k_fid, k_period, tuple(cur_accs), tuple(prev_accs))
+                parsed_latest[fid] = (key, cleaned_view)
+
+        return parsed_periods, parsed_errors, parsed_lasting, checked_at, parsed_latest, share_rule_ok
+
+    def sync(self) -> bool:
+        """Sync collector-written state.json and aux caches from disk if changed; never fetch."""
+        if not self.dir:
+            return False
+        with self._state_lock:
+            state_path = self.dir / STATE_FILE
+            try:
+                st = state_path.stat()
+            except FileNotFoundError:
+                self._state_stamp = None
+                return False
+            except OSError as exc:
+                log.warning("13F state stat failed: %s", type(exc).__name__)
+                return False
+            stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+            if stamp == self._state_stamp:
+                return False
+            if st.st_size > STATE_MAX_BYTES:
+                log.warning("13F state file too large (%d bytes, cap %d)", st.st_size, STATE_MAX_BYTES)
+                self._state_stamp = stamp
+                return False
+            try:
+                text = state_path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                self._state_stamp = None
+                return False
+            except UnicodeDecodeError as exc:
+                log.warning("13F state file invalid UTF-8: %s", type(exc).__name__)
+                self._state_stamp = stamp
+                return False
+            except OSError as exc:
+                log.warning("13F state read failed: %s", type(exc).__name__)
+                return False
+            try:
+                data = json.loads(text)
+            except ValueError as exc:
+                log.warning("13F state JSON invalid: %s", type(exc).__name__)
+                self._state_stamp = stamp
+                return False
+            parsed = self._take_state(data)
+            if parsed is None:
+                log.warning("13F state schema invalid")
+                self._state_stamp = stamp
+                return False
+
+            parsed_periods, parsed_errors, parsed_lasting, checked_at, parsed_latest, share_rule_ok = parsed
+            new_periods: dict[str, dict[str, list[dict]]] = {}
+            new_errors: dict[str, str | None] = {}
+            new_lasting: dict[str, bool] = {}
+            new_latest: dict[str, tuple[tuple, dict]] = {}
+            preserved_any = False
+
+            all_fids = set(parsed_periods) | set(parsed_errors) | set(parsed_lasting) | set(self.periods)
+            for fid in all_fids:
+                inc_periods = parsed_periods.get(fid)
+                inc_error = parsed_errors.get(fid)
+                inc_lasting = parsed_lasting.get(fid, False)
+                inc_latest = parsed_latest.get(fid)
+                had_periods = self.periods.get(fid)
+
+                if not inc_periods and inc_error and had_periods:
+                    preserved_any = True
+                    new_periods[fid] = had_periods
+                    if fid in self._latest:
+                        new_latest[fid] = self._latest[fid]
+                    new_errors[fid] = inc_error
+                    new_lasting[fid] = inc_lasting
+                    continue
+
+                if fid in parsed_periods:
+                    new_periods[fid] = inc_periods
+                if fid in parsed_errors:
+                    new_errors[fid] = inc_error
+                if fid in parsed_lasting:
+                    new_lasting[fid] = inc_lasting
+
+                if not share_rule_ok and inc_periods and any(r.own_rows for r in BY_ID[fid].reporters):
+                    stale_key = _latest_key_for(fid, inc_periods)
+                    if stale_key is not None:
+                        self._views.pop(stale_key, None)
+
+                if inc_latest is not None:
+                    new_latest[fid] = inc_latest
+                elif (inc_error and inc_periods and fid in self._latest
+                      and (share_rule_ok or not any(r.own_rows for r in BY_ID[fid].reporters))):
+                    kept_key, kept_view = self._latest[fid]
+                    if kept_key == _latest_key_for(fid, inc_periods):
+                        new_latest[fid] = (kept_key, kept_view)
+
+            self.periods = new_periods
+            self.errors = new_errors
+            self._lasting = new_lasting
+            self._latest = new_latest
+            if checked_at is not None or not preserved_any:
+                self.checked_at = checked_at
+            for key, view in new_latest.values():
+                self._views[key] = view
+                self._views.move_to_end(key)
+            while len(self._views) > KEEP_VIEWS:
+                self._views.popitem(last=False)
+            self._sync_aux()
+            self._state_stamp = stamp
+            return True
 
     @contextmanager
     def _fetching(self, wait: bool) -> Iterator[None]:
@@ -591,33 +1133,42 @@ class Funds:
             try:
                 with self._fetching(wait=True):
                     got = filings(self.edgar.json(SUBMISSIONS_URL.format(cik=fund.cik)))
-                self.periods[fund.id] = got
-                self.errors[fund.id], self._lasting[fund.id] = None, False
+                with self._state_lock:
+                    self.periods[fund.id] = got
+                    self.errors[fund.id], self._lasting[fund.id] = None, False
                 ok += 1
             except Exception as exc:  # noqa: BLE001 - one fund down leaves the others
                 log.warning("13F submissions for %s failed: %s", fund.id, _short(exc))
-                self.errors[fund.id], self._lasting[fund.id] = _short(exc), False
+                with self._state_lock:
+                    self.errors[fund.id], self._lasting[fund.id] = _short(exc), False
                 continue
             if not got:              # no 13F in the recent list: nothing to read
                 continue
             try:
-                v = self.view(fund.id, wait=True, map_budget=MAP_PER_PASS, search_budget=SEARCH_PER_PASS)
+                v = self._view(fund.id, wait=True, map_budget=MAP_PER_PASS, search_budget=SEARCH_PER_PASS,
+                               sync_disk=False)
                 period = v["period_of_report"]
                 prior_period = period_of(previous_quarter(v["quarter"])).isoformat()
                 latest = (_view_key(fund.id, period, prior_period, got), v)
-                if v["prev_quarter"] is None and self._has_previous(fund.id, v["period_of_report"]):
-                    # the quarter before is filed but could not be read: keep a compared view, retry soon
-                    self.errors[fund.id] = "전 분기 공시를 읽지 못해 변화를 계산하지 못했습니다"
-                    kept = self._latest.get(fund.id)
-                    if kept is None or kept[0] != latest[0]:
+                with self._state_lock:
+                    if v["prev_quarter"] is None and self._has_previous(fund.id, v["period_of_report"]):
+                        # the quarter before is filed but could not be read: keep a compared view, retry soon
+                        self.errors[fund.id] = "전 분기 공시를 읽지 못해 변화를 계산하지 못했습니다"
+                        kept = self._latest.get(fund.id)
+                        if kept is None or kept[0] != latest[0]:
+                            self._latest[fund.id] = latest
+                    else:
                         self._latest[fund.id] = latest
-                else:
-                    self._latest[fund.id] = latest
             except Exception as exc:  # noqa: BLE001 - the list still shows the filing, without its table
                 log.warning("13F table for %s failed: %s", fund.id, _short(exc))
-                self.errors[fund.id] = _short(exc)
-                self._lasting[fund.id] = isinstance(exc, FundsUnavailable) and any(w in str(exc) for w in LASTING)
-        self.checked_at = datetime.now(UTC).isoformat(timespec="seconds")
+                with self._state_lock:
+                    self.errors[fund.id] = _short(exc)
+                    self._lasting[fund.id] = (
+                        isinstance(exc, FundsUnavailable) and any(w in str(exc) for w in LASTING)
+                    )
+        with self._state_lock:
+            self.checked_at = datetime.now(UTC).isoformat(timespec="seconds")
+        self._save_state()
         return ok
 
     def _has_previous(self, fund_id: str, period: str) -> bool:
@@ -625,7 +1176,8 @@ class Funds:
         return prev in (self.periods.get(fund_id) or {})
 
     def next_delay(self) -> int:
-        failed = any(self.errors.get(f.id) and not self._lasting.get(f.id) for f in FUNDS)
+        with self._state_lock:
+            failed = any(self.errors.get(f.id) and not self._lasting.get(f.id) for f in FUNDS)
         return RETRY_SEC if failed else check_every(self._today())
 
     # --- documents
@@ -634,12 +1186,16 @@ class Funds:
         if filing["form"] != "13F-HR/A":
             return None
         acc = filing["accession"]
-        if acc not in self._kinds:
-            kind = cover(self.edgar.fetch(ARCHIVE_URL.format(cik=int(cik), acc=acc.replace("-", ""))
-                                          + "primary_doc.xml"))["amendment_type"]
+        with self._state_lock:
+            if acc in self._kinds:
+                return self._kinds[acc]
+        kind = cover(self.edgar.fetch(ARCHIVE_URL.format(cik=int(cik), acc=acc.replace("-", ""))
+                                      + "primary_doc.xml"))["amendment_type"]
+        with self._state_lock:
             self._kinds[acc] = kind
-            self._save_json("amendments.json", dict(self._kinds))
-        return self._kinds[acc]
+            kinds_copy = dict(self._kinds)
+        self._save_json("amendments.json", kinds_copy)
+        return kind
 
     def _table(self, cik: str, filing: dict, only: tuple[str, str | None] | None = None,
                strict: bool = True) -> list[dict]:
@@ -651,19 +1207,22 @@ class Funds:
         if key in self._tables:
             self._tables.move_to_end(key)
             return self._tables[key]
-        cached = self._load_json(f"table-{key}.json")
-        if cached is None:
+        raw = self._load_json(f"table-{key}.json")
+        rows = _clean_table(raw) if raw is not None else None
+        if raw is not None and rows is None:
+            log.warning("13F table cache table-%s.json invalid; refetching", key)
+        if rows is None:
             self._failed(key)
             try:
-                cached = {"rows": self._fetch_table(cik, filing, only, strict)}
+                rows = self._fetch_table(cik, filing, only, strict)
             except Exception as exc:
                 self._remember_fail(key, exc)
                 raise
-            self._save_json(f"table-{key}.json", cached)
-        self._tables[key] = cached["rows"]
+            self._save_json(f"table-{key}.json", {"rows": rows})
+        self._tables[key] = rows
         while len(self._tables) > KEEP_TABLES:
             self._tables.popitem(last=False)
-        return cached["rows"]
+        return rows
 
     def _fetch_table(self, cik: str, filing: dict, only: tuple[str, str | None] | None = None,
                      strict: bool = True) -> list[dict]:
@@ -736,7 +1295,8 @@ class Funds:
         if budget <= 0 or self._clock() < self._figi_until:
             return
         order = sorted(holdings, key=lambda h: -max(h["value"], abs(h["change_shares"] or 0) * (_price(h) or 1)))
-        want = list(dict.fromkeys(h["cusip"] for h in order if h["cusip"] and h["cusip"] not in self._tickers))[:budget]
+        with self._state_lock:
+            want = list(dict.fromkeys(h["cusip"] for h in order if h["cusip"] and h["cusip"] not in self._tickers))[:budget]
         if want:
             try:
                 got = self.figi(want)
@@ -744,18 +1304,22 @@ class Funds:
                 log.info("OpenFIGI mapping failed: %s", _short(exc))
                 self._figi_until = self._clock() + FAIL_TTL_SEC
                 return
-            self._tickers.update({c: (t.replace("/", "-").upper() if t else None) for c, t in got.items()})
-            self._save_json("cusip_tickers.json", dict(self._tickers))
+            with self._state_lock:
+                self._tickers.update({c: (t.replace("/", "-").upper() if t else None) for c, t in got.items()})
+                tickers_copy = dict(self._tickers)
+            self._save_json("cusip_tickers.json", tickers_copy)
         if search_budget > 0:             # the refresh pass only: a page never waits on the search's pace
             self._search_foreign(order, search_budget)
 
     def _search_foreign(self, order: list[dict], budget: int) -> None:
         """#512 the unmapped foreign CINS by name (the largest first), each once, ``budget`` at most, every
         search ``SEARCH_GAP_SEC`` after the one before (across funds)."""
-        todo = [h for h in order if h["cusip"] and h["cusip"][0].isalpha() and h.get("name")
-                and h["cusip"] in self._tickers and self._tickers[h["cusip"]] is None
-                and h["cusip"] not in self._searched]
+        with self._state_lock:
+            todo = [h for h in order if h["cusip"] and h["cusip"][0].isalpha() and h.get("name")
+                    and h["cusip"] in self._tickers and self._tickers[h["cusip"]] is None
+                    and h["cusip"] not in self._searched]
         todo = list({h["cusip"]: h for h in todo}.values())[:budget]
+        changed = False
         for h in todo:
             wait = self._search_at + SEARCH_GAP_SEC - self._clock()
             if self._search_at and wait > 0:
@@ -767,81 +1331,110 @@ class Funds:
                 log.info("OpenFIGI search failed: %s", _short(exc))
                 self._figi_until = self._clock() + FAIL_TTL_SEC
                 break
-            self._searched.add(h["cusip"])
-            if ticker:
-                self._tickers[h["cusip"]] = ticker.replace("/", "-").upper()
-        if todo:
-            self._save_json("cusip_tickers.json", dict(self._tickers))
-            self._save_json("cusip_searched.json", sorted(self._searched))
+            changed = True
+            with self._state_lock:
+                self._searched.add(h["cusip"])
+                if ticker:
+                    self._tickers[h["cusip"]] = ticker.replace("/", "-").upper()
+        if changed:
+            with self._state_lock:
+                tickers_copy = dict(self._tickers)
+                searched_copy = sorted(self._searched)
+            self._save_json("cusip_tickers.json", tickers_copy)
+            self._save_json("cusip_searched.json", searched_copy)
 
     # --- answers
     def list(self) -> dict:
-        rows = []
-        for fund in FUNDS:
-            periods = self.periods.get(fund.id) or {}
-            latest = max(periods) if periods else None
-            f = _shown(periods[latest]) if latest else None
-            _, v = self._latest.get(fund.id, (None, None))
-            v = v if v and f and v["period_of_report"] == f["period"] else None
-            top_new = sorted((h for h in (v or {}).get("holdings", []) if h["change"] == "new" and _stock(h)),
-                             key=lambda h: -h["value"])[:3]
-            rows.append({"id": fund.id, "name": fund.name, "manager": fund.manager, "cik": fund.cik,
-                         "latest": {"quarter": quarter_of(date.fromisoformat(f["period"])), "period_of_report": f["period"],
-                                    "filed_at": f["filed_at"], "form": f["form"],
-                                    "count": v["count"] if v else None, "total_value": v["total_value"] if v else None,
-                                    "summary": v["summary"] if v else None,
-                                    "top_new": [{"ticker": h["ticker"], "name": h["name"], "value": h["value"]} for h in top_new]}
-                         if f else None,
-                         "next_due": next_due(self._today()).isoformat(), "error": self.errors.get(fund.id)})
-        return {"funds": rows, "checked_at": self.checked_at}
+        with self._state_lock:
+            self.sync()
+            rows = []
+            for fund in FUNDS:
+                periods = self.periods.get(fund.id) or {}
+                latest = max(periods) if periods else None
+                f = _shown(periods[latest]) if latest else None
+                _, v = self._latest.get(fund.id, (None, None))
+                v = v if v and f and v["period_of_report"] == f["period"] else None
+                top_new = sorted((h for h in (v or {}).get("holdings", []) if h["change"] == "new" and _stock(h)),
+                                 key=lambda h: -h["value"])[:3]
+                rows.append({"id": fund.id, "name": fund.name, "manager": fund.manager, "cik": fund.cik,
+                             "latest": {"quarter": quarter_of(date.fromisoformat(f["period"])),
+                                        "period_of_report": f["period"],
+                                        "filed_at": f["filed_at"], "form": f["form"],
+                                        "count": v["count"] if v else None,
+                                        "total_value": v["total_value"] if v else None,
+                                        "summary": v["summary"] if v else None,
+                                        "top_new": [{"ticker": h["ticker"], "name": h["name"], "value": h["value"]}
+                                                    for h in top_new]}
+                             if f else None,
+                             "next_due": next_due(self._today()).isoformat(),
+                             "error": self.errors.get(fund.id)})
+            return {"funds": rows, "checked_at": self.checked_at}
 
     def latest_snapshot(self, fund_id: str) -> dict:
         """Cached metadata and detail for the exact latest SEC submission set; never fetch."""
         fund = BY_ID[fund_id]
-        periods = self.periods.get(fund_id) or {}
-        snapshot = {"checked_at": self.checked_at, "failed": bool(self.errors.get(fund_id)),
-                    "filing": None, "detail": None}
-        if not periods:
+        with self._state_lock:
+            self.sync()
+            periods = self.periods.get(fund_id) or {}
+            snapshot = {"checked_at": self.checked_at, "failed": bool(self.errors.get(fund_id)),
+                        "filing": None, "detail": None}
+            if not periods:
+                return snapshot
+            period = max(periods)
+            quarter = quarter_of(date.fromisoformat(period))
+            prev_period = period_of(previous_quarter(quarter)).isoformat()
+            shown = _shown(periods[period])
+            accession = shown["accession"]
+            snapshot["filing"] = {
+                "fund_id": fund_id, "name": fund.name, "cik": fund.cik, "quarter": quarter,
+                "period_of_report": period, "filed_at": shown["filed_at"], "form": shown["form"],
+                "accession": accession, "source_url": (
+                    f"https://www.sec.gov/Archives/edgar/data/{int(fund.cik)}/"
+                    f"{accession.replace('-', '')}/{accession}-index.html"
+                ),
+            }
+            key = _view_key(fund_id, period, prev_period, periods)
+            kept_key, kept = self._latest.get(fund_id, (None, None))
+            snapshot["detail"] = self._views.get(key) or (kept if kept_key == key else None)
             return snapshot
-        period = max(periods)
-        quarter = quarter_of(date.fromisoformat(period))
-        prev_period = period_of(previous_quarter(quarter)).isoformat()
-        shown = _shown(periods[period])
-        accession = shown["accession"]
-        snapshot["filing"] = {
-            "fund_id": fund_id, "name": fund.name, "cik": fund.cik, "quarter": quarter,
-            "period_of_report": period, "filed_at": shown["filed_at"], "form": shown["form"],
-            "accession": accession, "source_url": (
-                f"https://www.sec.gov/Archives/edgar/data/{int(fund.cik)}/"
-                f"{accession.replace('-', '')}/{accession}-index.html"
-            ),
-        }
-        key = _view_key(fund_id, period, prev_period, periods)
-        kept_key, kept = self._latest.get(fund_id, (None, None))
-        snapshot["detail"] = self._views.get(key) or (kept if kept_key == key else None)
-        return snapshot
 
     def view(self, fund_id: str, quarter: str | None = None, wait: bool = False,
              map_budget: int = MAP_PER_REQUEST, search_budget: int = 0) -> dict:
         """The holdings of ``quarter`` (the latest when None) against the quarter before.
         KeyError: no such fund · ValueError: a bad quarter · NotFiled: nothing filed for it ·
         FundsBusy: another fetch is running (``wait`` False) · FundsUnavailable: SEC / the filing."""
+        return self._view(fund_id, quarter=quarter, wait=wait, map_budget=map_budget,
+                          search_budget=search_budget, sync_disk=True)
+
+    def _view(self, fund_id: str, quarter: str | None = None, wait: bool = False,
+              map_budget: int = MAP_PER_REQUEST, search_budget: int = 0, sync_disk: bool = True) -> dict:
         fund = BY_ID[fund_id]
-        periods = self.periods.get(fund.id) or {}
-        if not periods:
-            raise FundsUnavailable(self.errors.get(fund.id) or "아직 공시 목록을 받지 못했습니다")
-        period = max(periods) if quarter is None else period_of(quarter).isoformat()
-        if period not in periods:
-            raise NotFiled(f"{quarter} 공시가 없습니다")
-        q = quarter_of(date.fromisoformat(period))
-        prev_q = previous_quarter(q)
-        prev_period = period_of(prev_q).isoformat()
-        key = _view_key(fund.id, period, prev_period, periods)
-        hit = self._views.get(key)
-        if hit is not None and (hit["prev_quarter"] or prev_period not in periods):
-            self._views.move_to_end(key)
-            return hit
+        with self._state_lock:
+            if sync_disk:
+                self.sync()
+            periods = {k: list(v) for k, v in (self.periods.get(fund.id) or {}).items()}
+            if not periods:
+                raise FundsUnavailable(self.errors.get(fund.id) or "아직 공시 목록을 받지 못했습니다")
+            period = max(periods) if quarter is None else period_of(quarter).isoformat()
+            if period not in periods:
+                raise NotFiled(f"{quarter} 공시가 없습니다")
+            q = quarter_of(date.fromisoformat(period))
+            prev_q = previous_quarter(q)
+            prev_period = period_of(prev_q).isoformat()
+            key = _view_key(fund.id, period, prev_period, periods)
+            hit = self._views.get(key)
+            if hit is None:
+                kept_key, kept = self._latest.get(fund.id, (None, None))
+                if kept_key == key:
+                    hit = kept
+            if hit is not None and (hit["prev_quarter"] or prev_period not in periods):
+                self._views[key] = hit
+                self._views.move_to_end(key)
+                while len(self._views) > KEEP_VIEWS:
+                    self._views.popitem(last=False)
+                return hit
         with self._fetching(wait):
+            self._sync_aux()
             rows, reported_by = self._period_rows(fund.cik, periods[period], fund.reporters)
             prev_rows = None
             if prev_period in periods:
@@ -851,8 +1444,9 @@ class Funds:
                     log.info("13F %s %s (previous) failed: %s", fund.id, prev_q, _short(exc))
             holdings = compare(rows, prev_rows)
             self._map(holdings, map_budget, search_budget)
-        for h in holdings:
-            h["ticker"] = self._tickers.get(h["cusip"])
+        with self._state_lock:
+            for h in holdings:
+                h["ticker"] = self._tickers.get(h["cusip"])
         head, bullets = summary(fund, q, holdings)
         live = [h for h in holdings if h["change"] != "sold"]
         shown = _shown(periods[period])
@@ -864,9 +1458,10 @@ class Funds:
              "options_value": sum(h["value"] for h in live if h["put_call"]),
              "count": sum(1 for h in live if not h["put_call"]),
              "holdings": holdings, "summary": head, "bullets": bullets}
-        self._views[key] = v
-        while len(self._views) > KEEP_VIEWS:
-            self._views.popitem(last=False)
+        with self._state_lock:
+            self._views[key] = v
+            while len(self._views) > KEEP_VIEWS:
+                self._views.popitem(last=False)
         return v
 
     def changes(self, tickers: list[str]) -> dict:
@@ -874,19 +1469,21 @@ class Funds:
         keyed by the ticker as asked (BRK.B, BRK-B and FIGI's BRK/B are one share class)."""
         want = {_class_key(t): t for t in tickers}
         out: dict[str, list[dict]] = {}
-        for fund in FUNDS:
-            periods = self.periods.get(fund.id) or {}
-            _, view = self._latest.get(fund.id, (None, None))
-            if not periods or not view or view["period_of_report"] != max(periods):
-                continue
-            for h in view["holdings"]:
-                asked = want.get(_class_key(h["ticker"] or ""))
-                if (asked and _stock(h)                                     # stock positions, not options or bonds
-                        and h["change"] not in (None, "unchanged")):
-                    out.setdefault(asked, []).append(
-                        {"fund": fund.id, "name": fund.name, "quarter": view["quarter"], "change": h["change"],
-                         "change_shares": h["change_shares"], "shares": h["shares"], "weight": h["weight"]})
-        return {"items": out}
+        with self._state_lock:
+            self.sync()
+            for fund in FUNDS:
+                periods = self.periods.get(fund.id) or {}
+                _, view = self._latest.get(fund.id, (None, None))
+                if not periods or not view or view["period_of_report"] != max(periods):
+                    continue
+                for h in view["holdings"]:
+                    asked = want.get(_class_key(h["ticker"] or ""))
+                    if (asked and _stock(h)                                 # stock positions, not options or bonds
+                            and h["change"] not in (None, "unchanged")):
+                        out.setdefault(asked, []).append(
+                            {"fund": fund.id, "name": fund.name, "quarter": view["quarter"], "change": h["change"],
+                             "change_shares": h["change_shares"], "shares": h["shares"], "weight": h["weight"]})
+            return {"items": out}
 
 
 def _class_key(ticker: str) -> str:

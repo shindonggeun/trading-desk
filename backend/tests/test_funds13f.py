@@ -1,16 +1,24 @@
 """#483: well-known funds' 13F holdings - parsing, amendments, 13F-NT, the quarter-on-quarter changes,
 the deadlines, the safety limits and the API."""
 
+import asyncio
 import json
 import threading
-from datetime import date
+import time
+from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from desk import fred_credit, jobs, prewarm
 from desk import funds13f as f13
-from tests.test_api import _client
+from desk.api import create_app
+from desk.auth import Auth
+from desk.db import make_engine
+from desk.settings import Settings
+from tests.test_api import OWNER, PASSWORD, _client
 
 NS = "http://www.sec.gov/edgar/document/thirteenf/informationtable"
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -331,6 +339,7 @@ def test_a_quarter_not_filed_a_fund_never_read_or_another_fetch_running(tmp_path
     with pytest.raises(KeyError):
         funds.view("nobody")
     funds._views.clear()
+    funds._latest.clear()
     held = threading.Event()
     done = threading.Event()
 
@@ -630,3 +639,595 @@ def test_a_new_share_rule_reads_the_reporters_table_again(tmp_path, monkeypatch)
     same = _funds(pages=_oaktree_pages(), tmp_path=tmp_path)
     same.refresh()
     assert not any(u.endswith("61004.xml") for u in same.edgar.asked)                # the same rule: from disk
+
+
+# ------------------------------------------------------------------ #1422 collector -> api sync
+
+ALL_TICKERS = {
+    **TICKERS,
+    "037833100": "AAPL",
+    "H1467J104": "CB",
+    "G89479102": "TRMD",
+    "74915M100": "QVCGA",
+    "958102105": "WDC",
+    "071705107": "BLCO",
+    "78462F103": "SPY",
+    "594918104": "MSFT",
+    "67066G104": "NVDA",
+}
+
+
+def _all_funds_pages() -> dict:
+    """SEC pages for all 6 funds: Pershing & Oaktree (13F-NT), Berkshire (13F-HR/A), and 3 others."""
+    pages = _oaktree_pages()
+    pages.update({k: v for k, v in _berkshire("NEW HOLDINGS").items()
+                  if "0001067983" in k or "/1067983/" in k})
+    extra = (
+        ("0001350694", "SPDR S AND P 500 ETF", "78462F103", 10_000_000, 12_000_000),
+        ("0001423053", "MICROSOFT CORP", "594918104", 1_000_000, 1_500_000),
+        ("0001536411", "NVIDIA CORP", "67066G104", 2_000_000, 3_000_000),
+    )
+    for cik, name, cusip, q2_shares, q3_shares in extra:
+        q2_acc, q3_acc = f"{cik}-26-000002", f"{cik}-26-000003"
+        pages[SUBS(cik=cik)] = json.dumps(_subs([
+            ("13F-HR", q3_acc, "2026-11-16", "2026-09-30"),
+            ("13F-HR", q2_acc, "2026-08-14", "2026-06-30"),
+        ])).encode()
+        for acc, shares in ((q2_acc, q2_shares), (q3_acc, q3_shares)):
+            pages[_archive(cik, acc) + "index.json"] = _index("infotable.xml")
+            pages[_archive(cik, acc) + "infotable.xml"] = _table(
+                [(name, "COM", cusip, shares * 100, shares, None)]
+            )
+    return pages
+
+
+def _run_only_funds(monkeypatch) -> None:
+    real = jobs.Jobs.run_forever
+
+    async def only(self, name, step, retry, failed=None):
+        if name == "funds":
+            await real(self, name, step, retry, failed)
+            return
+        self.get(name).enabled = self.get(name).looped = True
+        await asyncio.Event().wait()
+
+    async def no_prewarm(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(jobs.Jobs, "run_forever", only)
+    monkeypatch.setattr(prewarm, "run", no_prewarm)
+
+
+def _split_app(db_url: str, role: str, **overrides):
+    return create_app(Settings(
+        database_url=db_url, role=role, fake_runs=False, fake_delay=0, macro_interval_sec=3600,
+        score_interval_sec=0, report_every_days=0, morning_brief_at="off", broker="none", **overrides,
+    ))
+
+
+def _wait_job_fresh(client: TestClient, name: str, timeout: float = 15.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = next(j for j in client.get("/api/status").json()["jobs"] if j["name"] == name)
+        if job["state"] == "fresh":
+            return job
+        if job["state"] == "error":
+            raise AssertionError(f"job {name} failed: {job}")
+        time.sleep(0.05)
+    raise AssertionError(f"job {name} did not become fresh in {timeout}s")
+
+
+def test_split_collector_and_api_share_13f_without_sec_calls(db_url, tmp_path, monkeypatch):
+    """#1422: an already-running api and a restarted api both see collector's 13F state without calling SEC."""
+    cache_dir = tmp_path / "funds13f"
+    monkeypatch.setattr(f13, "CACHE_DIR", cache_dir)
+    monkeypatch.setattr(f13, "FIGI_GAP_SEC", 0.0)
+    monkeypatch.setattr(f13, "SEARCH_GAP_SEC", 0.0)
+    _run_only_funds(monkeypatch)
+
+    class ForbiddenBaa10y:
+        async def __call__(self):
+            return None
+
+    monkeypatch.setattr(fred_credit, "Baa10y", ForbiddenBaa10y)
+
+    sec_calls_by_api: list[str] = []
+    figi_calls_by_api: list[list[str]] = []
+
+    class ForbiddenEdgar:
+        def fetch(self, url: str) -> bytes:
+            sec_calls_by_api.append(url)
+            raise AssertionError(f"api must not call SEC: {url}")
+
+        def json(self, url: str) -> dict:
+            return json.loads(self.fetch(url))
+
+    def forbidden_figi(cusips: list[str]) -> dict[str, str | None]:
+        figi_calls_by_api.append(cusips)
+        raise AssertionError(f"api must not call OpenFIGI: {cusips}")
+
+    def forbidden_search(name: str) -> str | None:
+        raise AssertionError(f"api must not call OpenFIGI search: {name}")
+
+    pages = _all_funds_pages()
+
+    # 1. Start api FIRST before collector has written anything.
+    with monkeypatch.context() as api_patch:
+        api_patch.setattr(f13, "Edgar", ForbiddenEdgar)
+        api_patch.setattr(f13, "_openfigi", forbidden_figi)
+        api_patch.setattr(f13, "_openfigi_search", forbidden_search)
+        api_app = _split_app(db_url, "api")
+
+    engine = make_engine(db_url)
+    Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+    engine.dispose()
+
+    with TestClient(api_app, base_url="https://testserver") as api_client:
+        assert api_client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204
+
+        initial = api_client.get("/api/funds").json()
+        assert [r["id"] for r in initial["funds"]] == [f.id for f in f13.FUNDS]
+        assert all(r["latest"] is None for r in initial["funds"])
+        assert api_client.get("/api/funds/pershing").status_code == 503
+        assert api_client.get("/api/funds/changes?tickers=UBER").json() == {"items": {}}
+
+        # 2. Start collector while api is still running; let its real `funds` job complete 6/6 refresh.
+        with monkeypatch.context() as col_patch:
+            col_patch.setattr(f13, "Edgar", lambda: FakeEdgar(pages))
+            col_patch.setattr(f13, "_openfigi", lambda cusips: {c: ALL_TICKERS.get(c) for c in cusips})
+            col_patch.setattr(f13, "_openfigi_search", lambda _name: None)
+            collector_app = _split_app(db_url, "collector")
+
+        with TestClient(collector_app, base_url="https://testserver") as collector_client:
+            assert collector_client.post(
+                "/api/auth/login", json={"username": OWNER, "password": PASSWORD}
+            ).status_code == 204
+            _wait_job_fresh(collector_client, "funds")
+
+        assert (cache_dir / f13.STATE_FILE).exists()
+
+        # 3. The SAME already-running api now serves all 6 funds without calling SEC or OpenFIGI.
+        listed = api_client.get("/api/funds").json()
+        assert listed["checked_at"] is not None
+        by_id = {r["id"]: r for r in listed["funds"]}
+        assert all(by_id[f.id]["latest"] is not None and by_id[f.id]["error"] is None for f in f13.FUNDS)
+        assert by_id["pershing"]["latest"]["quarter"] == "2026Q3"
+        assert by_id["pershing"]["latest"]["top_new"][0]["ticker"] == "UBER"
+        assert by_id["oaktree"]["latest"]["quarter"] == "2026Q3"
+        assert by_id["oaktree"]["latest"]["count"] == 2
+
+        pershing = api_client.get("/api/funds/pershing")
+        assert pershing.status_code == 200
+        assert pershing.json()["reported_by"]["cik"] == HOLDCO
+        assert pershing.json()["count"] == 4
+
+        oaktree = api_client.get("/api/funds/oaktree")
+        assert oaktree.status_code == 200
+        assert oaktree.json()["reported_by"]["own_rows"] is True
+        assert "Oaktree Fund Advisors" in oaktree.json()["reported_by"]["scope"]
+
+        changes = api_client.get("/api/funds/changes?tickers=UBER,NVDA")
+        assert changes.status_code == 200
+        assert changes.json()["items"]["UBER"][0]["fund"] == "pershing"
+        assert changes.json()["items"]["NVDA"][0]["fund"] == "duquesne"
+
+        # Historical quarter view reads table-*.json + cusip_tickers.json without SEC or OpenFIGI.
+        pershing_q2 = api_client.get("/api/funds/pershing?quarter=2026Q2")
+        assert pershing_q2.status_code == 200
+        assert pershing_q2.json()["quarter"] == "2026Q2"
+        assert {h["ticker"] for h in pershing_q2.json()["holdings"]} >= {"GOOG", "HLT", "CP", "BN"}
+
+        outlook = api_client.get("/api/macro/market-outlook", params={"market": "us"})
+        assert outlook.status_code == 200
+        body = outlook.json()
+        assert body["sources"]["filings"]["status"] == "available"
+        assert body["filings"][0]["holdings_status"] == "available"
+        assert body["filings"][0]["quarter"] == "2026Q3"
+
+        assert sec_calls_by_api == [] and figi_calls_by_api == []
+
+    # 4. A freshly started api process loads state.json during lifespan and answers at once.
+    with monkeypatch.context() as api2_patch:
+        api2_patch.setattr(f13, "Edgar", ForbiddenEdgar)
+        api2_patch.setattr(f13, "_openfigi", forbidden_figi)
+        api2_patch.setattr(f13, "_openfigi_search", forbidden_search)
+        api2_app = _split_app(db_url, "api")
+
+    with TestClient(api2_app, base_url="https://testserver") as api2_client:
+        assert api2_client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204
+        listed2 = api2_client.get("/api/funds").json()
+        assert all(r["latest"] is not None for r in listed2["funds"])
+        assert api2_client.get("/api/funds/oaktree").json()["reported_by"]["own_rows"] is True
+        assert api2_client.get("/api/funds/changes?tickers=UBER").json()["items"]["UBER"][0]["fund"] == "pershing"
+        assert sec_calls_by_api == [] and figi_calls_by_api == []
+
+
+def test_fake_runs_api_isolates_funds_from_host_cache_dir(db_url, tmp_path, monkeypatch):
+    """fake_runs=True must pass cache_dir=None so tests/dev are never affected by host state.json."""
+    cache_dir = tmp_path / "funds13f"
+    collector = _funds(pages=_all_funds_pages(), tmp_path=cache_dir, figi=lambda cs: {c: ALL_TICKERS.get(c) for c in cs})
+    assert collector.refresh() == len(f13.FUNDS)
+    assert (cache_dir / f13.STATE_FILE).exists()
+
+    monkeypatch.setattr(f13, "CACHE_DIR", cache_dir)
+    with _client(db_url) as client:
+        listed = client.get("/api/funds").json()
+        assert all(r["latest"] is None for r in listed["funds"])
+        assert client.get("/api/funds/pershing").status_code == 503
+        assert client.get("/api/funds/changes?tickers=UBER").json() == {"items": {}}
+
+
+def test_state_sync_tracks_updates_preserves_failures_and_guards_corrupt_or_oversized(tmp_path, monkeypatch):
+    class NeverEdgar:
+        def fetch(self, url: str) -> bytes:
+            raise AssertionError(f"api must not call SEC: {url}")
+
+        def json(self, url: str) -> dict:
+            raise AssertionError(f"api must not call SEC: {url}")
+
+    def figi_all(cusips: list[str]) -> dict[str, str | None]:
+        return {c: ALL_TICKERS.get(c) for c in cusips}
+
+    pages = _pershing_pages()
+    # Give Q2 a foreign CINS so we can verify later aux cusip_tickers.json sync on historical quarter.
+    cins_q2 = _table([
+        ("ALPHABET INC", "CAP STK CL C", "02079K107", 5_000_000_000, 20_000_000, None),
+        ("ALCON AG", "COM", "H01301128", 1_000_000_000, 10_000_000, None),
+    ])
+    pages[_archive(PSQ, Q2_ACC) + "form13fInfoTable.xml"] = cins_q2
+
+    collector = _funds(pages=pages, tmp_path=tmp_path, figi=figi_all)
+    assert collector.refresh() == len(f13.FUNDS)
+
+    api_funds = f13.Funds(
+        edgar=NeverEdgar(),
+        cache_dir=tmp_path,
+        figi=lambda cs: (_ for _ in ()).throw(AssertionError(f"unexpected figi: {cs}")),
+        search=lambda n: (_ for _ in ()).throw(AssertionError(f"unexpected search: {n}")),
+        today=lambda: date(2026, 11, 17),
+    )
+
+    assert api_funds.sync() is True
+    snap1 = api_funds.latest_snapshot("pershing")
+    assert snap1["filing"]["accession"] == Q3_NT
+    assert snap1["detail"]["count"] == 4
+    assert api_funds.view("pershing")["count"] == 4
+
+    # Stamp unchanged: sync() returns False with 0 disk reads.
+    real_read_text = Path.read_text
+    reads: list[Path] = []
+
+    def spy_read_text(self, *args, **kwargs):
+        reads.append(self)
+        return real_read_text(self, *args, **kwargs)
+
+    with monkeypatch.context() as read_patch:
+        read_patch.setattr(Path, "read_text", spy_read_text)
+        assert api_funds.sync() is False
+        assert api_funds.list()["checked_at"] == collector.checked_at
+        assert reads == []
+
+    # Collector refreshes with a new filing (amendment on Q3): api sees it immediately.
+    q3_amend = "0001172661-26-000009"
+    pages[SUBS(cik=PSQ)] = json.dumps(_subs([
+        ("13F-HR/A", q3_amend, "2026-12-01", "2026-09-30"),
+        ("13F-NT", Q3_NT, "2026-11-16", "2026-09-30"),
+        ("13F-HR", Q2_ACC, "2026-08-14", "2026-06-30"),
+    ])).encode()
+    pages[_archive(PSQ, q3_amend) + "primary_doc.xml"] = _cover(other_cik=False, amendment="RESTATEMENT")
+    pages[_archive(PSQ, q3_amend) + "index.json"] = _index("infotable.xml")
+    pages[_archive(PSQ, q3_amend) + "infotable.xml"] = _table([
+        ("NVIDIA CORP", "COM", "67066G104", 9_000_000_000, 50_000_000, None),
+    ])
+    assert collector.refresh() == len(f13.FUNDS)
+
+    assert api_funds.sync() is True
+    snap2 = api_funds.latest_snapshot("pershing")
+    assert snap2["filing"]["accession"] == q3_amend
+    assert snap2["filing"]["form"] == "13F-HR/A"
+    assert snap2["detail"]["count"] == 1
+    assert api_funds.changes(["NVDA"])["items"]["NVDA"][0]["fund"] == "pershing"
+    assert api_funds.view("pershing")["holdings"][0]["ticker"] == "NVDA"
+
+    # Collector records a failure after restart (empty memory) -> api preserves previous periods/latest & shows error.
+    refused = f13.FundsUnavailable("SEC 응답 오류(HTTP 503)")
+    restarted_collector = _funds(pages={k: refused for k in pages}, tmp_path=tmp_path)
+    assert restarted_collector.refresh() == 0
+    assert api_funds.sync() is True
+    snap_err = api_funds.latest_snapshot("pershing")
+    assert snap_err["failed"] is True
+    assert snap_err["filing"]["accession"] == q3_amend
+    assert snap_err["detail"]["count"] == 1
+    pershing_row = next(r for r in api_funds.list()["funds"] if r["id"] == "pershing")
+    assert pershing_row["latest"]["quarter"] == "2026Q3" and "503" in pershing_row["error"]
+
+    # Corrupt JSON / wrong schema / oversized state.json -> api preserves memory and ignores same broken stamp.
+    state_path = tmp_path / f13.STATE_FILE
+    valid_bytes = state_path.read_bytes()
+    good_data = json.loads(valid_bytes.decode("utf-8"))
+
+    bad_payloads = [
+        b"{not json",
+        b"\xff\xfe\xfd",
+        json.dumps([1, 2, 3]).encode("utf-8"),
+        json.dumps({**good_data, "version": 999}).encode("utf-8"),
+        json.dumps({**good_data, "version": True}).encode("utf-8"),
+        json.dumps({**good_data, "checked_at": "not-a-date"}).encode("utf-8"),
+        json.dumps({**good_data, "periods": {"unknown": {}}}).encode("utf-8"),
+        json.dumps({**good_data, "periods": {**good_data["periods"], "pershing": {"2026-09-30": []}}}).encode("utf-8"),
+        json.dumps({
+            **good_data,
+            "periods": {
+                **good_data["periods"],
+                "pershing": {"2026-09-30": [{"form": "SC 13G", "accession": Q3_NT,
+                                             "filed_at": "2026-11-16", "period": "2026-09-30"}]},
+            },
+        }).encode("utf-8"),
+    ]
+    for bad in bad_payloads:
+        state_path.write_bytes(bad)
+        assert api_funds.sync() is False
+        # Stamp recorded: repeated sync() on the same broken file does not even re-read it.
+        assert api_funds.sync() is False
+        assert api_funds.latest_snapshot("pershing")["filing"]["accession"] == q3_amend
+        assert api_funds.view("pershing")["count"] == 1
+
+    # Invalid `latest` structure rejected.
+    refreshed = _funds(pages=pages, tmp_path=tmp_path, figi=figi_all)
+    refreshed.refresh()
+    good_for_latest = json.loads(state_path.read_text(encoding="utf-8"))
+    bad_latest = {
+        **good_for_latest,
+        "latest": {
+            **good_for_latest["latest"],
+            "pershing": {
+                **good_for_latest["latest"]["pershing"],
+                "view": {**good_for_latest["latest"]["pershing"]["view"], "count": True},
+            },
+        },
+    }
+    state_path.write_text(json.dumps(bad_latest), encoding="utf-8")
+    assert api_funds.sync() is False
+    assert api_funds.view("pershing")["count"] == 1
+
+    # OSError during sync() does not cache the stamp so the next call retries and succeeds.
+    state_path.write_bytes(valid_bytes)
+
+    def fail_read(self, *args, **kwargs):
+        if self == state_path:
+            raise PermissionError("busy")
+        return real_read_text(self, *args, **kwargs)
+
+    with monkeypatch.context() as err_patch:
+        err_patch.setattr(Path, "read_text", fail_read)
+        assert api_funds.sync() is False
+    assert api_funds.sync() is True
+
+    # Oversized state.json refused before reading.
+    with monkeypatch.context() as cap_patch:
+        cap_patch.setattr(f13, "STATE_MAX_BYTES", 32)
+        state_path.write_bytes(valid_bytes)
+        assert api_funds.sync() is False
+        assert api_funds.view("pershing")["count"] == 1
+
+    # Aux cusip_tickers.json update reaches api on historical quarter view (?quarter=2026Q2).
+    tickers_file = tmp_path / "cusip_tickers.json"
+    tickers_map = json.loads(tickers_file.read_text(encoding="utf-8"))
+    tickers_map["H01301128"] = "ALC"
+    tickers_file.write_text(json.dumps(tickers_map), encoding="utf-8")
+    # Ensure mtime/size changes reliably.
+    q2_view = api_funds.view("pershing", "2026Q2")
+    assert {h["cusip"]: h["ticker"] for h in q2_view["holdings"]}["H01301128"] == "ALC"
+
+
+def test_sync_skips_own_rows_cached_latest_when_share_rule_changes(tmp_path, monkeypatch):
+    collector = _funds(pages=_oaktree_pages(), tmp_path=tmp_path, figi=lambda cs: {c: ALL_TICKERS.get(c) for c in cs})
+    assert collector.refresh() == len(f13.FUNDS)
+
+    monkeypatch.setattr(f13, "SHARE_RULE", f13.SHARE_RULE + 1)
+    api_funds = _funds(pages=_oaktree_pages(), tmp_path=tmp_path)
+    assert api_funds.sync() is True
+    # Pershing (own_rows=False) keeps its cached latest; Oaktree (own_rows=True) drops stale latest and re-reads.
+    assert "pershing" in api_funds._latest
+    assert "oaktree" not in api_funds._latest
+    assert api_funds.view("oaktree")["count"] == 2
+    assert any(u.endswith("61004.xml") for u in api_funds.edgar.asked)
+
+
+def test_save_json_cleans_up_temp_file_on_replace_error(tmp_path, monkeypatch):
+    funds = _funds(tmp_path=tmp_path)
+
+    def fail_replace(self, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    funds._save_json("amendments.json", {"a": "RESTATEMENT"})
+    assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_sync_rejects_malformed_view_holdings_tz_and_pre1990_periods_without_500(db_url, tmp_path, monkeypatch):
+    cache_dir = tmp_path / "funds13f"
+    collector = _funds(pages=_oaktree_pages(), tmp_path=cache_dir, figi=lambda cs: {c: ALL_TICKERS.get(c) for c in cs})
+    assert collector.refresh() == len(f13.FUNDS)
+
+    state_path = cache_dir / f13.STATE_FILE
+    good = json.loads(state_path.read_text(encoding="utf-8"))
+    pershing_entry = good["latest"]["pershing"]
+    pershing_view = pershing_entry["view"]
+    oaktree_entry = good["latest"]["oaktree"]
+    oaktree_view = oaktree_entry["view"]
+    valid_holding = pershing_view["holdings"][0]
+
+    bad_states = [
+        # Missing required view fields (name / reported_by / invalid bullets)
+        {
+            **good,
+            "latest": {**good["latest"], "pershing": {**pershing_entry, "view": {k: v for k, v in pershing_view.items() if k != "name"}}},
+        },
+        {
+            **good,
+            "latest": {**good["latest"], "pershing": {**pershing_entry, "view": {k: v for k, v in pershing_view.items() if k != "reported_by"}}},
+        },
+        {
+            **good,
+            "latest": {**good["latest"], "pershing": {**pershing_entry, "view": {**pershing_view, "bullets": [123]}}},
+        },
+        # Invalid reported_by
+        {
+            **good,
+            "latest": {**good["latest"], "oaktree": {**oaktree_entry, "view": {**oaktree_view, "reported_by": {**oaktree_view["reported_by"], "cik": "bad"}}}},
+        },
+        # Invalid holdings elements: missing key, non-str ticker, NaN value
+        {
+            **good,
+            "latest": {**good["latest"], "pershing": {**pershing_entry, "view": {**pershing_view, "holdings": [{k: v for k, v in valid_holding.items() if k != "cusip"}]}}},
+        },
+        {
+            **good,
+            "latest": {**good["latest"], "pershing": {**pershing_entry, "view": {**pershing_view, "holdings": [{**valid_holding, "ticker": 123}]}}},
+        },
+        {
+            **good,
+            "latest": {**good["latest"], "pershing": {**pershing_entry, "view": {**pershing_view, "holdings": [{**valid_holding, "value": float("nan")}]}}},
+        },
+        # Naive checked_at (without tzinfo)
+        {**good, "checked_at": "2026-11-17T00:00:00"},
+        # Pre-1990 period_key (1990-03-31 -> previous quarter 1989Q4 < 1990)
+        {
+            **good,
+            "periods": {
+                **good["periods"],
+                "pershing": {
+                    "1990-03-31": [{"form": "13F-HR", "accession": Q2_ACC, "filed_at": "1990-05-15", "period": "1990-03-31"}],
+                },
+            },
+            "latest": {},
+        },
+    ]
+
+    api_funds = _funds(tmp_path=cache_dir)
+    assert api_funds.sync() is True
+    assert api_funds.view("pershing")["count"] == 4
+
+    for payload in bad_states:
+        state_path.write_text(json.dumps(payload), encoding="utf-8")
+        assert api_funds.sync() is False
+        assert api_funds.view("pershing")["count"] == 4
+
+    # API routes never 500 when state.json is malformed (both over empty state and existing state).
+    monkeypatch.setattr(f13, "CACHE_DIR", cache_dir)
+    _run_only_funds(monkeypatch)
+    state_path.write_text(json.dumps(bad_states[6]), encoding="utf-8")
+    app = _split_app(db_url, "api")
+    engine = make_engine(db_url)
+    Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+    engine.dispose()
+    with TestClient(app, base_url="https://testserver") as client:
+        assert client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204
+        listed = client.get("/api/funds")
+        assert listed.status_code == 200 and all(r["latest"] is None for r in listed.json()["funds"])
+        changes = client.get("/api/funds/changes?tickers=UBER")
+        assert changes.status_code == 200 and changes.json() == {"items": {}}
+        assert client.get("/api/funds/pershing").status_code == 503
+
+
+def test_view_recovers_from_latest_after_keep_views_eviction_without_sec(tmp_path):
+    collector = _funds(pages=_oaktree_pages(), tmp_path=tmp_path, figi=lambda cs: {c: ALL_TICKERS.get(c) for c in cs})
+    assert collector.refresh() == len(f13.FUNDS)
+
+    class ForbiddenEdgar:
+        def fetch(self, url: str) -> bytes:
+            raise AssertionError(f"api must not call SEC: {url}")
+
+        def json(self, url: str) -> dict:
+            raise AssertionError(f"api must not call SEC: {url}")
+
+    api_funds = f13.Funds(edgar=ForbiddenEdgar(), cache_dir=tmp_path, today=lambda: date(2026, 11, 17))
+    assert api_funds.sync() is True
+
+    # Simulate KEEP_VIEWS eviction by filling _views with dummy historical entries beyond KEEP_VIEWS.
+    for i in range(f13.KEEP_VIEWS + 2):
+        api_funds._views[("dummy", f"2020-0{(i % 9) + 1}-30", (f"acc{i}",), ())] = {"prev_quarter": "2020Q1"}
+        while len(api_funds._views) > f13.KEEP_VIEWS:
+            api_funds._views.popitem(last=False)
+
+    pershing_key = api_funds._latest["pershing"][0]
+    oaktree_key = api_funds._latest["oaktree"][0]
+    assert pershing_key not in api_funds._views and oaktree_key not in api_funds._views
+
+    assert api_funds.view("pershing")["count"] == 4
+    assert api_funds.view("oaktree")["count"] == 2
+    assert pershing_key in api_funds._views and oaktree_key in api_funds._views
+    assert len(api_funds._views) <= f13.KEEP_VIEWS
+
+
+def test_corrupt_or_oversized_table_cache_is_rejected_and_refetched(tmp_path, monkeypatch):
+    pages = _pershing_pages()
+    funds = _funds(pages=pages, tmp_path=tmp_path)
+    assert funds.refresh() == len(f13.FUNDS)
+
+    table_path = tmp_path / f"table-{Q2_ACC}.json"
+    assert table_path.exists()
+
+    for bad in ("{}", json.dumps({"rows": [{"name": "MISSING_KEYS"}]}), json.dumps({"rows": "not-a-list"})):
+        table_path.write_text(bad, encoding="utf-8")
+        reader = _funds(pages=pages, tmp_path=tmp_path)
+        reader.periods = dict(funds.periods)
+        asked_before = len(reader.edgar.asked)
+        v = reader.view("pershing", "2026Q2")
+        assert v["count"] == 4
+        assert len(reader.edgar.asked) > asked_before
+        assert json.loads(table_path.read_text(encoding="utf-8"))["rows"]
+
+    # Oversized table cache (> STATE_MAX_BYTES) is skipped unread and safely refetched.
+    with monkeypatch.context() as cap_patch:
+        cap_patch.setattr(f13, "STATE_MAX_BYTES", 32)
+        reader2 = _funds(pages=pages, tmp_path=tmp_path)
+        reader2.periods = dict(funds.periods)
+        v2 = reader2.view("pershing", "2026Q2")
+        assert v2["count"] == 4
+        assert any(Q2_ACC.replace("-", "") in url for url in reader2.edgar.asked)
+
+
+def test_save_state_failure_sets_saved_false_and_marks_funds_job_error(db_url, tmp_path, monkeypatch):
+    cache_dir = tmp_path / "funds13f"
+    cache_dir.mkdir(parents=True)
+    # Blocking state.json path with a directory makes replace() raise OSError.
+    (cache_dir / f13.STATE_FILE).mkdir()
+
+    funds = _funds(pages=_all_funds_pages(), tmp_path=cache_dir, figi=lambda cs: {c: ALL_TICKERS.get(c) for c in cs})
+    assert funds.refresh() == len(f13.FUNDS)
+    assert funds.saved is False
+
+    none_funds = _funds(pages=_all_funds_pages(), tmp_path=None)
+    assert none_funds.refresh() == len(f13.FUNDS)
+    assert none_funds.saved is True
+
+    monkeypatch.setattr(f13, "CACHE_DIR", cache_dir)
+    monkeypatch.setattr(f13, "FIGI_GAP_SEC", 0.0)
+    monkeypatch.setattr(f13, "SEARCH_GAP_SEC", 0.0)
+    _run_only_funds(monkeypatch)
+
+    with monkeypatch.context() as col_patch:
+        col_patch.setattr(f13, "Edgar", lambda: FakeEdgar(_all_funds_pages()))
+        col_patch.setattr(f13, "_openfigi", lambda cusips: {c: ALL_TICKERS.get(c) for c in cusips})
+        col_patch.setattr(f13, "_openfigi_search", lambda _name: None)
+        api_app = _split_app(db_url, "api")
+        collector_app = _split_app(db_url, "collector")
+
+    engine = make_engine(db_url)
+    Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+    engine.dispose()
+
+    with TestClient(api_app, base_url="https://testserver"), \
+            TestClient(collector_app, base_url="https://testserver") as collector_client:
+        assert collector_client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204
+        deadline = time.monotonic() + 15.0
+        job = None
+        while time.monotonic() < deadline:
+            job = next(j for j in collector_client.get("/api/status").json()["jobs"] if j["name"] == "funds")
+            if job["runs"] >= 1 and job["state"] == "error":
+                break
+            time.sleep(0.05)
+        assert job is not None and job["state"] == "error"
+        assert job["last_error"] == "snapshot not saved"

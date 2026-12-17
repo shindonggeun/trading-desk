@@ -990,7 +990,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     # #330: rate / dollar regime and its tips (^IRX ^TNX DX-Y.NYB QQQ, cached 3 h)
     tip_cache = tips.Cache(fetcher=lambda symbols: risk_regime.fetch(symbols, candles=prices._yahoo_candles,
                                                                      count=tips.HISTORY_BARS))
-    funds = funds13f.Funds()   # #483 the well-known funds' 13F holdings (SEC EDGAR), refreshed by refresh_funds
+    # #483 the well-known funds' 13F holdings (SEC EDGAR), refreshed by refresh_funds (shared via CACHE_DIR)
+    funds = funds13f.Funds(cache_dir=None if settings.fake_runs else funds13f.CACHE_DIR)
     market_outlook_reader = market_outlook_service if market_outlook_service is not None else market_outlook.MarketOutlook(
         candles=None if settings.fake_runs else getattr(prices, "candles", None),
         filing=None if settings.fake_runs else partial(market_outlook_sources.read_duquesne, funds),
@@ -1476,6 +1477,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             # #483: the funds' filings every few hours around the 45-day deadline, else daily
             ok = await asyncio.to_thread(funds.refresh)
             log.info("13F: %d/%d fund(s) refreshed", ok, len(funds13f.FUNDS))
+            if not funds.saved:
+                jobs.mark_error("funds", "snapshot not saved")
             return funds.next_delay()
 
         report_failures = {"n": 0}
@@ -1805,6 +1808,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                         log.info("%s: last saved snapshot loaded", what)
                 except Exception:
                     log.exception("%s: saved snapshot not loaded", what)
+            try:
+                if await asyncio.to_thread(funds.sync):
+                    log.info("13F: saved snapshot loaded")
+            except Exception:
+                log.exception("13F: saved snapshot not loaded")
         # read before the first request, as the loads above (a failure never stops the start: the job's first
         # pass reads again and shows what is still wrong on its line)
         if followed:
@@ -3889,7 +3897,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     async def funds_list():
         """#483 the well-known funds: each one's latest 13F (quarter, period of report, filed date,
         count, total value, the largest new buys) and the next deadline."""
-        return funds.list()
+        return await asyncio.to_thread(funds.list)
 
     @app.get("/api/funds/changes")
     async def funds_changes(tickers: str):
@@ -3900,7 +3908,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 raise ValueError(f"between 1 and {FUNDS_TICKERS_MAX} tickers")
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-        return funds.changes(names)
+        return await asyncio.to_thread(funds.changes, names)
 
     @app.get("/api/funds/{fund_id}")
     async def fund_view(fund_id: str, quarter: str | None = None):

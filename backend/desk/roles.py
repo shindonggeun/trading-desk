@@ -29,7 +29,9 @@ process's memory:
 
 Read back from the database instead where they are not made (#1005): the earnings ``want`` set (the collector's
 earnings pass reads every account's favorites itself) and ``calibration.TABLE``'s live record (the analyst's
-scoring sets it, the api's ``calibration_live`` job reads the scored runs back for the playbooks).
+scoring sets it, the api's ``calibration_live`` job reads the scored runs back for the playbooks). 13F institutional
+holdings (``funds``, collector) share ``state.json`` and table/ticker caches through ``funds13f.CACHE_DIR`` on
+the shared volume, which the api syncs on startup and reads (#1422).
 
 A run's events already cross processes on PostgreSQL (desk.run_events: ``pg_notify`` on write, the ``run_events``
 job listens where the streams are served), and runs from the api to the analyst (desk.run_queue).

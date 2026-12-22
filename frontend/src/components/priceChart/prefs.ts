@@ -24,9 +24,11 @@ export const INTERVALS: { iv: Interval; label: string; count: number }[] = [
 export const ALERT_INTERVALS: Record<LineAlertInterval, { iv: LineAlertInterval; label: string; count: number }> = {
   // Read the whole bounded source window before deciding whether an older alert has its candle.
   "10m": { iv: "10m", label: "10분", count: 820 },
+  "30m": { iv: "30m", label: "30분", count: 820 },
   "120m": { iv: "120m", label: "2시간", count: 820 },
 };
-export const CONFIG = Object.fromEntries([...INTERVALS, ...Object.values(ALERT_INTERVALS)].map(i => [i.iv, i])) as
+// 30분은 양쪽에 있다 — 여기서는 일반 차트의 값을 쓰고, 알림 봉은 barsWanted 가 고른다
+export const CONFIG = Object.fromEntries([...Object.values(ALERT_INTERVALS), ...INTERVALS].map(i => [i.iv, i])) as
   Record<Interval, (typeof INTERVALS)[number]>;
 // #206 왼쪽 끝까지 끌면 과거 봉을 두 배씩 더 받는다 — 백엔드 최대(prices.MAX_COUNT)까지.
 export const MAX_BARS = 2000;
@@ -84,7 +86,8 @@ export function loadPrefs(): { interval: Interval; show: Show; preset: Preset; c
 export const candleIndicators = (show: Pick<Show, "rsi" | "stoch" | "bb">): string[] =>
   [...(show.rsi ? ["rsi"] : []), ...(show.stoch ? ["stoch"] : []), ...(show.bb ? ["bb20"] : [])];
 /** 받을 봉 수 — 과거 봉을 더 받을 때마다(times) 두 배씩, 백엔드 최대까지 */
-export const barsWanted = (interval: Interval, times: number) => Math.min(CONFIG[interval].count * times, MAX_BARS);
+export const barsWanted = (interval: Interval, times: number, alertFrame = false) =>
+  Math.min((alertFrame ? ALERT_INTERVALS[interval as LineAlertInterval] : CONFIG[interval]).count * times, MAX_BARS);
 /** 지지 · 저항 계열(선 · 매물대 · 패턴 · 피보나치) 중 하나라도 켰다 */
 export const srWanted = (show: Show) => show.sr || show.trend || show.pattern || show.fib || show.vp;
 /** 지금 레벨(/api/levels) 요청 — #466 갭 상자도 지금 레벨 응답의 gaps 를 쓴다 */
@@ -92,7 +95,7 @@ export const levelsWanted = (show: Show, mode: "plan" | "now") => (srWanted(show
 /** #612 평행 채널 · 짧은 추세선(/api/lines) 요청 — 알림 봉(확정 봉) 차트는 다른 봉 경로라 받지 않는다 */
 export const linesWanted = (show: Show, interval: Interval, alertFrame: boolean) =>
   !alertFrame && (show.chan || show.ltrend || (show.long && interval === "1d")) && isLineTf(interval);
-/** 주소의 interval= 이 고를 수 있는 봉 주기면 그것(알림 봉 주기 10m · 120m 는 빼고) — ChartView 와 미리 받기가 같이 쓴다 */
+/** 주소의 interval= 이 고를 수 있는 봉 주기면 그것(알림에만 있는 봉 주기 10m · 120m 는 빼고) — ChartView 와 미리 받기가 같이 쓴다 */
 export const askedInterval = (raw: string | null): Interval | undefined => INTERVALS.find((i) => i.iv === raw)?.iv;
 /** 차트 읽기 칸 기억에 주소의 read=1(readOpen)을 얹는다 — useReadingState 와 미리 받기가 같이 쓴다 */
 export const startReadPrefs = <P extends { on: boolean }>(p: P, readOpen: boolean): P => (readOpen ? { ...p, on: true } : p);

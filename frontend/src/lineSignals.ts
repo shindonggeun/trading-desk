@@ -12,7 +12,7 @@ export const LINE_EVENT_NOTE: Record<LineWatchEvent, string> = {
   long: "일봉: 몇 달 이어 온 장기 지지 · 저항선을 시험하거나 종가 이틀로 넘었을 때(일봉 마감 뒤)",
 };
 /** 짧은 봉 — 잡음이 많아 자주 틀린다고 적는 시간봉 */
-export const SHORT_TFS = new Set(["5m", "10m", "15m", "60m", "120m"]);
+export const SHORT_TFS = new Set(["5m", "10m", "15m", "30m", "60m", "120m"]);
 
 /** 시각(UTC ISO 또는 ms)을 한국 시각 HH:MM 으로 */
 export function kstHhmm(at: string | number): string {

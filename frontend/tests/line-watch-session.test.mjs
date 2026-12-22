@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createLineFeedCache } from "../src/lineFeedReuse.ts";
-import { chartFallbackHref, chartHref, chartLineAlert, signalDateTime, signalTime } from "../src/lineWatchNavigation.ts";
+import { chartFallbackHref, chartFallbackLabel, chartHref, chartLineAlert, signalDateTime, signalTime } from "../src/lineWatchNavigation.ts";
 
 test("account scopes share only their own feed requests and cached results", async () => {
   const owner = createLineFeedCache();
@@ -45,7 +45,7 @@ test("last subscriber aborts the request and a late completion cannot seed the c
 });
 
 test("navigation keeps the original timeframe and never puts the private line price in the URL", () => {
-  for (const [timeframe, fallback] of [["10m", "5m"], ["120m", "60m"], ["1w", null]]) {
+  for (const [timeframe, fallback] of [["10m", "5m"], ["30m", "30m"], ["120m", "60m"], ["1w", null]]) {
     const href = chartHref({ ticker: "NQ=F", timeframe, line_price: 21430 }, "opaque-selector");
     const query = new URLSearchParams(href.split("?")[1]);
     assert.equal(query.get("t"), "NQ=F");
@@ -79,6 +79,19 @@ test("external alert selectors stay attached to the exact signal across an expli
     assert.equal(chartLineAlert(query).signalId, null);
   }
   assert.equal(chartLineAlert(new URLSearchParams("t=NQ%3DF&iv=60m")), null);
+});
+
+test("#1430 a 30-minute alert tells its confirmed bars from the ordinary chart of the same frame", () => {
+  const alert = chartLineAlert(new URLSearchParams("t=SOXL&iv=30m&signal_tf=30m&signal_id=7"));
+  assert.deepEqual([alert.exact, alert.signalId], [true, 7]);
+  const href = chartFallbackHref("SOXL", alert);
+  assert.equal(href, "#/charts?t=SOXL&iv=30m&signal_tf=30m&signal_id=7&signal_bars=chart");
+  assert.match(chartFallbackLabel("30m"), /^30분봉 차트 · .*일반 30분봉으로/);
+  assert.match(chartFallbackLabel("120m"), /^2시간봉 차트 · .* 1시간봉으로/);
+  // the marker means nothing where the two frames differ, and a plain 30-minute chart is no alert
+  assert.equal(chartLineAlert(new URLSearchParams("iv=120m&signal_tf=120m&signal_bars=chart")).exact, true);
+  assert.equal(chartLineAlert(new URLSearchParams("t=SOXL&iv=30m")), null);
+  assert.equal(signalTime({ at: "2026-11-24T06:00:00Z", timeframe: "30m" }), Date.parse("2026-11-24T06:30:00Z"));
 });
 
 test("recorded_at controls signal order and accessible time while legacy intraday rows retain candle-end time", () => {

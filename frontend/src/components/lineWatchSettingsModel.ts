@@ -2,8 +2,12 @@ import type { LineWatch, LineWatchRule, LineWatchSupport, LineWatchChannels, Not
 
 export interface AutoWatchView {
   on: boolean; available: boolean; always: string[]; held: string[]; note: string | null;
-  timeframes: string[]; events: string[];
+  timeframes: string[]; events: string[];           // 보유 종목
+  alwaysTimeframes: string[]; alwaysEvents: string[];   // 항상 보는 종목(NQ=F)
 }
+
+const chosen = (events: Partial<Record<string, boolean>> | undefined) =>
+  Object.entries(events ?? {}).filter(([, value]) => value).map(([event]) => event);
 
 /** #1284 자동으로 보는 종목(NQ=F · 보유 종목)을 보여 줄 모양. 예전 서버(auto 없음)면 null. */
 export function autoWatch(watch: Pick<LineWatch, "enabled" | "holdings" | "auto">): AutoWatchView | null {
@@ -11,13 +15,16 @@ export function autoWatch(watch: Pick<LineWatch, "enabled" | "holdings" | "auto"
   if (!auto) return null;
   const on = watch.holdings !== false;
   const held = on && auto.holdings_available ? auto.held : [];
+  // #1429 전 서버는 보유 종목도 NQ=F 와 같은 값을 썼다
+  const timeframes = auto.held_timeframes ?? auto.timeframes ?? [];
+  const events = chosen(auto.held_events ?? auto.events);
   const note = !auto.holdings_available ? "보호 모드에서는 보유 종목을 읽지 않아요."
     : !on ? null
     : !watch.enabled ? "선 알림을 켜면 보유 종목을 읽어 와요."
-    : held.length === 0 ? "아직 읽어 온 보유 종목이 없어요. 몇 분 안에 다시 읽어요." : null;
-  const events = Object.entries(auto.events ?? {}).filter(([, value]) => value).map(([event]) => event);
-  return { on, available: auto.holdings_available, always: auto.always, held, note,
-    timeframes: auto.timeframes ?? [], events };
+    : timeframes.length > 0 && events.length === 0 ? "보유 종목에 쓰는 알림 유형(닿음 · 돌파·이탈 · 되돌림)이 모두 꺼져 있어 알리지 않아요."
+    : held.length === 0 ? "아직 읽어 온 보유 종목이 없거나 규칙으로 모두 꺼 두었어요. 몇 분마다 다시 읽어요." : null;
+  return { on, available: auto.holdings_available, always: auto.always, held, note, timeframes, events,
+    alwaysTimeframes: auto.timeframes ?? [], alwaysEvents: chosen(auto.events) };
 }
 
 /** Seed an editable copy. Common settings remain on the server until a save explicitly switches modes. */

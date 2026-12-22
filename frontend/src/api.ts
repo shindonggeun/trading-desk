@@ -230,7 +230,7 @@ export interface Me {
 
 /** 봉 주기(backend desk/prices.py INTERVALS). 대소문자 구분: 1m = 1분, 1M = 월봉. */
 export type CandleInterval = "1m" | "5m" | "15m" | "30m" | "60m" | "120m" | "240m" | "1d" | "1w" | "1M" | "1y";
-export type LineAlertInterval = "10m" | "120m";
+export type LineAlertInterval = "10m" | "30m" | "120m";
 
 /** GET /api/candles — 봉은 오래된 것부터, at 은 봉 시작 시각(UTC ISO). */
 export interface Candles {
@@ -959,8 +959,8 @@ export interface LineSignal {
   signal_id?: number;         // current account's persistent exact-chart reference
   trade_date: string;        // KST 날짜
   ticker: string;
-  timeframe: string;         // 5m · 15m · 60m · 120m · 240m
-  event: LineWatchEvent;
+  timeframe: string;         // 5m · 10m · 15m · 30m · 60m · 120m · 240m · 1d · 1w
+  event: string;             // LineWatchEvent 또는 이 화면이 아직 모르는 새 종류
   rule: string;
   line_id: string;
   at: string;                // 판정한 봉의 시작(ISO)
@@ -995,8 +995,11 @@ export interface LineWatchAuto {
   always: string[];               // 설정에 없는 NQ=F(설정에 적었으면 설정을 따르므로 빈다)
   held: string[];
   holdings_available: boolean;    // 보호 모드면 false
-  timeframes?: string[];          // 자동 종목이 쓰는 시간봉 · 이벤트(종목별 규칙 모드면 1시간봉 닿음만)
+  timeframes?: string[];          // NQ=F 가 쓰는 시간봉 · 이벤트(종목별 규칙 모드면 1시간봉 닿음만)
   events?: Partial<Record<LineWatchEvent, boolean>>;
+  /** #1429 따로 규칙이 없는 보유 종목이 쓰는 시간봉 · 이벤트(주인에게만). 예전 서버는 보내지 않고 위 값을 같이 썼다. */
+  held_timeframes?: string[];
+  held_events?: Partial<Record<LineWatchEvent, boolean>>;
 }
 
 /** rules 생략은 유지, 배열은 전체 교체, null은 보존한 공통 모드로 돌아간다. */

@@ -19,6 +19,7 @@ try {
       page.getByRole("group", { name: "봉 주기", exact: true }).getByRole("button", { name, exact: true, pressed });
     let account = "owner";
     let twoHourSupply = true;
+    let halfHourSupply = true;
     let releaseReply;
     let beginReply;
     const replyStarted = new Promise(resolve => { beginReply = resolve; });
@@ -38,7 +39,7 @@ try {
       if (pathname === "/api/notify/line-watch" && searchParams.has("signal_id")) {
         const id = searchParams.get("signal_id");
         const signal = account === "owner" && id !== "4" ? {
-          ticker: "SOXL", timeframe: id === "1" ? "10m" : "120m", at, line_price: 185,
+          ticker: "SOXL", timeframe: id === "1" ? "10m" : id === "6" ? "30m" : "120m", at, line_price: 185,
         } : null;
         if (id === "5" && account === "owner") {
           beginReply();
@@ -67,6 +68,7 @@ try {
           bars = Array.from({ length: 330 }, (_, index) =>
             candle(new Date(Date.parse(at) + index * 600_000).toISOString())).slice(-count);
         } else if (exact && frame === "120m" && !twoHourSupply) bars = [];
+        else if (exact && frame === "30m" && !halfHourSupply) bars = [];
         return route.fulfill({ json: { ticker, interval: frame, source: "mock", fetched_at: at, bars } });
       }
       if (pathname === "/api/candles/live") {
@@ -114,6 +116,32 @@ try {
     await page.getByRole("img", { name: /SOXL 일봉 가격 차트/ }).waitFor();
     assert.equal(await frameButton("2시간").count(), 0);
     assert.equal(await page.getByText(/알림 당시 선 가격 185/).count(), 0);
+
+    // #1430 30m is an ordinary frame too: the alert reads the confirmed bars, its fallback the ordinary ones
+    await page.goto(base + exactHref("30m", 6));
+    await page.getByRole("img", { name: /SOXL 30분봉 가격 차트.*마지막 종가/ }).waitFor();
+    await page.getByText(/^30분봉 선 알림 · 알림 당시 선 가격 185/).waitFor();
+    assert.equal(await frameButton("30분").count(), 1);
+    assert.ok(requests.some(r => r.frame === "30m" && r.exact && r.count >= 400));
+    assert.equal(requests.some(r => r.frame === "30m" && (r.live || !r.exact)), false);
+    assert.equal(await page.getByText(/30분봉 공급을 확인할 수 없습니다/).count(), 0);
+    halfHourSupply = false;
+    await page.reload();
+    await page.getByText(/30분봉 공급을 확인할 수 없습니다/).waitFor();
+    assert.equal(requests.some(r => r.frame === "30m" && r.live), false);
+    const ordinaryLive = page.waitForRequest(request => /\/api\/candles\/live\?.*interval=30m/.test(request.url()));
+    await page.getByRole("link", { name: "일반 30분봉으로 보기", exact: true }).click();
+    await ordinaryLive;   // the ordinary bars run live, the confirmed ones never do
+    await page.getByText(/30분봉 선 알림 · 일반 30분봉 대체 차트 · 알림 당시 선 가격 185/).waitFor();
+    await page.getByRole("img", { name: /SOXL 30분봉 가격 차트.*마지막 종가/ }).waitFor();
+    assert.ok(requests.some(r => r.frame === "30m" && !r.exact && !r.live && r.count === 300));
+    await page.getByRole("link", { name: "확정 30분봉으로 보기", exact: true }).click();
+    await page.getByText(/30분봉 공급을 확인할 수 없습니다/).waitFor();
+    await frameButton("일").click();
+    await page.waitForURL(url => url.hash === "#/charts?t=SOXL&iv=1d");
+    await frameButton("30분").click();
+    await page.waitForURL(url => url.hash === "#/charts?t=SOXL&iv=30m");
+    assert.equal(await page.getByText(/선 알림/).count(), 0);
 
     await page.goto(base + "/#/charts?t=SOXL&iv=5m&signal_tf=10m");
     await page.getByText(/10분봉 선 알림 · 5분봉 대체 차트 · 알림 당시 선 가격을 확인할 수 없습니다/).waitFor();

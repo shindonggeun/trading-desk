@@ -12,6 +12,7 @@ commerce-foundry 의 구성을 이 저장소 규모(1인, Python 백엔드 하�
 | `/issue` | 한국어 템플릿으로 이슈를 쓰고 `gh issue create` 로 등록 | 메인 세션 |
 | `/issue-start <번호>` | 이슈를 읽어 브랜치(또는 워크트리)를 `origin/develop` 에서 `--no-track` 으로 따고 작업 계획을 낸다 | `git-ops` 포크 |
 | `/pr 검증: ...` | 템플릿을 채워 develop 대상 PR 을 만든다. 검증 결과가 인자에 없으면 만들지 않는다 | `git-ops` 포크 |
+| `/cloud-supervisor` | Claude Code 클라우드 세션(S1~S10)에 이슈를 맡긴다 — 1분 PR 점검 · rebase 머지, 5분 배정. 사용자가 부를 때만 돈다. Claude Code 전용(생성본 없음) | 메인 세션(감독) |
 
 ## 에이전트
 

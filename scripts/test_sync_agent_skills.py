@@ -16,6 +16,14 @@ sync = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(sync)
 
 
+class ClaudeOnlySkillTest(unittest.TestCase):
+    def test_claude_only_skill_is_not_generated(self):
+        expected = sync.expected_files(sync.load_codex_profiles(sync.CODEX_MODEL_CONFIG))
+        for name in sync.CLAUDE_ONLY_SKILLS:
+            self.assertTrue((sync.ROOT / ".claude/skills" / name / "SKILL.md").is_file())
+            self.assertNotIn(sync.ROOT / ".agents/skills" / name / "SKILL.md", expected)
+
+
 class AdaptTest(unittest.TestCase):
     def test_skill_calls_become_codex_calls(self):
         self.assertEqual(sync.adapt("`/issue-start 2` · (/pr, base) · `/orchestrator`"),

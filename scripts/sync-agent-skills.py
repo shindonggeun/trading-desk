@@ -25,6 +25,9 @@ ANTIGRAVITY_SUBAGENT_MODELS = {"inherit", "flash", "pro"}
 # 도구 전용으로 직접 관리하며 Claude 원본이 없는 스킬 이름.
 STANDALONE_SKILLS = {"codex-team", "cloud-supervisor", "agy-cloud-supervisor"}
 SKILL_NAMES = ("orchestrator", "issue-start", "issue", "pr")
+# Claude Code 전용이라 생성본을 만들지 않는 스킬(클라우드 세션 · CronCreate 에 의존).
+# 같은 이름의 .agents/skills/cloud-supervisor 는 Codex 전용 원본이다.
+CLAUDE_ONLY_SKILLS = {"cloud-supervisor"}
 SYNC_COMMAND = "python -X utf8 scripts/sync-agent-skills.py --write"
 GENERATED_NOTE = "scripts/sync-agent-skills.py 가 Claude 원본에서 생성한다. 직접 고치지 않는다."
 
@@ -413,7 +416,8 @@ def gemini_md_content(agy_profiles):
 def expected_files(profiles, agy_profiles=None):
     if agy_profiles is None:
         agy_profiles = load_antigravity_profiles(ANTIGRAVITY_MODEL_CONFIG)
-    skills = sorted((ROOT / ".claude/skills").glob("*/SKILL.md"))
+    skills = sorted(p for p in (ROOT / ".claude/skills").glob("*/SKILL.md")
+                    if p.parent.name not in CLAUDE_ONLY_SKILLS)
     names = {p.parent.name for p in skills}
     if names != set(SKILL_NAMES):
         raise ValueError(f"SKILL_NAMES 를 원본 스킬과 맞춘다: 추가={sorted(names - set(SKILL_NAMES))}, "

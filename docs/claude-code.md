@@ -15,6 +15,7 @@ CLAUDE.md                       project memory Claude Code loads in every sessio
 .claude/agents/<role>.md        subagents (role, model, effort, tools) the skills and the main session start
 AGENTS.md, .agents/, .codex/    Codex copies, generated from the Claude files — except .codex/agent-models.json and
                                 the Codex-only skills codex-team and cloud-supervisor
+                                (.claude/skills/cloud-supervisor is a separate, Claude-only skill)
 scripts/sync-agent-skills.py    generates and checks the Codex copies (CI: codex-check)
 scripts/check_github_template.py  checks an issue or PR body against the real template before it is posted
 ```
@@ -30,6 +31,7 @@ regardless of the language you type in.
 | `/issue` | Writes an issue from the Korean template, checks it, and creates it with `gh issue create` |
 | `/issue-start <number>` | Reads the issue, creates the branch (or a worktree) from `origin/develop` with `--no-track`, and turns the issue's checklist into a work plan |
 | `/pr 검증: ...` | Fills in the PR template and opens a PR to `develop`. It refuses to open one without verification results in the argument (`검증` = "verification"), e.g. `/pr 검증: pytest 24 passed · ruff OK · npm run build OK` |
+| `/cloud-supervisor` | Supervises Claude Code cloud sessions (maintainer only, runs only when you call it): assigns issues every 5 minutes, checks PRs every minute and rebase-merges the approved ones |
 
 A typical session:
 

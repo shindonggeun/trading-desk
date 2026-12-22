@@ -35,7 +35,7 @@ def _document(*frames):
     return {"schema_version": 1, "as_of": CUTOFF.isoformat(), "horizon": 1, "frames": list(frames)}
 
 
-def test_cli_uses_eight_timeframes_and_separates_window_reasons(tmp_path):
+def test_cli_uses_nine_timeframes_and_separates_window_reasons(tmp_path):
     frames = {tf: _frame(tf) for tf in TIMEFRAMES}
     touch = frames["5m"]["alerts"][0]
     frames["5m"]["alerts"] += [dict(touch), {**touch, "message_id": "case-2"}]

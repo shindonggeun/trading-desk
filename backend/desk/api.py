@@ -5514,12 +5514,21 @@ def _notify_routes(app: FastAPI, engine, settings: Settings, *, owners: AccountO
             recent = []
         # #1284 the holdings watched on their own: the owner's view only (another account: none, not that any exist)
         held = watch.held_now() if can_edit and config["enabled"] and config["holdings"] else []
+        # #1429 less those whose own rule turned them off; the frames and the events of a holding with no rule
+        # (long: daily bars only, never a holding's own frame)
+        held = [t for t in held if line_signals.held_rule(config, t) is not None]
+        held_events = {}
+        if can_edit:
+            events = config["events"] if config["rules"] is None else line_signals.HELD_EVENTS
+            held_events = {**events, "long": False}
         auto = line_signals.auto_rule(config)
         return {**config, "can_edit": can_edit,
                 # a ticker the setting lists (an NQ=F rule turned off too) keeps the setting's way: not "always"
                 "auto": {"always": [t for t in line_signals.AUTO_ALWAYS if t in line_signals.auto_tickers(config)],
                          "held": held, "holdings_available": owners is None,
-                         "timeframes": auto["timeframes"], "events": auto["events"]},
+                         "timeframes": auto["timeframes"], "events": auto["events"],
+                         "held_timeframes": list(line_signals.HELD_TIMEFRAMES) if can_edit else [],
+                         "held_events": held_events},
                 "allowed": {"timeframes": list(line_signals.TIMEFRAMES), "events": list(line_signals.EVENTS),
                             "max_tickers": line_signals.MAX_TICKERS,
                             "sides": ["both", "support", "resistance"],

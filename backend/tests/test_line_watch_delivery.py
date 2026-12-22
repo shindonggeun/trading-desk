@@ -32,8 +32,10 @@ def _equity_sessions(first, days, open_at, zone):
 
 @pytest.fixture(autouse=True)
 def _only_the_rules(monkeypatch):
-    # #1284 NQ=F and the holdings watched on their own: test_line_signals · test_line_watch_holdings
-    monkeypatch.setattr(line_signals, "auto_tickers", lambda cfg, held=(): [])
+    # #1284 NQ=F and #1429 the holdings (the mock broker's) watched on their own: test_line_signals ·
+    # test_line_watch_holdings
+    monkeypatch.setattr(line_signals, "auto_tickers", lambda cfg: [])
+    monkeypatch.setattr(line_signals, "HELD_TIMEFRAMES", ())
 
 
 def _windows(ticker):

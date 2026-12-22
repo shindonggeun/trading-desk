@@ -49,7 +49,7 @@ stdout의 `alerts`는 기존 재생기에 그대로 전달할 수 있는 배열�
 | 필드 | 값 |
 | --- | --- |
 | `schema_version` | 정수 `1` |
-| `series` | `symbol`, `product`, `timeframe` 문자열. `product`는 거래소·상품 유형·만기/롤오버·가격 조정·호가 단위까지 구분하는 고정 키. 시간봉은 `5m`, `10m`, `15m`, `60m`, `120m`, `240m`, `1d`, `1w` |
+| `series` | `symbol`, `product`, `timeframe` 문자열. `product`는 거래소·상품 유형·만기/롤오버·가격 조정·호가 단위까지 구분하는 고정 키. 시간봉은 `5m`, `10m`, `15m`, `30m`, `60m`, `120m`, `240m`, `1d`, `1w` |
 | `as_of`, `horizon` | 평가 자료의 시점과 이후 확정 봉 수인 1 이상의 정수 |
 | `bars` | 행 공통 필드와 `index`, `at`(시작), `end`(종료), `available_at`(완결값 최초 확인), `low`, `high`, `close` |
 | `alerts` | 행 공통 필드와 `message_id`(비식별 ID), `bar_at`(대상 봉 시작), `observed_at`(알림 최초 관측), `rule`(사건 코드), `levels` |

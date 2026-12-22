@@ -66,7 +66,7 @@ export default function ChartLayout({ c }: { c: Ctx }) {
           </span>
         </h3>
         <div className="chips chart-intervals" role="group" aria-label="봉 주기">
-          {(lineAlert ? [ALERT_INTERVALS[lineAlert.interval], ...INTERVALS] : INTERVALS).map(({ iv, label }) => (
+          {(lineAlert && !INTERVALS.some(({ iv }) => iv === lineAlert.interval) ? [ALERT_INTERVALS[lineAlert.interval], ...INTERVALS] : INTERVALS).map(({ iv, label }) => (
             <button key={iv} type="button" className={`chip ${iv === interval ? "chip-on" : ""}`} aria-pressed={iv === interval} onClick={() => setBarInterval(iv)}>
               {label}
             </button>

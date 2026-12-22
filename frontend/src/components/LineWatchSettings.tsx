@@ -42,7 +42,9 @@ type SupportLookup = { ticker: string; failed: boolean };
 type Notice = { text: string; error: boolean };
 const symbolOf = (raw: string) => raw.trim().toUpperCase();
 const termOf = (tf: string) => LINE_TF_KO[tf] ?? tf;
-const eventOf = (event: LineWatchEvent) => event === "break" ? "종가 돌파·이탈" : LINE_EVENT_KO[event];
+// 서버가 먼저 더한 알림 유형은 이름이 없을 수 있다 — 빈칸 대신 받은 이름을 적는다
+const eventOf = (event: string) => event === "break" ? "종가 돌파·이탈"
+  : Object.hasOwn(LINE_EVENT_KO, event) ? LINE_EVENT_KO[event as LineWatchEvent] : "새 유형(" + event + ")";
 
 function findSupport(allowed: LineWatch["allowed"]["support"], ticker: string): SupportMatch | undefined {
   if (!allowed) return undefined;
@@ -98,8 +100,8 @@ function CommonConfig({ watch, favorites, save, warn }: {
   return (
     <div className="line-watch-common">
       <h3>공통 설정</h3>
-      <p className="muted small">아래 시간봉과 사건을 모든 공통 감시 종목에 적용해요.</p>
-      <h4>감시 종목 <span className="muted small">{watch.tickers.length}/{watch.allowed.max_tickers}</span></h4>
+      <p className="muted small">직접 고른 감시 종목에 아래 시간봉과 알림 유형을 적용해요. 보유 종목 자동 감시와는 따로예요.</p>
+      <h4>수동 감시 종목 <span className="muted small">{watch.tickers.length}/{watch.allowed.max_tickers}</span></h4>
       {watch.tickers.length > 0 ? (
         <ul className="chips line-watch-tickers" aria-label="공통 감시 종목">
           {watch.tickers.map(ticker => (
@@ -109,7 +111,7 @@ function CommonConfig({ watch, favorites, save, warn }: {
             </li>
           ))}
         </ul>
-      ) : <p className="muted small">공통 감시 종목이 없어요.</p>}
+      ) : <p className="muted small">직접 고른 감시 종목이 없어요.</p>}
       {!full && <>
         <TickerSearch label="공통 감시 종목 추가" onChoose={add} />
         {options.length > 0 && (
@@ -122,7 +124,7 @@ function CommonConfig({ watch, favorites, save, warn }: {
           </div>
         )}
       </>}
-      <h4>시간봉</h4>
+      <h4>수동 감시 시간봉</h4>
       <div className="chips" role="group" aria-label="공통 감시 시간봉">
         {available.map(tf => {
           const on = watch.timeframes.includes(tf);
@@ -161,20 +163,31 @@ function AutoWatch({ watch, save }: { watch: LineWatch; save: Save }) {
         <strong>보유 종목 자동 포함</strong>
         <span className="muted small">{view.available ? (view.on ? "켜짐" : "꺼짐") : "사용 안 함"}</span>
       </label>
-      {view.always.length > 0 && (
-        <p className="muted small">항상 보는 종목: {view.always.join(", ")} — 저항에 닿으면 "추격 매수 조심"을 덧붙여요.</p>
-      )}
-      <p className="muted small">
-        자동으로 넣은 종목은 {view.timeframes.map(termOf).join(" · ") || "1시간봉"}
-        {view.events.length > 0 && <> · {view.events.map(event => eventOf(event as LineWatchEvent)).join(" · ")}</>}
-        으로 보고, 수량 · 평단 · 수익률은 알림에 넣지 않아요. 설정에 직접 적은 종목은 그 설정을 따라요.
-      </p>
-      {view.held.length > 0 && (
+      {view.available && view.timeframes.length > 0 && <>
+        <h4>보유 종목 자동 감시 시간봉</h4>
+        <ul className="chips line-watch-held" aria-label="보유 종목 자동 감시 시간봉">
+          {view.timeframes.map(tf => <li className="chip" key={tf}>{termOf(tf)}</li>)}
+        </ul>
+        <p className="muted small">
+          {view.on ? "" : "켜면 "}보유 종목은 수동 감시 목록에 없어도 이 시간봉으로 봐요.
+          {view.events.length > 0 && <> 따로 규칙이 없으면 {view.events.map(eventOf).join(" · ")}을 알려요.</>}
+          {" "}종목별 규칙이 있으면 그 알림 유형과 방향을 따르고, 꺼 둔 종목은 보지 않아요. 수량 · 평단 · 수익률은 알림에 넣지 않아요.
+        </p>
+      </>}
+      {view.held.length > 0 && <>
+        <h4>자동으로 넣은 보유 종목</h4>
         <ul className="chips line-watch-held" aria-label="자동으로 넣은 보유 종목">
           {view.held.map(ticker => <li className="chip" key={ticker}>{ticker}</li>)}
         </ul>
-      )}
+      </>}
       {view.note && <p className="muted small" role="status">{view.note}</p>}
+      {view.always.length > 0 && (
+        <p className="muted small">
+          항상 보는 종목: {view.always.join(", ")} · {view.alwaysTimeframes.map(termOf).join(" · ") || "1시간봉"}
+          {view.alwaysEvents.length > 0 && <> · {view.alwaysEvents.map(eventOf).join(" · ")}</>}
+          {" "}— 저항에 닿으면 "추격 매수 조심"을 덧붙여요.
+        </p>
+      )}
     </div>
   );
 }

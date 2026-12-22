@@ -134,12 +134,79 @@ async function describesRecordedSignalWithoutPromisingDelivery(browser, width) {
   console.log(width + "px · a recorded signal does not imply delivery");
 }
 
+async function separatesHeldFramesFromTheManualWatch(browser, width) {
+  const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390, serviceWorkers: "block" });
+  try {
+    await context.route(url => url.origin !== server.origin, route => route.abort("blockedbyclient"));
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const at = "2026-11-17T14:30:00Z";
+    const row = { ticker: "SOXL", trade_date: "2026-11-17", at, recorded_at: "2026-11-17T15:20:25Z", price: 101, line_price: 102 };
+    const recent = [
+      { ...row, signal_id: 7, timeframe: "30m", event: "touch", rule: "touch_resistance", line_id: "a", text: "SOXL 30분봉 저항 닿음\n선 102" },
+      // a signal kind and a frame this build does not know
+      { ...row, timeframe: "45m", event: "approach", rule: "approach_resistance", line_id: "b", text: "SOXL 저항 접근\n선 102" },
+    ];
+    const auto = { always: ["NQ=F"], held: ["SOXL"], holdings_available: true, timeframes: ["1d"], events: { touch: true },
+      held_timeframes: ["15m", "30m", "60m", "120m", "240m"], held_events: { touch: true, break: true, retest: false, long: false, approach: true } };
+    const allFrames = ["5m", "10m", "15m", "30m", "60m", "120m", "240m", "1d", "1w"];
+    const allowed = { ...common.allowed, timeframes: allFrames, events: [...Object.keys(events), "approach"],
+      support: { SOXL: { market: "US", supported: allFrames, unsupported: {} } } };
+    let view = { ...common, enabled: true, holdings: true, tickers: [], timeframes: ["1d"], allowed, auto, recent };
+    await page.route(server.origin + watchPath, async route => {
+      if (route.request().method() === "PUT") view = { ...view, ...route.request().postDataJSON() };
+      return route.fulfill({ json: view });
+    });
+    await page.goto(server.origin + "/#/settings");
+    const panel = page.locator(".line-watch");
+    const held = panel.getByRole("list", { name: "보유 종목 자동 감시 시간봉", exact: true });
+    await held.waitFor();
+    assert.deepEqual(await held.getByRole("listitem").allTextContents(), ["15분봉", "30분봉", "1시간봉", "2시간봉", "4시간봉"]);
+    await panel.getByText(/닿음 · 종가 돌파·이탈 · 새 유형\(approach\)을 알려요/).waitFor();
+    await panel.getByText(/항상 보는 종목: NQ=F · 일봉 · 닿음/).waitFor();
+    await panel.getByText("직접 고른 감시 종목이 없어요.", { exact: true }).waitFor();
+    // the daily frame the owner chose stays a manual choice
+    const manual = panel.getByRole("group", { name: "공통 감시 시간봉", exact: true });
+    assert.equal(await manual.getByRole("button", { name: "일봉", exact: true }).getAttribute("aria-pressed"), "true");
+    assert.equal((await panel.getByRole("group", { name: "공통 알림 유형", exact: true }).getByRole("button").allTextContents())
+      .includes("새 유형(approach)"), true);
+
+    const link = panel.getByRole("link", { name: /SOXL 30분봉 저항 닿음/ });
+    assert.match(await link.getAttribute("href"), /^#\/charts\?t=SOXL&iv=30m&signal_tf=30m&.*signal_id=7$/);
+    await panel.getByRole("link", { name: /SOXL 저항 접근/ }).waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+
+    const toggle = panel.getByRole("checkbox", { name: /^보유 종목 자동 포함/ });
+    await toggle.click();
+    await panel.getByText("보유 종목 자동 포함을 껐어요.", { exact: true }).waitFor();
+    await panel.getByText(/^켜면 보유 종목은/).waitFor();
+
+    // a per-ticker daily rule the owner saved still shows and edits as before, with 30m by name
+    view = { ...view, holdings: true, rules: [{ ticker: "SOXL", enabled: true, timeframes: ["1d"], events, side: "both" }] };
+    await page.reload();
+    const frames = panel.getByRole("group", { name: "감시 시간봉", exact: true });
+    assert.ok(await frames.getByRole("checkbox", { name: "일봉", exact: true }).isChecked());
+    await frames.getByRole("checkbox", { name: "30분봉", exact: true }).check();
+    await panel.getByRole("button", { name: "종목별 규칙 저장", exact: true }).click();
+    await panel.getByText("종목별 규칙을 저장했어요.", { exact: true }).waitFor();
+    assert.deepEqual(view.rules[0].timeframes, ["1d", "30m"]);
+    assert.equal(await held.getByRole("listitem").count(), 5);
+    assert.deepEqual(errors, []);
+    if (process.env.SHOT_DIR) await panel.screenshot({ path: `${process.env.SHOT_DIR}/line-watch-${width}.png` });
+  } finally {
+    await context.close();
+  }
+  console.log(width + "px · held frames stay apart from the manual watch and unknown signal kinds still render");
+}
+
 try {
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     for (const width of [390, 1440]) await rejectsEnablingCommonWhileDraftIsUnsaved(browser, width);
     await allowsDisablingWhileDraftIsUnsaved(browser);
     for (const width of [390, 1440]) await describesRecordedSignalWithoutPromisingDelivery(browser, width);
+    for (const width of [390, 1440]) await separatesHeldFramesFromTheManualWatch(browser, width);
   } finally {
     await browser.close();
   }

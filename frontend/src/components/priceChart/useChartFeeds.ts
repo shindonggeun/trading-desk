@@ -8,10 +8,10 @@ import { barsWanted, Drawn, type ChartCtxProps } from "./model";
 import type { useReadingState } from "./useReadingState";
 
 type Ctx = Pick<ChartCtxProps, "ticker"> &
-  Pick<ReturnType<typeof useReadingState>, "interval" | "show">;
+  Pick<ReturnType<typeof useReadingState>, "interval" | "show" | "alertFrame">;
 
 export function useChartFeeds(c: Ctx) {
-  const { ticker, interval, show } = c;
+  const { ticker, interval, show, alertFrame } = c;
    // "직접" 으로 돌아오면 이 고름으로
   const [candles, setCandles] = useState<Candles | null>(null);
   const drawingCapture = useRef(false);
@@ -31,7 +31,7 @@ export function useChartFeeds(c: Ctx) {
   const olderKeyRef = useRef(olderKey);
   olderKeyRef.current = olderKey;
   const times = older.key === olderKey ? older.times : 1;
-  const wanted = barsWanted(interval, times);   // #1342 경로 진입 미리 받기(chartPrefetch.ts)와 같은 함수
+  const wanted = barsWanted(interval, times, alertFrame);   // #1342 경로 진입 미리 받기(chartPrefetch.ts)와 같은 함수
   // 더 받은 뒤 새 차트에서 보던 자리를 지키려고: 받기 전 보이던 논리 범위와 봉 수
   const keepView = useRef<{ from: number; to: number; bars: number } | null>(null);
   // #654 실시간 값이 오래 끊겼다 돌아오면 봉을 다시 받는다 — 지우지 않고 받은 뒤 갈아 끼운다

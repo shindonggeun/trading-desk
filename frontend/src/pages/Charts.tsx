@@ -12,7 +12,7 @@ import { isFullRun } from "../runRead";
 import { nextLines, WEEKLY_WORDS, weeklyLink } from "../weekly";
 import { css, useColorScheme } from "../chartColors";
 import { LineWatchScopeContext } from "../lineSignals";
-import { chartFallbackHref, chartHref, chartLineAlert, LINE_TF_KO } from "../lineWatchNavigation";
+import { chartFallbackHref, chartHref, chartLineAlert, fallbackName, LINE_TF_KO } from "../lineWatchNavigation";
 
 const PriceChart = lazy(() => import("../components/PriceChart"));
 
@@ -84,7 +84,9 @@ export default function Charts({ query }: { query: URLSearchParams }) {
   const ivRaw = query.get("iv");
   const lineWatch = useContext(LineWatchScopeContext);
   const alert = chartLineAlert(query);
-  const exactInterval = alert?.exact && (alert.timeframe === "10m" || alert.timeframe === "120m") ? alert.timeframe : null;
+  const exactInterval = alert?.exact && (alert.timeframe === "10m" || alert.timeframe === "30m" || alert.timeframe === "120m")
+    ? alert.timeframe : null;
+  const substitute = alert && !alert.exact ? fallbackName(alert.timeframe) : null;   // 확정 봉 대신 연 차트
   const iv = exactInterval ?? (INTERVALS.includes(ivRaw as Interval) ? (ivRaw as Interval) : undefined);
   const signalId = alert?.signalId ?? null;
   const [external, setExternal] = useState<{
@@ -265,17 +267,17 @@ export default function Charts({ query }: { query: URLSearchParams }) {
             includeHighlightInScale={alertPrice != null || levelPrice != null} readable
             lineAlert={exactInterval && alert?.fallback && fallbackHref ? {
               interval: exactInterval, at: alertPrice != null ? alertLine?.at ?? null : null,
-              fallbackHref, fallbackLabel: LINE_TF_KO[alert.fallback],
+              fallbackHref, fallbackLabel: fallbackName(alert.timeframe)!,
             } : undefined}
             banner={alert ? (
               <p className="muted small chart-limit">
                 {LINE_TF_KO[alert.timeframe]} 선 알림
-                {alert.display !== alert.timeframe && " · " + LINE_TF_KO[alert.display] + " 대체 차트"}
+                {substitute && " · " + substitute + " 대체 차트"}
                 {alertPrice != null ? " · 알림 당시 선 가격 " + price(alertPrice)
                   : showAlertPricePending ? " · 선 가격 불러오는 중" : " · 알림 당시 선 가격을 확인할 수 없습니다."}
-                {alert.display !== alert.timeframe && (
+                {substitute && (
                   <>{" "}<a href={chartHref({ ticker, timeframe: alert.timeframe }, alert.reference ?? undefined,
-                    alert.timeframe, alert.signalId ?? undefined)}>{LINE_TF_KO[alert.timeframe]}으로 보기</a></>
+                    alert.timeframe, alert.signalId ?? undefined)}>{alert.fallback === alert.timeframe && "확정 "}{LINE_TF_KO[alert.timeframe]}으로 보기</a></>
                 )}
               </p>
             ) : levelPrice != null ? (

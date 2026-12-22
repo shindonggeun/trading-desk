@@ -54,7 +54,7 @@ class _Feed:
                 "fetched_at": self.clock.isoformat()}
 
 
-def _detect(bars, tf, now=None, *, confirmed=False):
+def _detect(bars, tf, now=None, *, confirmed=False, approach=False):
     bar = bars[-1] if confirmed else bars[-2]              # confirmed: the holding's, its last bar is the closed one
     rule = EXPECTED[HELD][0] if confirmed else bar["rule"]
     return [{"event": rule.split("_")[0], "rule": rule, "role": "channel_break", "line": "하락 채널 상단",

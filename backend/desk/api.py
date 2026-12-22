@@ -5534,7 +5534,10 @@ def _notify_routes(app: FastAPI, engine, settings: Settings, *, owners: AccountO
                             "sides": ["both", "support", "resistance"],
                             "support": line_signals.allowed_support(ticker)},
                 "limits": {"cooldown_min": line_signals.COOLDOWN_MIN, "cooldown_bars": line_signals.COOLDOWN_BARS,
-                           "daily_max": line_signals.DAILY_MAX, "per_ticker_max": line_signals.PER_TICKER_MAX},
+                           "daily_max": line_signals.DAILY_MAX, "per_ticker_max": line_signals.PER_TICKER_MAX,
+                           # #1427 a holding's approaches to a resistance: beside the two above, not of them
+                           "approach_daily_max": line_signals.APPROACH_MAX,
+                           "approach_per_ticker_max": line_signals.APPROACH_PER_TICKER},
                 "recent": recent}
 
     @app.get("/api/notify/line-watch")

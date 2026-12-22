@@ -169,13 +169,13 @@ def test_rule_change_during_fetch_cannot_send_a_stale_support_signal(db_url, mon
             watch.engine.dispose()
 
 
-@pytest.mark.parametrize(("ticker", "frame", "source_tf", "source_minutes", "count", "lag", "label"), [
-    ("NQ=F", "10m", "5m", 5, 800, 10, "10분봉"),
-    ("000660.KS", "10m", "5m", 5, 800, 20, "10분봉"),
-    ("SOXL", "120m", "60m", 60, 820, 15, "2시간봉"),
+@pytest.mark.parametrize(("ticker", "titled", "frame", "source_tf", "source_minutes", "count", "lag", "label"), [
+    ("NQ=F", "나스닥100 선물(NQ=F)", "10m", "5m", 5, 800, 10, "10분봉"),
+    ("000660.KS", "000660.KS", "10m", "5m", 5, 800, 20, "10분봉"),
+    ("SOXL", "SOXL", "120m", "60m", 60, 820, 15, "2시간봉"),
 ])
 def test_symbol_resistance_reaches_telegram_once_per_event(
-    db_url, caplog, ticker, frame, source_tf, source_minutes, count, lag, label,
+    db_url, caplog, ticker, titled, frame, source_tf, source_minutes, count, lag, label,
 ):
     feed = _FixedFeed(ticker, source_tf, source_minutes)
     with _mock_delivery(db_url, feed) as (open_app, requests):
@@ -242,7 +242,7 @@ def test_symbol_resistance_reaches_telegram_once_per_event(
                 payload = json.loads(req.content)
                 assert payload["chat_id"] == CHAT and payload["disable_web_page_preview"] is True
                 title, *body, link = payload["text"].splitlines()
-                assert title.startswith(f"🔵 저항 · 참고 | {ticker} {label}")
+                assert title.startswith(f"🔵 저항 · 참고 | {titled} {label}")
                 assert "닿았어요 → 상승이 막히는지 지켜볼 자리" in title and "넘었어요" not in title
                 assert body[0].startswith(f"선 {saved['line_price']:,.0f} · 관측가 {saved['price']:,.0f} (")
                 assert f"⚠️ {label}은 짧은 봉이라 신호가 자주 틀릴 수 있어요" in body
@@ -363,7 +363,7 @@ def test_nq_hourly_touch_before_break_and_confirmed_breakout_after_reopen(db_url
                 assert saved["at"] == row["at"] and saved["price"] == row["close"]
                 closed = datetime.fromisoformat(row["at"]) + timedelta(hours=1)
                 title, *body, link = json.loads(request.content)["text"].splitlines()
-                assert "NQ=F 1시간봉" in title and verb in title
+                assert "| 나스닥100 선물(NQ=F) 1시간봉 — " in title and verb in title
                 assert f"관측가 {row['close']:,.0f}" in body[0]
                 assert f"확정 봉 마감 {closed.isoformat()} · 원천 yahoo · 지연 여유 10분" in body
                 assert f"마감 이후 확인 {checked.isoformat()}" in body

@@ -5142,7 +5142,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         return [h.yahoo_ticker for h in await book.broker.holdings()]
 
     _notify_routes(app, engine, settings, owners=owners, current_resources=current_resources, held_tickers=held_tickers,
-                   active_session=active_session, send_notice=send_notice)
+                   active_session=active_session, send_notice=send_notice, name_of=listing_name)
     weekly_alerts = nq_weekly_alerts.Service(
         nq_weekly_alerts.Ledger(engine, policy), prices, getattr(app.state, "notify_store", None), current_resources,
     )
@@ -5340,7 +5340,7 @@ NOTIFY_TEST_GAP_SEC = 5.0
 
 
 def _notify_routes(app: FastAPI, engine, settings: Settings, *, owners: AccountOwnerStore | None = None,
-                   current_resources, active_session, send_notice, held_tickers=None) -> None:
+                   current_resources, active_session, send_notice, held_tickers=None, name_of=None) -> None:
     """#580 Telegram beside web push (desk.notify_channels), sent through desk.notify.
 
     One set of channels for the desk (the alerts go to every account's devices, as web push does), so
@@ -5500,7 +5500,7 @@ def _notify_routes(app: FastAPI, engine, settings: Settings, *, owners: AccountO
                            still_owner=lambda: line_owner() == owner)
 
     watch = line_signals.LineWatch(engine, send_notice=send_line_notice, owner_snapshot=line_owner,
-                                   holdings_source=held_tickers if owners is None else None)
+                                   holdings_source=held_tickers if owners is None else None, name_of=name_of)
     app.state.line_watch = watch
 
     def watch_view(request: Request, ticker: str | None = None) -> dict:

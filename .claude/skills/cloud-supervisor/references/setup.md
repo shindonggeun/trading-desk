@@ -12,20 +12,30 @@
 
 ## 3. 세션 열기
 
-`claude --cloud "<설명>"` 은 대화형 터미널이 있어야 새 세션을 만든다. 감독 도구에서 바로 실행하면 실패하고, 창을 띄우면 사용자의 작업을 방해한다. 그래서 [`open-slot.ps1`](../scripts/open-slot.ps1) 이 **숨긴 콘솔**에서 실행하고 화면에서 세션 ID 를 읽어 온다. PowerShell 도구, 저장소 루트에서:
+`claude --cloud "<설명>"` 은 대화형 터미널이 있어야 새 세션을 만든다. 감독 도구에서 바로 실행하면 실패하고, 창을 띄우면 사용자의 작업을 방해한다. 그래서 [`open-slot.ps1`](../scripts/open-slot.ps1) 이 **숨긴 콘솔**에서 실행하고 화면에서 세션 ID 를 읽어 온다. PowerShell 도구, 저장소 루트에서 실행한다. `-ResultFile` 은 [장부](#장부) 폴더 안의 경로로 주고, 폴더는 먼저 만들어 둔다:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\cloud-supervisor\scripts\open-slot.ps1 -Name 'TD S1' -Message '너는 trading-desk 작업자 TD S1 이다. 곧 감독의 배정 메시지가 온다. 배정 메시지를 받기 전에는 작업하지 마라.'
+powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\cloud-supervisor\scripts\open-slot.ps1 -Name 'TD S1' -Message '너는 trading-desk 작업자 TD S1 이다. 곧 감독의 배정 메시지가 온다. 배정 메시지를 받기 전에는 작업하지 마라.' -ResultFile '..\trading-desk-wt\.tmp\cloud-supervisor\open-S1.json'
 ```
 
-- `-DryRun` 을 붙이면 세션을 만들지 않고 숨긴 콘솔이 동작하는지만 본다(`claude --version` 실행).
-- 마지막 줄의 `SESSION_ID=session_…` 를 장부에 적는다. 사용자에게 링크를 묻지 않는다. 메시지에 따옴표와 줄바꿈을 넣지 않는다.
+- `-DryRun` 을 붙이면 세션을 만들지 않고 숨긴 콘솔이 동작하는지만 본다(`claude --version` 실행). 성공하면 `STATUS=DRY_RUN_OK`, 종료 코드 0 이다.
+- 메시지에 따옴표와 줄바꿈을 넣지 않는다.
+- 결과는 표준 출력의 `STATUS=…` · `SESSION_ID=session_…` 줄과 결과 파일(`name` · `status` · `sessionId` · `exitCode`)에 똑같이 나온다. 출력을 못 봤으면 다시 실행하지 말고 결과 파일을 읽는다. `READER_ERROR=` 는 화면을, `RESULT_FILE_ERROR=` 는 결과 파일을 다루지 못했다는 뜻이며 판단은 `STATUS` 로 한다.
+
+  | `STATUS` | 종료 코드 | 할 일 |
+  |----------|-----------|-------|
+  | `CREATED` | 0 | 세션 ID 를 장부에 적는다. 사용자에게 링크를 묻지 않는다 |
+  | `NOT_CREATED` | 1 | claude 가 세션 링크 없이 실패했다. 출력에 남은 오류를 해결한 뒤 다시 연다. 네트워크·시간 초과·서버 오류 문구면 세션이 만들어졌을 수 있으니 `UNKNOWN` 처럼 다룬다 |
+  | `CREATED_NO_ID` | 2 | 세션은 만들어졌지만 ID 를 못 읽었다. **바로 다시 열지 않고** 사용자에게 claude.ai/code 의 세션 링크를 요청한다. 목록에 없다고 하면 다시 연다 |
+  | `UNKNOWN` · 파일에 남은 `STARTED` | 2 · 없음 | 만들어졌는지 모른다. **바로 다시 열지 않고** 사용자에게 claude.ai/code 목록 확인을 요청한다. 있으면 링크를 받고, 없으면 다시 연다 |
+
+- 사용자에게 링크를 묻는 것은 `CREATED_NO_ID` · `UNKNOWN` · `STARTED` 처럼 자동 수집이 실패했을 때뿐이다.
 - **S1 을 먼저 열고 §4 로 배정한 뒤, 이슈 번호가 든 원격 브랜치가 올라오는지 본다.** `git ls-remote --heads origin` 을 백그라운드 대기로 최대 15분 확인한다. 브랜치가 올라오면 환경·스킬·GitHub 권한이 정상이므로 나머지를 열어 배정한다.
 - 15분 안에 브랜치도 이슈 댓글도 없으면 나머지를 열지 말고, 사용자에게 S1 화면의 오류 문구를 요청한다. `Setup script failed` 면 클라우드 환경의 설정 스크립트 문제다. 사용자가 claude.ai/code 환경 설정에서 고친 뒤 **새 세션**을 열어야 하며, 실패한 세션은 다시 쓰지 않는다.
 - **권한**: `--permission-mode acceptEdits` 로 연다. 파일 편집과 대부분의 명령을 묻지 않고 실행하는 모드다. 클라우드 세션은 권한 확인을 전부 끄는 `bypassPermissions` 를 지원하지 않고, `--dangerously-skip-permissions` 를 함께 주면 CLI 가 거절한다(`a cloud session cannot bypass permissions`). 그래도 세션이 허용을 물으면 사용자가 claude.ai/code 화면의 모드 목록에서 `Accept edits` 로 바꾼다.
 - `--ref` 는 `claude --help` 에 나오지 않지만 새 클라우드 세션의 기준 브랜치를 정하는 옵션이다(2.1.355 확인). 기존 세션 ID 와는 함께 쓸 수 없다.
 - 모델·effort·권한 모드는 명령에 고정했지만 실제 적용 값은 감독이 확인할 수 없다. 필요하면 사용자가 세션 화면에서 본다.
-- `NO_SESSION_ID` 로 끝나면 바로 다시 열지 않는다. 세션이 이미 만들어졌을 수 있으니 claude.ai/code 목록 확인을 요청한다. 사용량 한도 오류면 한도가 풀릴 때까지 새 세션을 열지 않는다.
+- 사용량 한도 오류면 한도가 풀릴 때까지 새 세션을 열지 않는다.
 - Windows 가 아니거나 스크립트가 실패하면 [SKILL.md](../SKILL.md#한눈에-보기) 표의 `claude --cloud` 명령 전문을 사용자에게 건넨다.
 - **기존 세션 쓰기**: 받은 ID·링크를 장부에 적고 §4 로 바로 배정한다. 기존 세션은 만들 때의 모델과 권한 모드를 유지할 수 있다. 지시를 보내는 명령으로는 권한 모드를 바꿀 수 없다고 보고, 필요하면 사용자에게 화면에서 바꿔 달라고 요청한다.
 

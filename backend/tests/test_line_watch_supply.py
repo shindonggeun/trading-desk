@@ -1,7 +1,7 @@
 """Offline coverage of the #929 watch's supply path for the additional markets."""
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -23,6 +23,7 @@ FRAMES = [
     ("5m", "5m", 400, 5, 385),
     ("10m", "5m", 800, 5, 380),
     ("15m", "15m", 400, 15, 375),
+    ("30m", "30m", 400, 30, 360),
     ("60m", "60m", 500, 60, 360),
     ("120m", "60m", 820, 60, 360),
     ("240m", "60m", 1220, 60, 240),
@@ -33,8 +34,8 @@ FRAMES = [
 
 @pytest.fixture(autouse=True)
 def _only_the_rules(monkeypatch):
-    # #1284 NQ=F and the holdings watched on their own: test_line_signals · test_line_watch_holdings
-    monkeypatch.setattr(line_signals, "auto_tickers", lambda cfg, held=(): [])
+    # #1284 NQ=F watched on its own: test_line_signals · test_line_watch_holdings (no holdings_source here)
+    monkeypatch.setattr(line_signals, "auto_tickers", lambda cfg: [])
 
 
 def _stamp(day, time):
@@ -138,6 +139,73 @@ def test_koru_half_day_needs_the_last_short_hour_before_the_four_hour_bar_is_rea
     assert [(r["at"], r["volume"], r["close"]) for r in sample.bars] == [
         (wed.isoformat(), 3, 102.5), (fri.isoformat(), 4, 106.5),
     ]
+
+
+def _half_hours(opened, count, first=0):
+    return [_row(opened + timedelta(minutes=30 * i), first + i) for i in range(count)]
+
+
+def test_thirty_minutes_follow_each_session_grid():
+    """#1429 30m buckets run from each session's open to its close: KRX 09:00-15:30 KST, a US half day to 13:00 ET;
+    a CME session the app cannot verify (Thanksgiving) is not read."""
+    krx = bars._windows(bars._session("KRX", date(2026, 11, 20)), "30m")
+    assert (len(krx), krx[0].start, krx[-1].end) == (13, _stamp(DAY, "00:00"), _stamp(DAY, "06:30"))
+    half_day = bars._windows(bars._session("US", date(2026, 11, 27)), "30m")
+    assert (len(half_day), half_day[0].start, half_day[-1].end) == (7, _stamp("2026-11-27", "14:30"),
+                                                                    _stamp("2026-11-27", "18:00"))
+
+    closed = _stamp("2026-11-27", "18:00")
+    now = closed + timedelta(minutes=15, seconds=20)
+    watch = _watch("KORU", "30m", lambda: now)
+    after_hours = _row(closed, 900)                     # 13:00 ET on: not the session's
+    feed = SimpleNamespace(candles=AsyncMock(return_value=_result([*_half_hours(_stamp("2026-11-27", "14:30"), 7),
+                                                                    after_hours], now)))
+    assert asyncio.run(line_signals.run_pass(watch, feed, None)) == 0
+    feed.candles.assert_awaited_once_with("KORU", "30m", 400)
+    symbol, timeframe, _, sample, ended, _ = watch._scan_confirmed.call_args.args
+    assert (symbol, timeframe, ended) == ("KORU", "30m", closed)
+    assert sample.bars[-1] == _row(_stamp("2026-11-27", "17:30"), 6)
+
+    thanksgiving = _stamp("2026-11-26", "15:00")        # 10:00 ET
+    assert bars.plan("CME", "30m", thanksgiving).reason == "session_unverified"
+    watch = _watch("NQ=F", "30m", lambda: thanksgiving)
+    feed = SimpleNamespace(candles=AsyncMock())
+    assert asyncio.run(line_signals.run_pass(watch, feed, None)) == 0
+    feed.candles.assert_not_awaited()
+    watch._scan_confirmed.assert_not_called()
+
+
+def test_thirty_minutes_never_stand_in_for_a_missing_late_or_old_bar():
+    """#1429 the exact due 30m bar or nothing: not with it (or the one before) missing, not from a copy fetched
+    inside the source's delay, not past its freshness, not on a holiday - and a missing one is read again soon."""
+    opened = _stamp(DAY, "00:00")                       # 09:00 KST
+    ended = opened + timedelta(hours=3)                 # the 11:30-12:00 KST bar
+    now = ended + timedelta(minutes=20, seconds=25)
+    rows = _half_hours(opened, 6)
+    plan = bars.plan("KRX", "30m", now)
+    assert plan.expected == bars.Window(ended - timedelta(minutes=30), ended)
+    assert bars.sample("KRX", "30m", plan, _result(rows, now), now).reason is None
+    for missing in (rows[:-1], rows[:-2] + rows[-1:]):
+        assert bars.sample("KRX", "30m", plan, _result(missing, now), now).reason == "bar_missing"
+    early = now - timedelta(seconds=30)
+    assert bars.sample("KRX", "30m", plan, _result(rows, early), now).reason == "source_delayed"
+    late = now + timedelta(minutes=60)
+    assert bars.sample("KRX", "30m", plan, _result(rows, late), late).reason == "stale_bar"
+    assert bars.plan("KRX", "30m", _stamp(DAY, "06:30") + timedelta(minutes=20 + 61)).reason == "stale_bar"
+
+    watch = _watch("005930.KS", "30m", lambda: now)
+    feed = SimpleNamespace(candles=AsyncMock(return_value=_result(rows[:-1], now)))
+    assert asyncio.run(line_signals.run_pass(watch, feed, None)) == 0
+    feed.candles.assert_awaited_once_with("005930.KS", "30m", 400)
+    watch._scan_confirmed.assert_not_called()
+    assert watch._due["005930.KS", "30m"] == now + timedelta(seconds=line_signals.TICK_SEC)
+
+    christmas = _stamp("2026-12-25", "03:00")           # KRX closed: the next read is Monday's first bar
+    watch = _watch("005930.KS", "30m", lambda: christmas)
+    feed = SimpleNamespace(candles=AsyncMock())
+    assert asyncio.run(line_signals.run_pass(watch, feed, None)) == 0
+    feed.candles.assert_not_awaited()
+    assert watch._due["005930.KS", "30m"] == _stamp("2026-12-28", "00:30") + timedelta(minutes=20, seconds=20)
 
 
 def test_unrecognized_market_is_listed_as_unsupported_and_does_not_read_the_feed():

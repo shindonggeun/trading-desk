@@ -11,11 +11,12 @@ from functools import lru_cache
 from . import market_calendar as calendar
 from .indicators import annotate
 
-TIMEFRAMES = ("5m", "10m", "15m", "60m", "120m", "240m", "1d", "1w")
-MINUTES = dict(zip(TIMEFRAMES, (5, 10, 15, 60, 120, 240, 1440, 10080), strict=True))
-ALERT_CHART_FRAMES = frozenset({"10m", "120m"})
+TIMEFRAMES = ("5m", "10m", "15m", "30m", "60m", "120m", "240m", "1d", "1w")
+MINUTES = dict(zip(TIMEFRAMES, (5, 10, 15, 30, 60, 120, 240, 1440, 10080), strict=True))
+# Their alerts open the chart on this module's session grid: the exact bar judged (#1429 30m too)
+ALERT_CHART_FRAMES = frozenset({"10m", "30m", "120m"})
 _INPUT = {
-    "5m": ("5m", 400), "10m": ("5m", 800), "15m": ("15m", 400),
+    "5m": ("5m", 400), "10m": ("5m", 800), "15m": ("15m", 400), "30m": ("30m", 400),
     "60m": ("60m", 500), "120m": ("60m", 820), "240m": ("60m", 1220),
     "1d": ("1d", 300), "1w": ("1d", 1250),
 }

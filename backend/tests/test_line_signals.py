@@ -115,6 +115,21 @@ def test_the_text_follows_the_issue_example():
     assert "이 선 · 시간봉은 아직 재지 않았어요" in body
 
 
+def test_a_thirty_minute_signal_says_so_and_opens_its_own_chart():
+    """#1429 a holding's 30m frame: a short bar, a closed one, and the alert chart on the watch's grid."""
+    sig = {"event": "touch", "rule": "touch_resistance", "role": "channel_upper", "line": "하락 채널 상단",
+           "line_id": "x", "at": "2026-11-20T20:30:00+00:00", "price": 27180.0, "line_price": 27160.0,
+           "closed_at": "2026-11-20T21:00:00+00:00", "source": "yahoo", "fetched_at": "2026-11-20T21:15:25+00:00",
+           "lag_minutes": 15}
+    title, body = line_signals.text(sig, "SOXL", "30m", {})
+    assert "SOXL 30분봉" in title
+    assert body.split("\n")[2:] == [
+        "⚠️ 30분봉은 짧은 봉이라 신호가 자주 틀릴 수 있어요",
+        "확정 봉 마감 2026-11-20T21:00:00+00:00 · 원천 yahoo · 지연 여유 15분",
+        "마감 이후 확인 2026-11-20T21:15:25+00:00", "차트는 30분봉으로 열려요", "※ 매수 · 매도 추천이 아닙니다"]
+    assert line_signals.chart_url("SOXL", "30m", 7) == "/#/charts?t=SOXL&iv=30m&signal_tf=30m&signal_id=7"
+
+
 def test_the_setting_is_checked():
     assert line_signals.clean({"timeframes": ["1h", "2h", "60m"]})["timeframes"] == ["60m", "120m"]
     for bad in ({"timeframes": ["1M"]}, {"events": {"cross": True}},
@@ -333,7 +348,21 @@ def test_a_partial_setting_keeps_the_rest(watch):
     assert (got["enabled"], got["tickers"], got["timeframes"]) == (True, ["NQ=F", "SOXL"], ["5m"])
     assert got["events"] == {"touch": False, "break": True, "retest": False, "long": True}
     with pytest.raises(ValueError):
+        watch.save({"enabled": True, "tickers": [], "holdings": False})
+    with pytest.raises(ValueError):                                   # a ticker of its own needs a timeframe
+        watch.save({"enabled": True, "timeframes": []})
+    with pytest.raises(ValueError):                                   # no holdings to read here (protected mode)
         watch.save({"enabled": True, "tickers": []})
+
+    async def held():
+        return ["SOXL"]
+
+    watch.holdings_source = held
+    # #1429 with the holdings on and read, no ticker listed is a watch of the holdings (and NQ=F)
+    alone = watch.save({"enabled": True, "tickers": []})
+    assert (alone["enabled"], alone["tickers"], alone["holdings"]) == (True, [], True)
+    with pytest.raises(ValueError):                                   # turning the holdings off then needs tickers
+        watch.save({"holdings": False})
 
 
 def test_a_pass_reads_at_most_pass_max_and_survives_a_failure(watch, monkeypatch):

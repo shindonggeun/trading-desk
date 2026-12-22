@@ -41,14 +41,14 @@ def test_alert_chart_does_not_join_hourly_bars_across_krx_sessions():
     ("NQ=F", "CME"), ("^KS11", "KRX"), ("005930.KS", "KRX"), ("000660.KS", "KRX"),
     ("SOXL", "US"), ("KORU", "US"),
 ])
-def test_support_examples_list_all_eight_frames(ticker, market):
+def test_support_examples_list_all_nine_frames(ticker, market):
     assert line_signals.allowed_support()[ticker] == {
         "market": market, "supported": list(line_signals.TIMEFRAMES), "unsupported": {},
     }
 
 
 @pytest.mark.parametrize("tf,source_tf", [
-    ("5m", "5m"), ("10m", "5m"), ("15m", "15m"), ("60m", "60m"), ("120m", "60m"),
+    ("5m", "5m"), ("10m", "5m"), ("15m", "15m"), ("30m", "30m"), ("60m", "60m"), ("120m", "60m"),
     ("240m", "60m"), ("1d", "1d"), ("1w", "1d"),
 ])
 def test_nq_frame_uses_the_declared_source_and_a_completed_exact_bucket(tf, source_tf):

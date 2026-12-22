@@ -28,8 +28,9 @@ def test_exact_candles_are_sampled_only_for_alert_context(db_url, monkeypatch):
     async def candle_source(self, ticker, interval, count, indicators=()):
         calls.append((ticker, interval, count, indicators))
         hour_starts = ("14:30", "15:30", "16:30")
+        half_starts = ("14:30", "14:40")                    # 14:40 is off the 30m session grid
         five_starts = ("14:30", "14:35", "14:40", "14:50")
-        starts = hour_starts if interval == "60m" else five_starts
+        starts = {"60m": hour_starts, "30m": half_starts}.get(interval, five_starts)
         return {"ticker": ticker, "interval": interval, "fetched_at": fetched, "source": "yahoo", "bars": [
             {"at": f"2026-11-24T{start}:00+00:00", "open": 100, "high": 104, "low": 99, "close": 103, "volume": 7}
             for start in starts
@@ -50,7 +51,7 @@ def test_exact_candles_are_sampled_only_for_alert_context(db_url, monkeypatch):
         assert client.get("/api/candles", params=default).status_code == 200
         assert calls[-1][:2] == ("SOXL", "120m")
         for interval, source_tf, source_count, volume in (
-            ("10m", "5m", 800, 14), ("120m", "60m", 820, 14),
+            ("10m", "5m", 800, 14), ("30m", "30m", 400, 7), ("120m", "60m", 820, 14),
         ):
             response = client.get("/api/candles", params={**default, "interval": interval, "line_alert": "true"})
             assert response.status_code == 200, response.text

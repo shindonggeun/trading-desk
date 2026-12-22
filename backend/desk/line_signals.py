@@ -20,6 +20,9 @@ rules: 1-hour touches - auto_rule), both sides, and stop at DAILY_MAX - AUTO_RES
 A holding's alert carries the ticker, the timeframe and the line only - no quantity, average or return (#694).
 NQ=F's resistance says to be careful of chasing (CAUTION).
 
+#1428 a title names its ticker, "금 선물(GC=F) 4시간봉": MARKET_NAMES, else the instrument list's name (``name_of``);
+with neither, or a failed lookup, the ticker alone. The name is for reading only: the gates go by the ticker.
+
 What goes out is gated: the watch is off until the owner turns it on (``line_watch``, default off);
 the same line · signal goes once a KST day; a ticker · timeframe · kind of signal waits COOLDOWN_MIN
 (or COOLDOWN_BARS bars) before the next; at most DAILY_MAX a day, PER_TICKER_MAX of them per ticker.
@@ -32,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import blake2s
@@ -42,7 +46,7 @@ from sqlalchemy import and_, desc, insert, or_, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
-from . import channels, line_watch_bars, lines_bt, long_lines, long_lines_bt, notify
+from . import channels, gap_fill, line_watch_bars, lines_bt, long_lines, long_lines_bt, notify
 from .db import aware, line_signals, line_watch, now
 
 log = logging.getLogger(__name__)
@@ -75,6 +79,9 @@ HELD_STALE_SEC = 60 * 60   # failed reads this long (a broker 403 after an IP ch
 HELD_REFRESH_SEC = 5 * 60  # the holdings list read again (a sale leaves the watch on the next read)
 CAUTION = {"NQ=F": " · 추격 매수 조심"}            # #1284 said after a resistance's "지켜볼 자리"
 _CAUTION_RULES = {"touch_resistance", "long_resistance"}
+# #1428 futures and indexes: the instrument list (stocks and funds, desk.universe) has none of them
+MARKET_NAMES = {**gap_fill.NAMES, "GC=F": "금 선물", "^KS11": "코스피", "^KQ11": "코스닥"}
+NAME_MAX = 60              # a longer name is cut: the kept text (600 characters) must still hold the whole body
 NO_ADVICE = "※ 매수 · 매도 추천이 아닙니다"
 # #613 a line's edge is thin (#679: long supports 40% against 35-36%): every line signal is "참고" - the
 # title says it and it goes out under tone_neutral, so a device or channel taking warnings only skips it
@@ -225,14 +232,24 @@ def _rate_line(sig: dict, rates: dict) -> str:
             f"{lines_bt.edge_note(got['bounce_rate'], got['baseline_bounce_rate'])}")
 
 
-def text(sig: dict, ticker: str, tf: str, rates: dict) -> tuple[str, str]:
+def label(ticker: str, name: str | None = None) -> str:
+    """#1428 how a title calls a ticker: "금 선물(GC=F)"; the ticker alone without a name of its own."""
+    name = " ".join((name or "").split())              # one line: a kept text's first line is its title
+    if not name or name.upper() == ticker.upper():
+        return ticker
+    if len(name) > NAME_MAX:
+        name = name[:NAME_MAX - 1].rstrip() + "…"
+    return f"{name}({ticker})"
+
+
+def text(sig: dict, ticker: str, tf: str, rates: dict, name: str | None = None) -> tuple[str, str]:
     """(title, body) of a signal: what happened and what to watch / the line, the price, the past rate /
-    the short-bar warning / no advice."""
+    the short-bar warning / no advice. ``name``: the ticker's, if known (#1428)."""
     tf_ko = _TF_KO[tf]
     say = _SAY[sig["rule"]].format(line=sig["line"])
     if sig["rule"] in _CAUTION_RULES:
         say += CAUTION.get(ticker, "")
-    title = f"{_ICON[sig['rule']]} · {REFERENCE} | {ticker} {tf_ko} — {say}"
+    title = f"{_ICON[sig['rule']]} · {REFERENCE} | {label(ticker, name)} {tf_ko} — {say}"
     gap = (sig["price"] / sig["line_price"] - 1) * 100
     price_label = "관측가" if sig.get("closed_at") else "지금"
     lines = [f"선 {_fmt(sig['line_price'])} · {price_label} {_fmt(sig['price'])} ({gap:+.2f}%)", _rate_line(sig, rates)]
@@ -376,8 +393,9 @@ class LineWatch:
     before it is sent and never sent again: at most once, even if the process stops in between."""
 
     def __init__(self, engine: Engine, clock=lambda: datetime.now(UTC), *, send_notice=None, owner_snapshot=None,
-                 holdings_source=None) -> None:
+                 holdings_source=None, name_of: Callable[[str], str | None] | None = None) -> None:
         self.engine = engine
+        self.name_of = name_of          # #1428 the instrument list's name of a ticker (a database read)
         # #1284 an async callable giving the owner's held tickers (the broker's list only - no quote, no quantity);
         # None (protected mode, tests): no holding is watched on its own
         self.holdings_source = holdings_source
@@ -389,6 +407,18 @@ class LineWatch:
         self.owner_snapshot = owner_snapshot
         self.clock = clock
         self._due: dict[tuple[str, str], datetime] = {}
+
+    def _name(self, ticker: str) -> str | None:
+        """#1428 the name a title shows; a failed lookup is no name, never a lost signal."""
+        if ticker in MARKET_NAMES:
+            return MARKET_NAMES[ticker]
+        if self.name_of is None:
+            return None
+        try:
+            return self.name_of(ticker)
+        except Exception as exc:  # noqa: BLE001 - the type only, as the holdings read
+            log.info("line watch name lookup failed: %s", type(exc).__name__)
+            return None
 
     def settings(self) -> dict:
         with self.engine.connect() as conn:
@@ -530,12 +560,13 @@ class LineWatch:
         if not found:
             return []
         rates = lines_bt.rates(ticker, tf)
+        name = self._name(ticker)
         sent = []
         order = {"long": 0, "break": 1, "retest": 2, "touch": 3}
         for sig in sorted(found, key=lambda s: order[s["event"]]):
             if self.owner_snapshot is not None and (owner is None or owner != self.owner_snapshot()):
                 break
-            title, body = text(sig, ticker, tf, rates)
+            title, body = text(sig, ticker, tf, rates, name)
             day = kst_day(sig.get("closed_at") or sig["at"])
             try:
                 with self.engine.begin() as conn:

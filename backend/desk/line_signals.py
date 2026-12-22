@@ -12,6 +12,10 @@ the finished bars only. Just after a bar of a watched ticker · timeframe closes
 - **long** (daily bars only, #679): a long line of months (desk.long_lines) is reached - the bar's low
   arrives at a long support (high at a long resistance) and its close holds: "장기 지지 시험" - or its
   second close beyond it confirms the break. Read once the daily bar has ended.
+- **approach** (#1427, a holding only): its high first comes within APPROACH_ATR of a resistance (a channel's
+  upper line, an unbroken falling trendline) yet stays short of the touch band, the bar before further off.
+  It has no switch of its own - it follows touch - and a bar whose touch or break of a resistance went out says
+  that alone.
 
 #1284 the watched tickers are the setting's plus, on their own, NQ=F (AUTO_ALWAYS: the common timeframes and
 events, under per-ticker rules 1-hour touches - auto_rule) and the owner's holdings (``holdings``, default on -
@@ -32,6 +36,9 @@ with neither, or a failed lookup, the ticker alone. The name is for reading only
 What goes out is gated: the watch is off until the owner turns it on (``line_watch``, default off);
 the same line · signal goes once a KST day; a ticker · timeframe · kind of signal waits COOLDOWN_MIN
 (or COOLDOWN_BARS bars) before the next; at most DAILY_MAX a day, PER_TICKER_MAX of them per ticker.
+#1427 an approach has caps of its own on top - APPROACH_MAX a day, APPROACH_PER_TICKER per ticker - and takes no room
+in those above; a line approached, touched or broken that KST day or the day before (_earlier: 2 days on daily bars,
+14 on weekly) is not approached again.
 Every signal sent is kept in ``line_signals``. The text says what happened in plain words, the line ·
 the price · the past rate (desk.lines_bt), that short bars often mislead, and that it is no advice.
 """
@@ -61,7 +68,16 @@ TIMEFRAMES = line_watch_bars.TIMEFRAMES
 SHORT = {"5m", "10m", "15m", "30m", "60m", "120m"}       # bars short enough to warn about
 EVENTS = ("touch", "break", "retest", "long")
 SIDES = ("both", "support", "resistance")
-_RESISTANCE = {"touch_resistance", "break_up", "retest_up", "long_resistance", "long_break_up"}
+_RESISTANCE = {"touch_resistance", "break_up", "retest_up", "long_resistance", "long_break_up", "approach_resistance"}
+# #1427 a holding's high coming within this of a resistance (above the touch band) is an approach
+APPROACH_ATR = 1.0
+APPROACH_MAX = 4           # approaches a KST day, all tickers: beside DAILY_MAX, not of it
+APPROACH_PER_TICKER = 2
+_SWITCH = {"approach": "touch"}   # #1427 the setting's events have no approach: it follows touch
+# #1427 one of these sent for a bar is what the bar says: no approach of it goes out
+_RESISTANCE_HIT = {"touch_resistance", "break_up", "long_resistance", "long_break_up"}
+# #1427 a line one of these went out for lately (admit's ``before`` and today) is not approached again
+_APPROACH_SEEN = {"approach_resistance", "touch_resistance", "break_up"}
 _TF_KO = {**channels.TF_KO, "10m": "10분봉", "30m": "30분봉", "1w": "주봉"}
 _SWING_K = {**channels.SWING_K, "10m": 3, "30m": 3, "1w": 3}
 _HORIZON = {**channels.HORIZON, "10m": 8, "30m": 8, "1w": 5}
@@ -100,7 +116,8 @@ TONE = "neutral"
 _ICON = {"touch_support": "🟢 지지", "touch_resistance": "🔵 저항", "break_down": "🔻 하향 이탈",
          "break_up": "🔺 상향 이탈", "retest_down": "↩️ 되돌림", "retest_up": "↩️ 되돌림",
          "long_support": "🟢 장기 지지 시험", "long_resistance": "🔵 장기 저항 시험",
-         "long_break_down": "🔻 장기 지지 이탈", "long_break_up": "🔺 장기 저항 돌파"}
+         "long_break_down": "🔻 장기 지지 이탈", "long_break_up": "🔺 장기 저항 돌파",
+         "approach_resistance": "🔵 저항 접근"}
 _SAY = {
     "touch_support": "가격이 지지 구간({line})에 닿았어요 → 하락이 멈추는지 지켜볼 자리",
     "touch_resistance": "가격이 저항 구간({line})에 닿았어요 → 상승이 막히는지 지켜볼 자리",
@@ -112,6 +129,7 @@ _SAY = {
     "long_resistance": "몇 달 이어 온 {line}을 시험 중이에요 → 막히는지 지켜볼 자리",
     "long_break_down": "종가가 이틀째 {line} 아래예요 → 다시 선 위로 돌아오는지 지켜볼 자리",
     "long_break_up": "종가가 이틀째 {line} 위예요 → 다시 선 아래로 돌아오는지 지켜볼 자리",
+    "approach_resistance": "가격이 저항 구간({line})에 가까워지고 있어요 → 닿기 전이에요, 상승이 막히는지 지켜볼 자리",
 }
 _DIR_KO = {"up": "상승", "down": "하락", "flat": "횡보"}
 
@@ -130,9 +148,10 @@ def _finished_end(bars: list[dict], i: int, tf: str) -> datetime | None:
     return _bar_end(bars[i], tf)
 
 
-def detect(bars: list[dict], tf: str, now: datetime | None = None, *, confirmed: bool = False) -> list[dict]:
+def detect(bars: list[dict], tf: str, now: datetime | None = None, *, confirmed: bool = False,
+           approach: bool = False) -> list[dict]:
     """The signals of the last finished bar of ``bars`` (oldest first; a last bar still trading at
-    ``now`` is left out)."""
+    ``now`` is left out). ``approach``: the approaches to a resistance too (#1427, a holding's)."""
     now = now or datetime.now(UTC)
     usable = [b for b in bars if b["low"] > 0 and b["close"] > 0 and b["high"] >= b["low"]]
     if usable and not confirmed and (tf in channels.GROUPED or _bar_end(usable[-1], tf) > now):
@@ -144,6 +163,7 @@ def detect(bars: list[dict], tf: str, now: datetime | None = None, *, confirmed:
     c = len(usable) - 1
     unit = a / usable[c]["close"]
     touch, brk = channels.TOUCH_ATR * unit, channels.BREAK_ATR * unit
+    near = APPROACH_ATR * unit
     lo = [math.log(b["low"]) for b in usable]
     hi = [math.log(b["high"]) for b in usable]
     cl = [math.log(b["close"]) for b in usable]
@@ -160,6 +180,10 @@ def detect(bars: list[dict], tf: str, now: datetime | None = None, *, confirmed:
     def touched_from_below(f):
         return hi[c] >= f(c) - touch and cl[c] <= f(c) + brk and hi[c - 1] < f(c - 1) - touch
 
+    def approached_from_below(f):
+        # #1427 the high first within APPROACH_ATR of the line, still short of the touch band
+        return approach and f(c) - near <= hi[c] < f(c) - touch and hi[c - 1] < f(c - 1) - near
+
     for ch in found_channels:
         cid = f"{tf}-channel-{usable[ch.i]['at']}-{usable[ch.j]['at']}"
         word = _DIR_KO[channels._direction(ch, len(usable))]
@@ -169,6 +193,8 @@ def detect(bars: list[dict], tf: str, now: datetime | None = None, *, confirmed:
                 add("touch_support", "channel_lower", cid, name, f)
             elif side == "upper" and touched_from_below(f):
                 add("touch_resistance", "channel_upper", cid, name, f)
+            elif side == "upper" and approached_from_below(f):
+                add("approach_resistance", "approach", cid, name, f)
         if cl[c] < ch.lower(c) - brk and cl[c - 1] >= ch.lower(c - 1) - brk:
             add("break_down", "channel_break", cid, f"{word} 채널 하단", ch.lower)
         elif cl[c] > ch.upper(c) + brk and cl[c - 1] <= ch.upper(c - 1) + brk:
@@ -182,6 +208,8 @@ def detect(bars: list[dict], tf: str, now: datetime | None = None, *, confirmed:
                 add("touch_support", "trend_support", tid, name, t.at)
             elif not support and touched_from_below(t.at):
                 add("touch_resistance", "trend_resistance", tid, name, t.at)
+            elif not support and approached_from_below(t.at):
+                add("approach_resistance", "approach", tid, name, t.at)
         elif t.broken_at == c:
             add("break_down" if support else "break_up", "trend_break", tid, name, t.at)
         elif c - t.broken_at <= _HORIZON[tf]:    # back at the line from the broken side, arriving
@@ -222,6 +250,8 @@ def _fmt(price: float) -> str:
 
 def _rate_line(sig: dict, rates: dict) -> str:
     role = sig["role"]
+    if role == "approach":
+        return "과거 맞은 비율: 접근은 따로 재지 않았어요"
     got = (rates.get("channel") or {}).get(role.split("_")[1]) if role.startswith("channel_") and role != "channel_break" \
         else rates.get(role) if role in ("trend_support", "trend_resistance") \
         else rates.get("trend_break") if role == "trend_break" else None
@@ -259,9 +289,18 @@ def text(sig: dict, ticker: str, tf: str, rates: dict, name: str | None = None) 
     if sig["rule"] in _CAUTION_RULES:
         say += CAUTION.get(ticker, "")
     title = f"{_ICON[sig['rule']]} · {REFERENCE} | {label(ticker, name)} {tf_ko} — {say}"
-    gap = (sig["price"] / sig["line_price"] - 1) * 100
     price_label = "관측가" if sig.get("closed_at") else "지금"
-    lines = [f"선 {_fmt(sig['line_price'])} · {price_label} {_fmt(sig['price'])} ({gap:+.2f}%)", _rate_line(sig, rates)]
+    if sig["event"] == "approach":     # #1427 how far the resistance still is, and the bar's end it was read at
+        ahead = (sig["line_price"] / sig["price"] - 1) * 100
+        lines = [f"저항 {_fmt(sig['line_price'])} · {price_label} {_fmt(sig['price'])} (저항까지 {ahead:+.2f}%)",
+                 _rate_line(sig, rates)]
+        if stamp := sig.get("closed_at") or sig.get("bar_end"):
+            ended = datetime.fromisoformat(stamp).astimezone(channels.KST)
+            lines.append(f"기준 시각 {ended:%Y-%m-%d %H:%M} KST(봉 마감)")
+    else:
+        gap = (sig["price"] / sig["line_price"] - 1) * 100
+        lines = [f"선 {_fmt(sig['line_price'])} · {price_label} {_fmt(sig['price'])} ({gap:+.2f}%)",
+                 _rate_line(sig, rates)]
     if tf in SHORT:
         lines.append(f"⚠️ {tf_ko}은 짧은 봉이라 신호가 자주 틀릴 수 있어요")
     if sig.get("closed_at"):
@@ -333,15 +372,16 @@ def clean(body: dict) -> dict:
 
 
 def _selected(sig: dict, events: dict, side: str) -> bool:
-    if not events.get(sig["event"], False):
+    if not events.get(_SWITCH.get(sig["event"], sig["event"]), False):
         return False
     return side == "both" or (sig["rule"] in _RESISTANCE) == (side == "resistance")
 
 
 def admit(sig: dict, ticker: str, tf: str, today: list[dict], before: list[dict] = (), *, auto: bool = False,
           kept: int = 0) -> bool:
-    """Whether ``sig`` goes out given the KST day's signals sent so far (``before``: the day before's,
-    for the cooldown across midnight only; ``kept``: of PER_TICKER_MAX, left to the ticker's other frames)."""
+    """Whether ``sig`` goes out given the KST day's signals sent so far (``before``: the earlier days' of _earlier,
+    for the cooldown across midnight and an approach's repeat only; ``kept``: of PER_TICKER_MAX, left to the
+    ticker's other frames). #1427 the approaches are counted apart: they take no room from the other signals."""
     if any(r["ticker"] == ticker and r["timeframe"] == tf and r["rule"] == sig["rule"] and r["line_id"] == sig["line_id"]
            for r in today):
         return False                                   # the same line, the same signal: once a day
@@ -350,9 +390,24 @@ def admit(sig: dict, ticker: str, tf: str, today: list[dict], before: list[dict]
     if any(r["ticker"] == ticker and r["timeframe"] == tf and r["event"] == sig["event"]
            and abs(at - datetime.fromisoformat(r["at"])) < gap for r in [*before, *today]):
         return False
-    if len(today) >= DAILY_MAX - (AUTO_RESERVE if auto else 0):   # #1284 the owner's own keep AUTO_RESERVE
+    if sig["event"] == "approach":
+        return _admit_approach(sig, ticker, tf, today, before)
+    others = [r for r in today if r["event"] != "approach"]
+    if len(others) >= DAILY_MAX - (AUTO_RESERVE if auto else 0):   # #1284 the owner's own keep AUTO_RESERVE
         return False
-    return sum(1 for r in today if r["ticker"] == ticker) < PER_TICKER_MAX - kept
+    return sum(1 for r in others if r["ticker"] == ticker) < PER_TICKER_MAX - kept
+
+
+def _admit_approach(sig: dict, ticker: str, tf: str, today: list[dict], before: list[dict]) -> bool:
+    """#1427 an approach's own gates: not on a bar whose touch or break of a resistance went out (one held back by a
+    gate leaves it), not a line approached, touched or broken lately (a US session spans KST midnight), its own caps."""
+    here = [r for r in [*before, *today] if r["ticker"] == ticker and r["timeframe"] == tf]
+    if any(r["at"] == sig["at"] and r["rule"] in _RESISTANCE_HIT
+           or r["line_id"] == sig["line_id"] and r["rule"] in _APPROACH_SEEN for r in here):
+        return False
+    approaches = [r for r in today if r["event"] == "approach"]
+    return (len(approaches) < APPROACH_MAX
+            and sum(1 for r in approaches if r["ticker"] == ticker) < APPROACH_PER_TICKER)
 
 
 def _cooldown(tf: str) -> timedelta:
@@ -546,7 +601,8 @@ class LineWatch:
         cfg = cfg or self.settings()
         self._schedule(ticker, tf, bars, at, seen)
         events = auto_rule(cfg)["events"] if (ticker, tf) in self.auto else cfg["events"]   # #1284
-        found = [s for s in detect(bars, tf, seen) if events.get(s["event"], False)]
+        # #1427 a holding's approaches too: the list of the last read (none with the holdings off or sold)
+        found = [s for s in detect(bars, tf, seen, approach=ticker in self._held) if _selected(s, events, "both")]
         if not found:
             return []
         index = next(i for i in range(len(bars) - 1, -1, -1) if bars[i]["at"] == found[0]["at"])
@@ -560,13 +616,15 @@ class LineWatch:
         if end > seen:
             self._due[(ticker, tf)] = at + timedelta(seconds=TICK_SEC)
             return []
+        # #1427 an approach says when the bar it was read on ended
+        found = [{**s, "bar_end": freshness_end.isoformat()} if s["event"] == "approach" else s for s in found]
         return self._deliver(ticker, tf, found, pusher, owner=owner, expected_settings=cfg)
 
     def _scan_confirmed(self, ticker: str, tf: str, rules: dict, sample: line_watch_bars.Sample,
                         end: datetime, pusher, *, expected_settings: dict, owner: SignalOwner | None = None) -> list[dict]:
         found = [{**signal, "closed_at": end.isoformat(), "source": sample.source,
                   "fetched_at": sample.fetched_at.isoformat(), "lag_minutes": sample.lag_minutes}
-                 for signal in detect(sample.bars, tf, confirmed=True)
+                 for signal in detect(sample.bars, tf, confirmed=True, approach=ticker in self._held)
                  if _selected(signal, rules["events"], rules["side"])]
         return self._deliver(ticker, tf, found, pusher, owner=owner, expected_settings=expected_settings)
 
@@ -578,8 +636,10 @@ class LineWatch:
         name = self._name(ticker)
         auto = (ticker, tf) in self.auto
         sent = []
-        order = {"long": 0, "break": 1, "retest": 2, "touch": 3}
-        for sig in sorted(found, key=lambda s: order[s["event"]]):
+        # #1427 approaches last (what the bar sent before them decides, see _admit_approach), the nearest resistance
+        # first (the cooldown holds back a second one of the bar)
+        order = {"long": 0, "break": 1, "retest": 2, "touch": 3, "approach": 4}
+        for sig in sorted(found, key=lambda s: (order[s["event"]], s["line_price"] if s["event"] == "approach" else 0)):
             if self.owner_snapshot is not None and (owner is None or owner != self.owner_snapshot()):
                 break
             title, body = text(sig, ticker, tf, rates, name)
@@ -592,7 +652,8 @@ class LineWatch:
                         break
                     today, kept = self._day(conn, day), 0
                     if auto and ticker in self.listed:     # #1429 what its listed frames have not used of theirs
-                        used = sum(1 for r in today if r["ticker"] == ticker and (ticker, r["timeframe"]) not in self.auto)
+                        used = sum(1 for r in today if r["ticker"] == ticker and r["event"] != "approach"
+                                   and (ticker, r["timeframe"]) not in self.auto)
                         kept = max(PER_TICKER_RESERVE - used, 0)
                     if not admit(sig, ticker, tf, today, self._earlier(conn, day, tf),
                                  auto=auto, kept=kept):

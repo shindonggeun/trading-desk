@@ -132,7 +132,7 @@ def test_rule_change_during_fetch_cannot_send_a_stale_support_signal(db_url, mon
     ticker = feed.ticker
     rule = {"ticker": ticker, "timeframes": ["10m"], "side": "resistance", "enabled": True}
 
-    def detect(bars, tf, now=None, *, confirmed=False):
+    def detect(bars, tf, now=None, *, confirmed=False, approach=False):
         resistance = feed.index == NEXT_TOUCH
         return [{"event": "touch", "rule": "touch_resistance" if resistance else "touch_support",
                  "role": "channel_upper" if resistance else "channel_lower", "line": "합성 채널",

@@ -268,7 +268,7 @@ def test_a_folded_bar_is_finished_only_once_the_next_has_begun():
     assert line_signals._finished_end(bars, len(bars) - 2, "240m") == datetime.fromisoformat(bars[-1]["at"])
 
 
-def _folded_touch(bars, tf, now):
+def _folded_touch(bars, tf, now, *, approach=False):
     return [{**_sig(at=bars[-2]["at"]), "role": "channel_lower", "line": "채널 하단",
              "price": 101.0, "line_price": 100.0}]
 

@@ -159,8 +159,8 @@ def test_confirmed_resistance_is_recorded_once_after_restart(watch_engine, monke
     assert watch.save({"events": {"retest": False}})["rules"] == saved["rules"]
     checked = []
 
-    def detect(rows, tf, *, confirmed):
-        checked.append((tf, confirmed))
+    def detect(rows, tf, *, confirmed, approach=False):
+        checked.append((tf, confirmed, approach))
         return [
             {"event": "touch", "rule": "touch_support", "role": "channel_lower", "line_id": "low",
              "line": "지지", "at": rows[-1]["at"], "price": 101, "line_price": 100},
@@ -181,7 +181,7 @@ def test_confirmed_resistance_is_recorded_once_after_restart(watch_engine, monke
 
     assert asyncio.run(line_signals.run_pass(watch, Prices(), None)) == 1
     assert asked == [("NQ=F", "5m", 800)]
-    assert checked == [("10m", True)] and len(sent) == 1
+    assert checked == [("10m", True, False)] and len(sent) == 1     # #1427 not a holding: no approach asked
     payload = sent[0]
     assert "닿았어요" in payload["title"] and "넘었어요" not in payload["title"]
     assert payload["closed_at"] == "2026-11-17T23:10:00+00:00"

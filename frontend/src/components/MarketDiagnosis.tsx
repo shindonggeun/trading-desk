@@ -1,7 +1,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import {
-  DIAGNOSIS_INDEXES, DIAGNOSIS_RANGES, type BreadthPoint, type DiagnosisIndex, type DiagnosisMetric,
-  type DiagnosisPoint, type DiagnosisRange, type MarketDiagnosisResponse, type PbrBaseline,
+  DIAGNOSIS_INDEXES, DIAGNOSIS_RANGES, type BreadthConstituents, type BreadthPoint, type DiagnosisIndex,
+  type DiagnosisMetric, type DiagnosisPoint, type DiagnosisRange, type MarketDiagnosisResponse, type PbrBaseline,
 } from "../marketDiagnosis";
 import DiagnosisChart, { type DiagnosisLine } from "./DiagnosisChart";
 import "./MarketDiagnosis.css";
@@ -47,6 +47,8 @@ function MetricCard({ label, metric, format, children }: {
   const status = metricStatus[metric.status];
   // #1290 원천이 아직 연결되지 않았으면(서버 pending) "결측" 대신 이유를 — 원천 연결은 #1034. 파일 손상은 결측 + 사유 그대로
   const noSource = !latest && metric.pending === true;
+  // #1034 미제공(미국 PBR · 소유자가 아닌 계정의 미국 시장 폭)은 연결할 계획이 없는 경우라 "준비 중"이 아니다 — 사유만
+  const unsupported = metric.status === "unsupported";
   return (
     <article className="diagnosis-metric" aria-labelledby={heading}>
       <div className="diagnosis-metric-head">
@@ -55,12 +57,12 @@ function MetricCard({ label, metric, format, children }: {
       </div>
       <div className="diagnosis-point-value">
         {noSource
-          ? <strong className="diagnosis-value diagnosis-value-pending">원천 준비 중</strong>
+          ? <strong className="diagnosis-value diagnosis-value-pending">{unsupported ? "값 없음" : "원천 준비 중"}</strong>
           : <strong className="diagnosis-value">{valueOrMissing(latest?.value ?? null, format)}</strong>}
         {latest?.partial && <span className="diagnosis-warning small">진행 중인 주</span>}
       </div>
       {metric.interpretation && <p>{metric.interpretation}</p>}
-      {noSource && <p className="small">이 지표의 데이터 원천을 연결하는 중이에요(#1034). 연결되면 값과 추이 그래프가 여기에 채워져요.</p>}
+      {noSource && !unsupported && <p className="small">이 지표의 데이터 원천을 연결하는 중이에요(#1034). 연결되면 값과 추이 그래프가 여기에 채워져요.</p>}
       {metric.reason && <p className="muted small">{metric.reason}</p>}
       <dl className="diagnosis-meta small">
         <div><dt>출처</dt><dd>{metric.source || "미제공"}</dd></div>
@@ -81,6 +83,16 @@ function BreadthFigures({ point }: { point: BreadthPoint }) {
   </dl>;
 }
 
+function ConstituentsNote({ info }: { info: BreadthConstituents }) {
+  return <p className="muted small">
+    <span className="diagnosis-warning small">{info.label}</span>{" "}
+    {info.day && <><time dateTime={info.day}>{info.day}</time>에 </>}
+    구성 {number.format(info.members)} 중 {number.format(info.judged)}종목 판정(일봉 없음 {number.format(info.missing)}
+    {" · "}연속 일봉 252거래일 미만 {number.format(info.short_history)}) · 구성 기준일 <time dateTime={info.as_of}>{info.as_of}</time>
+    <br />구성 출처 {info.source}
+  </p>;
+}
+
 function baselineLines(baseline: PbrBaseline): DiagnosisLine[] {
   const lines = [
     ["−2σ", baseline.minus_2sd, "outer"], ["−1σ", baseline.minus_1sd, "inner"], ["평균", baseline.mean, "center"],
@@ -96,6 +108,7 @@ function DiagnosisMetrics({ data }: { data: MarketDiagnosisResponse }) {
   return (
     <div className="diagnosis-metrics">
       <MetricCard label="52주 신고가·신저가 차이" metric={breadth} format={points}>
+        {breadth.constituents && <ConstituentsNote info={breadth.constituents} />}
         {breadth.latest && <BreadthFigures point={breadth.latest} />}
         {breadth.latest && <p className="diagnosis-line-key small"><span className="diagnosis-swatch" aria-hidden="true" />0%p 기준선</p>}
         <DiagnosisChart points={breadth.series} lines={[zero]} label="신고가·신저가" format={points}

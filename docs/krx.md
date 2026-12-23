@@ -36,9 +36,18 @@
 | `kosdaq_dd_trd` | idx | KOSDAQ 시리즈 일별시세정보 | `IDX_NM` | (KOSPI 시리즈와 같다) |
 | `drvprod_dd_trd` | idx | 파생상품지수 시세정보 (VKOSPI 등) | `IDX_NM` | BAS_DD, IDX_CLSS, IDX_NM, CLSPRC_IDX, CMPPREVDD_IDX, FLUC_RT, OPNPRC_IDX, HGPRC_IDX, LWPRC_IDX |
 | `fut_bydd_trd` | drv | 선물 일별매매정보(주식선물 외) | `ISU_CD`+`MKT_NM` | BAS_DD, PROD_NM, MKT_NM, ISU_CD, ISU_NM, TDD_CLSPRC, CMPPREVDD_PRC, TDD_OPNPRC, TDD_HGPRC, TDD_LWPRC, SPOT_PRC, SETL_PRC, ACC_TRDVOL, ACC_TRDVAL, ACC_OPNINT_QTY(미결제약정) |
-| `opt_bydd_trd` | drv | 옵션 일별매매정보(주식옵션 외) | `ISU_CD` | BAS_DD, PROD_NM, RGHT_TP_NM(CALL/PUT), ISU_CD, ISU_NM, TDD_CLSPRC, CMPPREVDD_PRC, TDD_OPNPRC, TDD_HGPRC, TDD_LWPRC, IMP_VOLT(내재변동성), NXTDD_BAS_PRC, ACC_TRDVOL, ACC_TRDVAL, ACC_OPNINT_QTY |
+| `opt_bydd_trd` | drv | 옵션 일별매매정보(주식옵션 외) | `ISU_CD`+`ISU_NM` 끝의 세션(아래) | BAS_DD, PROD_NM, RGHT_TP_NM(CALL/PUT), ISU_CD, ISU_NM, TDD_CLSPRC, CMPPREVDD_PRC, TDD_OPNPRC, TDD_HGPRC, TDD_LWPRC, IMP_VOLT(내재변동성), NXTDD_BAS_PRC, ACC_TRDVOL, ACC_TRDVAL, ACC_OPNINT_QTY |
 | `etf_bydd_trd` | etp | ETF 일별매매정보 | `ISU_CD` | BAS_DD, ISU_CD, ISU_NM, TDD_CLSPRC, CMPPREVDD_PRC, FLUC_RT, NAV, TDD_OPNPRC, TDD_HGPRC, TDD_LWPRC, ACC_TRDVOL, ACC_TRDVAL, MKTCAP, INVSTASST_NETASST_TOTAMT(순자산총액), LIST_SHRS, IDX_IND_NM, OBJ_STKPRC_IDX, CMPPREVDD_IDX, FLUC_RT_IDX |
 | `kts_bydd_trd` | bon | 국채전문유통시장 일별매매정보 | `ISU_CD`+`MKT_NM` | BAS_DD, MKT_NM, ISU_CD, ISU_NM, BND_EXP_TP_NM, GOVBND_ISU_TP_NM, CLSPRC, CMPPREVDD_PRC, CLSPRC_YD, OPNPRC, OPNPRC_YD, HGPRC, HGPRC_YD, LWPRC, LWPRC_YD, ACC_TRDVOL, ACC_TRDVAL |
+
+**옵션의 정규 · 야간 행**(#1449, 2026-12-23 실응답 1일치로 확인): 옵션 응답은 같은 `ISU_CD` 를 정규장과 야간장 두 행으로 보내지만 `MKT_NM` 이 없다.
+세션은 `ISU_NM` 끝의 `(정규)` · `(야간)` 으로만 구분된다. 하루 12,572행 중 표기 없는 이름이 74종목(두 행씩)이다.
+
+- 두 세션을 모두 저장한다. code 는 `ISU_CD|정규`, `ISU_CD|야간` 이다. 표기 없는 이름은 `ISU_CD`, 두 번째 행은 `ISU_CD|2` 다. 버리는 행이 없으니 읽는 규칙을 바꿔도 KRX 에 다시 묻지 않고 `krx derive` 만 돌리면 된다. 대신 야간장이 있는 날의 옵션 행 수는 두 배가 된다.
+- 읽는 쪽(`futures_oi.options`)은 정규장 행만 쓴다.
+- **표기 없는 이름의 두 행**은 어느 쪽이 정규장인지 응답만으로 알 수 없다. 표기 있는 종목은 야간 행이 먼저 왔지만, 순서는 KRX 가 약속한 것이 아니라서 근거로 쓰지 않는다.
+  미결제약정과 내재변동성을 각각 비교해 두 행이 같으면 그 값을 쓰고, 다르면 그 값을 비우고 종목 수를 WARNING 로그로 남긴다. 한 행만 온 이름은 그대로 쓴다(야간장이 없던 날의 자료).
+- 야간 표기 행은 있는데 정규 표기 행이 하나도 없는 날은 #1449 전에 저장된 날이다. 풋/콜 · ATM 내재변동성을 비우고 WARNING 을 남긴다. 고치는 방법은 아래 "야간 행만 저장된 옵션 날짜 바로잡기".
 
 **VKOSPI**: `drvprod_dd_trd` 의 `IDX_NM == "코스피 200 변동성지수"` 행, 종가는 `CLSPRC_IDX`(#602 가 읽는다).
 이 이름은 공개 저장소 두 곳의 실응답 기반 파서([gomtang-dori/Korea-Gomtang-Index](https://github.com/gomtang-dori/Korea-Gomtang-Index) `src/lib/krx_dvrprod_index.py`,
@@ -60,6 +69,19 @@
 - **백필**: `python -m desk.cli krx backfill --api <ID|all> --from 2015-01-01 [--to YYYY-MM-DD] [--max-calls 3000] [--refetch-empty]` — 서버 컨테이너 안에서([deploy.md §11](deploy.md#11-krx-open-api-일별-이력-601)).
   하루 한도 안에서 나눠 돌리면 남은 날부터 이어 받는다. 거절 · 오류 · 한도로 멈추면 exit 1.
   `krx status` 는 서비스별 날 수 · 기간 · 행 수와 "달력상 개장일인데 행이 0" 인 날 수를 보인다 — 그런 날은 `--refetch-empty` 로 다시 받는다. 옵션(`opt_bydd_trd`)은 하루 수천 행이라 오래 받을수록 DB 가 커진다.
+- **야간 행만 저장된 옵션 날짜 바로잡기**(#1449): `krx_days` 에 날짜가 있어 보통 백필과 `--refetch-empty` 로는 다시 받지 않는다. 수정본을 배포한 뒤 서버 컨테이너 안에서 차례로 돌린다.
+
+  ```sh
+  # 1. 대상 날 수만 본다(KRX 를 부르지 않는다)
+  python -m desk.cli krx backfill --api opt_bydd_trd --from 2026-12-01 --refetch-night --max-calls 0
+  # 2. 그날들을 다시 받는다(하루 1건, 빠진 날도 함께 받는다)
+  python -m desk.cli krx backfill --api opt_bydd_trd --from 2026-12-01 --refetch-night
+  # 3. 파생 이력(futures_oi_daily)을 다시 계산한다(KRX 를 부르지 않는다)
+  python -m desk.cli krx derive --from 2026-12-01
+  ```
+
+  `--from` 은 옵션 이력이 저장된 첫날로 맞춘다(`krx status --api opt_bydd_trd`). 바로잡힌 날은 대상에서 빠지므로 중간에 멈추면 2번을 다시 돌린다. 다시 1번을 돌려 대상이 없으면 끝이다.
+  확인 값: 2026-12-22 코스피200 옵션 정규장 미결제약정 합 411,501, 거래량 67,980.
 - 키가 없으면(로컬 · 테스트) 아무것도 묻지 않는다. 테스트는 KRX 형식대로 손으로 만든 응답(`backend/tests/fixtures/krx/`, 키 · 헤더 없음)만 쓴다.
 
 ### 첫 영업일 수집 리허설 (#601)
@@ -106,7 +128,7 @@ VKOSPI 이력(`drvprod_dd_trd`) · 선물 미결제(`fut_bydd_trd`) · 방향 �
 
 - **고르는 행**
   - 선물: `PROD_NM` 이 공백을 빼고 `코스피200선물` 이고, `MKT_NM` 에 `야간` 이 없는 분기물.
-  - 옵션: `PROD_NM` 이 `코스피200옵션` 인 월물(위클리 · 미니는 뺀다).
+  - 옵션: `PROD_NM` 이 `코스피200옵션` 인 월물(위클리 · 미니는 뺀다)의 정규장 행. 세션과 표기 없는 이름의 규칙은 위 "옵션의 정규 · 야간 행".
   - 만기월은 `ISU_NM` 의 YYYYMM 에서 읽는다. 첫 실응답에서 이름 형식을 확인한다.
 - **최근월물**: 만기일(둘째 목요일, 휴장이면 앞 영업일)이 그날 이후인 가장 가까운 분기물이다. 만기일 당일도 그 월물이고, 한투 화면과 같다.
 - **미결제 증감**

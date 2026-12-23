@@ -16,7 +16,8 @@ for a year's line on every request. The rows are derived again (idempotent) afte
   the expiry itself, where the front month's open interest moves to the next one.
 - A business day KRX has no rows for (not collected yet) leaves the next day's changes empty: two
   days' difference is not written as one.
-- Options: the monthly KOSPI200 options only (no weeklies, no minis). ``pc_oi_ratio`` = put / call
+- Options: the monthly KOSPI200 options only (no weeklies, no minis), the regular session's rows (#1449:
+  the session is at the end of ISU_NM; options() says what it does with a name that carries none). ``pc_oi_ratio`` = put / call
   open interest over every listed month; ``atm_iv`` = the mean implied volatility of the call and put
   at the strike nearest the index, from the nearest month with at least ROLL_DAYS business days left.
 - ``features_before(day, at)`` hands the direction call (#572) only rows dated before ``day`` and
@@ -37,14 +38,13 @@ from sqlalchemy.engine import Engine
 
 from . import market_calendar
 from .db import futures_oi_daily, krx_daily, now
-from .krx import num, open_days, ready_at
+from .krx import NIGHT, REGULAR, SESSION_RE, name_session, num, open_days, ready_at
 
 log = logging.getLogger(__name__)
 
 FUT_API, OPT_API = "fut_bydd_trd", "opt_bydd_trd"
 FUT_PRODUCT = "코스피200선물"      # PROD_NM without spaces; the mini, weekly and stock futures differ
 OPT_PRODUCT = "코스피200옵션"      # the monthly options; weeklies are "코스피200 위클리 옵션(...)"
-NIGHT = "야간"                     # MKT_NM of the night session - the regular session's rows are read
 QUARTERS = (3, 6, 9, 12)
 ROLL_DAYS = 5
 MAX_DAYS = 1000
@@ -99,17 +99,46 @@ def futures(rows: Iterable[dict]) -> list[dict]:
 
 
 def options(rows: Iterable[dict]) -> list[dict]:
-    """The monthly KOSPI200 options: [{right, month, expiry, strike, oi, iv}]."""
-    out = []
+    """The regular session's monthly KOSPI200 options of one day: [{right, month, expiry, strike, oi, iv}].
+
+    KRX sends each option twice, told apart only by "(정규)" / "(야간)" at the end of ISU_NM (#1449). A name
+    without either is read when it comes once; when it comes twice nothing says which row is the regular
+    one, so a value the two rows agree on is used and one they differ on is left empty. A day with night
+    rows but no regular one (stored before the fix) gives nothing rather than the night's values."""
+    rows = list(rows)
+    sessions = {name_session(r.get("ISU_NM")) for r in rows}
+    if NIGHT in sessions and REGULAR not in sessions:
+        log.warning("krx options %s: night rows only - fetch the day again (krx backfill --refetch-night, "
+                    "docs/krx.md)", rows[0].get("BAS_DD"))
+        return []
+    out: list[dict] = []
+    unmarked: dict[str, dict] = {}
+    differ: set[str] = set()
     for r in rows:
+        session = name_session(r.get("ISU_NM"))
+        if session == NIGHT:
+            continue
         if _bare(r.get("PROD_NM")) != OPT_PRODUCT:
             continue
         right = str(r.get("RGHT_TP_NM") or "").strip().upper()
-        ym, strike = _month(r.get("ISU_NM")), STRIKE_RE.search(str(r.get("ISU_NM") or ""))
+        name = SESSION_RE.sub("", str(r.get("ISU_NM") or ""))
+        ym, strike = _month(name), STRIKE_RE.search(name)
         if right not in ("CALL", "PUT") or ym is None or strike is None:
             continue
-        out.append({"right": right, "month": ym, "expiry": expiry_of(*ym), "strike": float(strike.group(1)),
-                    "oi": num(r.get("ACC_OPNINT_QTY")), "iv": num(r.get("IMP_VOLT"))})
+        o = {"right": right, "month": ym, "expiry": expiry_of(*ym), "strike": float(strike.group(1)),
+             "oi": num(r.get("ACC_OPNINT_QTY")), "iv": num(r.get("IMP_VOLT"))}
+        if not session:
+            code = str(r.get("ISU_CD") or "").strip()
+            if (first := unmarked.setdefault(code, o)) is not o:
+                for key in ("oi", "iv"):
+                    if first[key] != o[key]:
+                        first[key] = None
+                        differ.add(code)
+                continue
+        out.append(o)
+    if differ:
+        log.warning("krx options %s: %d option(s) without a session in the name have two rows that differ - "
+                    "the differing values are left out (docs/krx.md)", rows[0].get("BAS_DD"), len(differ))
     return out
 
 

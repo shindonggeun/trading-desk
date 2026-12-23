@@ -1,14 +1,16 @@
 """#603 KOSPI200 futures open interest · basis · put/call from the KRX rows in krx_daily. The rows are
 hand-made in KRX's documented shape (docs/krx.md) - no KRX call, no key."""
 
+import json
 import logging
 from datetime import UTC, date, datetime
+from pathlib import Path
 
 import pytest
 from sqlalchemy import func, insert, select
 
-from desk import cli, futures_oi
-from desk.db import futures_oi_daily, krx_daily, make_engine, migrate
+from desk import cli, futures_oi, krx
+from desk.db import futures_oi_daily, krx_daily, krx_days, make_engine, migrate
 
 AT = datetime(2026, 12, 30, 0, 0, tzinfo=UTC)
 
@@ -186,3 +188,109 @@ def test_derive_from_the_cli_needs_no_key(engine, monkeypatch, db_url, capsys):
     monkeypatch.delenv("DESK_KRX_API_KEY", raising=False)
     assert cli.main(["krx", "derive", "--from", "2026-12-09", "--to", "2026-12-09"]) == 0
     assert "1 day(s) written" in capsys.readouterr().out
+
+
+# --- #1449 the option service sends each option twice (night, then regular), told apart only in ISU_NM
+
+TUE = date(2026, 12, 22)
+
+
+def _sessions() -> list[dict]:
+    """Synthetic rows in the real answer's shape: no MKT_NM, "(야간)" / "(정규)" at the end of the name."""
+    path = Path(__file__).parent / "fixtures" / "krx" / "opt_sessions.json"
+    return json.loads(path.read_text(encoding="utf-8"))["OutBlock_1"]
+
+
+def _stored_before_the_fix(engine, day: date, rows: list[dict]) -> None:
+    """What the collector kept until #1449: the first row of each ISU_CD, under the bare code."""
+    first: dict[str, dict] = {}
+    for r in rows:
+        first.setdefault(r["ISU_CD"], r)
+    with engine.begin() as conn:
+        conn.execute(insert(krx_daily), [{"api": "opt_bydd_trd", "bas_dd": day, "code": c, "payload": r,
+                                          "fetched_at": AT} for c, r in first.items()])
+        conn.execute(insert(krx_days).values(api="opt_bydd_trd", bas_dd=day, rows=len(first), fetched_at=AT))
+
+
+def _desk(engine) -> krx.KrxDaily:
+    return krx.KrxDaily(engine, krx.Client(""), clock=lambda: AT)
+
+
+def test_both_option_sessions_are_stored_and_the_regular_one_is_read(engine, caplog):
+    rows = _sessions()
+    assert all("MKT_NM" not in r for r in rows)
+    desk = _desk(engine)
+    assert desk.store("opt_bydd_trd", TUE, rows) == (len(rows), 0)
+    with engine.connect() as conn:
+        codes = set(conn.execute(select(krx_daily.c.code)).scalars())
+    assert {"TESTC2701550|야간", "TESTC2701550|정규", "TESTC2702600", "TESTC2702600|2"} <= codes
+    _store(engine, "fut_bydd_trd", TUE, [fut(TUE, "202703", 200_000, spot=552.0)])
+    with caplog.at_level(logging.WARNING, logger="desk.futures_oi"):
+        assert futures_oi.FuturesOi(engine, clock=lambda: AT).derive(TUE, TUE) == 1
+    p = futures_oi.FuturesOi(engine).history(1)[0]
+    # the regular rows, plus the unmarked call whose two rows agree; the unmarked put's differ, so it is out
+    assert p["pc_oi_ratio"] == round((1_500 + 600) / (1_000 + 500 + 500), 4)
+    assert p["atm_iv"] == 21.0 and p["atm_iv_expiry"] == "2027-01-14"       # (20 + 22) / 2, not the night's 32
+    assert "1 option(s) without a session in the name" in caplog.text
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_the_option_sessions_are_read_the_same_in_any_row_order(flip):
+    rows = _sessions()[::-1] if flip else _sessions()
+    got = {(o["right"], o["month"], o["strike"]): (o["oi"], o["iv"]) for o in futures_oi.options(rows)}
+    assert got == {("CALL", (2027, 1), 550.0): (1_000, 20.0), ("PUT", (2027, 1), 550.0): (1_500, 22.0),
+                   ("CALL", (2027, 1), 560.0): (500, 19.0), ("PUT", (2027, 1), 560.0): (600, 21.0),
+                   ("CALL", (2027, 2), 600.0): (500, 18.0), ("PUT", (2027, 2), 600.0): (None, None)}
+
+
+def test_a_day_kept_with_night_rows_only_gives_no_option_values(engine, caplog):
+    _stored_before_the_fix(engine, TUE, _sessions())
+    _store(engine, "fut_bydd_trd", TUE, [fut(TUE, "202703", 200_000, spot=552.0)])
+    with caplog.at_level(logging.WARNING, logger="desk.futures_oi"):
+        futures_oi.FuturesOi(engine, clock=lambda: AT).derive(TUE, TUE)
+    p = futures_oi.FuturesOi(engine).history(1)[0]
+    assert p["oi"] == 200_000 and p["pc_oi_ratio"] is None and p["atm_iv"] is None
+    assert "--refetch-night" in caplog.text
+
+
+def test_only_the_days_kept_with_night_rows_only_are_listed_for_a_refetch(engine):
+    desk = _desk(engine)
+    old, fixed, single = date(2026, 12, 21), TUE, date(2026, 12, 23)
+    _stored_before_the_fix(engine, old, _sessions())
+    desk.store("opt_bydd_trd", fixed, _sessions())
+    desk.store("opt_bydd_trd", single, [opt(single, "CALL", "202701", 550, 1, 20.0)])   # names without a session
+    assert desk.night_only("opt_bydd_trd", old, single) == [old]
+    assert desk.night_only("opt_bydd_trd", fixed, single) == []
+    assert desk.night_only("fut_bydd_trd", old, single) == []
+    desk.store("opt_bydd_trd", old, _sessions())
+    assert desk.night_only("opt_bydd_trd", old, single) == []
+
+
+def test_refetch_night_from_the_cli_repairs_the_day_and_derive_its_history(engine, monkeypatch, db_url, capsys):
+    mon, asked = date(2026, 12, 21), []
+    for d in (mon, TUE):
+        _store(engine, "fut_bydd_trd", d, [fut(d, "202703", 200_000, spot=552.0)])
+    _stored_before_the_fix(engine, mon, _sessions())
+    _desk(engine).store("opt_bydd_trd", TUE, _sessions())
+    futures_oi.FuturesOi(engine).derive(mon, TUE)
+
+    def fetch(self, api, day):
+        asked.append((api, day))
+        return _sessions()
+
+    monkeypatch.setattr(krx.Client, "fetch", fetch)
+    monkeypatch.setattr(cli, "now", lambda: AT)
+    monkeypatch.setenv("DESK_DATABASE_URL", db_url)
+    monkeypatch.setenv("DESK_KRX_API_KEY", "not-a-real-key")
+    days = ["--from", "2026-12-21", "--to", "2026-12-22"]
+    args = ["krx", "backfill", "--api", "opt_bydd_trd", *days]
+    assert cli.main(args) == 0 and asked == []                       # stored already: a plain rerun asks nothing
+    assert cli.main([*args, "--refetch-night", "--max-calls", "0"]) == 0 and asked == []    # only says how many
+    assert "1 of them stored with the night rows only (2026-12-21 ~ 2026-12-21)" in capsys.readouterr().out
+    assert cli.main([*args, "--refetch-night"]) == 0 and asked == [("opt_bydd_trd", mon)]
+    assert "krx derive --from 2026-12-21 --to 2026-12-21" in capsys.readouterr().out
+    assert cli.main([*args, "--refetch-night"]) == 0 and len(asked) == 1                    # repaired: not again
+    assert cli.main(["krx", "derive", *days]) == 0
+    by = {p["date"]: p for p in futures_oi.FuturesOi(engine).history(5)}
+    assert by["2026-12-21"]["pc_oi_ratio"] == by["2026-12-22"]["pc_oi_ratio"] == 1.05
+    assert by["2026-12-21"]["atm_iv"] == 21.0

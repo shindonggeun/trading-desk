@@ -33,8 +33,8 @@ account's request polls, and never takes a seat.
 Secrets: the app key and secret only go to KIS over HTTPS (``/oauth2/Approval``) for the websocket's
 approval key. KIS serves real-time data on plain ``ws://`` only, so the approval key crosses the
 network unencrypted. This app subscribes quotes with it, but the same key could also subscribe the
-account's real-time fill notices (they need the HTS ID as well), and it stays valid at KIS for about
-a day after it was issued - an accepted risk (docs/security.md §5). It is never logged: errors are
+account's real-time fill notices (they need the HTS ID as well), and it stays valid at KIS for
+about a day after its issue as far as known (#1448: unconfirmed) - an accepted risk (docs/security.md §5). It is never logged: errors are
 logged by type and KIS' own short message, never with a request, and the websockets library's
 frame logging is held above DEBUG.
 """
@@ -72,7 +72,8 @@ FRESH_SEC = 60.0           # an older last trade is not served (a halt, a silent
 SILENT_SEC = 90.0          # no frame at all (KIS sends PINGPONG regularly): the socket is dead
 RECONCILE_SEC = 1.0
 LOOKUPS_PER_ROUND = 2      # US exchange lookups per reconcile round, so a burst cannot stall it
-APPROVAL_TTL_SEC = 12 * 3600.0   # KIS keeps an approval key a day; renew well before
+# 12 hours: no KIS document we could check says how long an approval key lives (a day is unconfirmed, #1448)
+APPROVAL_TTL_SEC = 12 * 3600.0
 APPROVAL_MIN_GAP_SEC = 60.0      # never ask KIS for approval keys in a loop
 REJECT_SEC = 600.0               # a ticker KIS refused is not asked again for this long
 EXCHANGE_RETRY_SEC = 3600.0

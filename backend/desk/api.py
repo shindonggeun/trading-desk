@@ -212,7 +212,9 @@ LIVE_RECORD_RETRY_SEC = 300.0   # #1005 a live-record read that failed is tried 
 POSITIONING_PARALLEL = 6   # Cboe chains are ~2 MB each (#154); 6 at once: +11~35 MB peak, 16 tickers in 3 rounds (#1339)
 POSITIONING_QUOTE_SEC = 5.0
 TOKEN_TICK_SEC = 5.0       # #688 the minting process looks at the shared broker tokens this often
-TOKEN_AHEAD_SEC = 600.0    # and renews one this long before it expires (readers trim 300 s)
+# and renews one this long before it expires (readers trim 300 s) - the KIS access token once a day at
+# 06:00 KST instead (#1448, desk.futures_flow.token_due)
+TOKEN_AHEAD_SEC = 600.0
 CREDIT_INTERVAL_SEC = 6 * 3600   # KOFIA posts the day's numbers the next business day (#155)
 CREDIT_RETRY_SEC = 15 * 60
 BOARD_PARALLEL = 6      # concurrent session / quote lookups per call
@@ -1226,8 +1228,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         async def keep_tokens() -> float:
             if not await asyncio.to_thread(lambda: issuer_lock_held() and policy.current()):
                 raise RuntimeError("broker issuer lock lost")
-            # #688 the minting process renews the shared broker tokens ahead of expiry and answers the
-            # other processes' requests (desk.token_store); the KIS approval key only when one was asked for
+            # #688 the minting process renews the shared broker tokens ahead of expiry (the KIS access token once
+            # a day at 06:00 KST, #1448) and answers the other processes' requests (desk.token_store); the KIS
+            # approval key only when one was asked for
             keeps = [(type(o).__name__, o.keep_token) for o in token_owners]
             if kis_feed is not None:
                 keeps.append(("KisStream", kis_feed.keep_approval))

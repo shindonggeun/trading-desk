@@ -268,14 +268,14 @@ class KrxDaily:
     def night_only(self, api: str, first: date, last: date) -> list[date]:
         """#1449 the days stored before the option rows were told apart by session: the first row of each
         ISU_CD (the night one) was kept and the regular one dropped. Such a day has night rows and no code
-        with a session in it; a day fetched again since has, so a rerun does not list it."""
+        ending in REGULAR; a day fetched again since has, so a rerun does not list it."""
         if not APIS[api].session_in_name:
             return []
         of_day = and_(krx_daily.c.api == api, krx_daily.c.bas_dd == krx_days.c.bas_dd)
         with self.engine.connect() as conn:
             days = list(conn.execute(select(krx_days.c.bas_dd).where(and_(
                 krx_days.c.api == api, krx_days.c.bas_dd >= first, krx_days.c.bas_dd <= last, krx_days.c.rows > 0,
-                ~select(krx_daily.c.id).where(and_(of_day, krx_daily.c.code.like("%|%"))).exists(),
+                ~select(krx_daily.c.id).where(and_(of_day, krx_daily.c.code.like(f"%|{REGULAR}"))).exists(),
             )).order_by(krx_days.c.bas_dd)).scalars())
             out = []
             for d in days:

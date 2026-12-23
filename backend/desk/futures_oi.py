@@ -103,12 +103,16 @@ def options(rows: Iterable[dict]) -> list[dict]:
 
     KRX sends each option twice, told apart only by "(정규)" / "(야간)" at the end of ISU_NM (#1449). A name
     without either is read when it comes once; when it comes twice nothing says which row is the regular
-    one, so a value the two rows agree on is used and one they differ on is left empty. A day with night
-    rows but no regular one (stored before the fix) gives nothing rather than the night's values."""
+    one, so a value the two rows agree on is used and one they differ on is left empty. A day where most
+    night rows have no regular one beside them (stored before the fix) gives nothing rather than the
+    ratio of the few options left."""
     rows = list(rows)
-    sessions = {name_session(r.get("ISU_NM")) for r in rows}
-    if NIGHT in sessions and REGULAR not in sessions:
-        log.warning("krx options %s: night rows only - fetch the day again (krx backfill --refetch-night, "
+    codes: dict[str, set[str]] = {NIGHT: set(), REGULAR: set(), "": set()}
+    for r in rows:
+        codes[name_session(r.get("ISU_NM"))].add(str(r.get("ISU_CD") or "").strip())
+    alone = codes[NIGHT] - codes[REGULAR]
+    if len(alone) * 2 > len(codes[NIGHT]):
+        log.warning("krx options %s: night rows without the regular ones - fetch the day again (krx backfill --refetch-night, "
                     "docs/krx.md)", rows[0].get("BAS_DD"))
         return []
     out: list[dict] = []

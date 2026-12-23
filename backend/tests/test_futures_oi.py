@@ -244,7 +244,9 @@ def test_the_option_sessions_are_read_the_same_in_any_row_order(flip):
 
 
 def test_a_day_kept_with_night_rows_only_gives_no_option_values(engine, caplog):
-    _stored_before_the_fix(engine, TUE, _sessions())
+    # an option KRX sent for the regular session only does not make the day whole
+    lone = {**opt(TUE, "CALL", "202701", 900, 10, 40.0), "ISU_NM": "코스피200 C 202701 900.0 (정규)"}
+    _stored_before_the_fix(engine, TUE, [*_sessions(), lone, {**lone, "RGHT_TP_NM": "PUT", "ISU_CD": "TESTLONEP"}])
     _store(engine, "fut_bydd_trd", TUE, [fut(TUE, "202703", 200_000, spot=552.0)])
     with caplog.at_level(logging.WARNING, logger="desk.futures_oi"):
         futures_oi.FuturesOi(engine, clock=lambda: AT).derive(TUE, TUE)
@@ -264,6 +266,9 @@ def test_only_the_days_kept_with_night_rows_only_are_listed_for_a_refetch(engine
     assert desk.night_only("fut_bydd_trd", old, single) == []
     desk.store("opt_bydd_trd", old, _sessions())
     assert desk.night_only("opt_bydd_trd", old, single) == []
+    # an answer with the night rows only is still one to ask again
+    desk.store("opt_bydd_trd", old, [r for r in _sessions() if "정규" not in r["ISU_NM"]])
+    assert desk.night_only("opt_bydd_trd", old, single) == [old]
 
 
 def test_refetch_night_from_the_cli_repairs_the_day_and_derive_its_history(engine, monkeypatch, db_url, capsys):
@@ -288,7 +293,7 @@ def test_refetch_night_from_the_cli_repairs_the_day_and_derive_its_history(engin
     assert cli.main([*args, "--refetch-night", "--max-calls", "0"]) == 0 and asked == []    # only says how many
     assert "1 of them stored with the night rows only (2026-12-21 ~ 2026-12-21)" in capsys.readouterr().out
     assert cli.main([*args, "--refetch-night"]) == 0 and asked == [("opt_bydd_trd", mon)]
-    assert "krx derive --from 2026-12-21 --to 2026-12-21" in capsys.readouterr().out
+    assert "krx derive --from 2026-12-21 --to 2026-12-22" in capsys.readouterr().out
     assert cli.main([*args, "--refetch-night"]) == 0 and len(asked) == 1                    # repaired: not again
     assert cli.main(["krx", "derive", *days]) == 0
     by = {p["date"]: p for p in futures_oi.FuturesOi(engine).history(5)}

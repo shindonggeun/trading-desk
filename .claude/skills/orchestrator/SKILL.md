@@ -16,9 +16,9 @@ Git 규칙의 정본은 [docs/git-workflow.md](../../../docs/git-workflow.md) �
 | 위치 · 호출 흐름을 모르는 탐색 | `explorer` | Haiku 5.5 · medium |
 | 이슈 시작, 푸시 · PR 생성, diff 확인, 머지 후 정리 | `/issue-start` · `/pr` · `git-ops` | Haiku 5.5 · low |
 | 설계 (`ARCHITECTURE`, `T3`) | `architect` | Fable 5.2 · max |
-| 단순 구현 (`T0` ~ `T1`) | `implementer` 또는 메인 세션 | Sonnet 5.5 · high (필요하면 xhigh) |
-| 어려운 구현 · 치명적 버그 · 중요한 기능 (`T2` ~ `T3`) | `senior-implementer` | Opus 5.5 · xhigh |
-| 검토 | `security-reviewer` · `reviewer` | Opus 5.5 · xhigh |
+| 단순 구현 (`T0` ~ `T1`) | `implementer` 또는 메인 세션 | Sonnet 5.6 · high (필요하면 xhigh) |
+| 어려운 구현 · 치명적 버그 · 중요한 기능 (`T2` ~ `T3`) | `senior-implementer` | Opus 5.6 · xhigh |
+| 검토 | `security-reviewer` · `reviewer` | Opus 5.6 · xhigh |
 
 - 위치를 아는 파일 몇 개 읽기, 커밋 한 번 같은 단일 작업은 메인 세션이 직접 한다. 하위 에이전트는 띄우는 비용이 더 크다.
 - `max` 는 설계에만 쓴다 — 토큰이 많이 들고 과하게 생각하기 쉽다. Fable 은 플랜에 따라 사용 크레딧으로 청구될 수 있다.

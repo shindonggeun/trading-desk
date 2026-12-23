@@ -24,10 +24,10 @@ commerce-foundry 의 구성을 이 저장소 규모(1인, Python 백엔드 하�
 | `explorer` | 파일 위치 · 호출 흐름 · 영향 범위 찾기 | `claude-haiku-5-5` · medium | 아니오 |
 | `git-ops` | 브랜치 · 워크트리 · 커밋 · 푸시 · 이슈 · PR · diff 확인 · 머지 후 정리 | `claude-haiku-5-5` · low | 저장소 밖 임시 파일만 |
 | `architect` | 경계 · 보안 구조 · 저장소 · 배포 설계안 | `claude-fable-5-2` · max | 아니오 |
-| `implementer` | 단순 구현(T0~T1) — 위치 · 계약 · 검증이 정해진 한 모듈 안 | `claude-sonnet-5-5` · high (필요하면 xhigh) | 예 |
-| `senior-implementer` | 어려운 구현(T2~T3) · 치명적 버그 · 인증/브로커/스키마/동시성 | `claude-opus-5-5` · xhigh | 예 |
-| `security-reviewer` | 인증 · 세션 · 쿠키 · CSRF · 비밀정보 · 브로커 키 경계 검토 | `claude-opus-5-5` · xhigh | 아니오 |
-| `reviewer` | 최종 diff 의 정확성 · 회귀 · 테스트 검토 | `claude-opus-5-5` · xhigh | 아니오 |
+| `implementer` | 단순 구현(T0~T1) — 위치 · 계약 · 검증이 정해진 한 모듈 안 | `claude-sonnet-5-6` · high (필요하면 xhigh) | 예 |
+| `senior-implementer` | 어려운 구현(T2~T3) · 치명적 버그 · 인증/브로커/스키마/동시성 | `claude-opus-5-6` · xhigh | 예 |
+| `security-reviewer` | 인증 · 세션 · 쿠키 · CSRF · 비밀정보 · 브로커 키 경계 검토 | `claude-opus-5-6` · xhigh | 아니오 |
+| `reviewer` | 최종 diff 의 정확성 · 회귀 · 테스트 검토 | `claude-opus-5-6` · xhigh | 아니오 |
 
 `/issue-start` · `/pr` 는 `git-ops` 로 포크되며 스킬 frontmatter 에 `claude-haiku-5-5` · low 를 적어 둔다.
 
@@ -76,9 +76,9 @@ python -B -X utf8 -m unittest discover -s scripts -p "test_*.py"
 | `explorer` (Haiku 5.5 · medium) | `explorer` | fast · medium |
 | `git-ops` (Haiku 5.5 · low) | `git_ops` | fast · low |
 | `architect` (Fable 5.2 · max) | `architect` | design · xhigh (설계에 필요하면 max) |
-| `implementer` (Sonnet 5.5 · high) | `implementer` | work · high |
-| `senior-implementer` (Opus 5.5 · xhigh) | `senior_implementer` | work · xhigh |
-| `security-reviewer` · `reviewer` (Opus 5.5 · xhigh) | `security_reviewer` · `reviewer` | work · xhigh |
+| `implementer` (Sonnet 5.6 · high) | `implementer` | work · high |
+| `senior-implementer` (Opus 5.6 · xhigh) | `senior_implementer` | work · xhigh |
+| `security-reviewer` · `reviewer` (Opus 5.6 · xhigh) | `security_reviewer` · `reviewer` | work · xhigh |
 
 Codex 등급은 `.codex/agent-models.json` 의 `models` 에서 실제 ID 로 바뀐다(fast `gpt-6.1-terra` · design `gpt-6.3-astra` · work `gpt-6.2-sol`).
 역할마다 `roles.<역할>` 에 등급과 effort 를 적고, 역할 목록은 `.claude/agents` 와 같아야 한다(스크립트가 검사한다).

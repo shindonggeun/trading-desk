@@ -2,7 +2,7 @@
 name: senior-implementer
 description: trading-desk 의 어려운 구현(T2~T3) · 치명적 버그 수정 · 중요한 기능을 맡길 때 사용한다. 인증 · 세션, 브로커(토스) 키, DB 스키마 · 마이그레이션, 실행 동시성(RunManager · Hub · 워커 스레드), SSE 재생, TradingAgents 경계가 걸린 변경을 근본 원인부터 확인해 고치고 회귀 테스트와 검사를 돌려 보고한다. 설계가 정해지지 않았으면 먼저 architect 를 쓴다.
 tools: Read, Grep, Glob, Bash, Edit, Write
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 ---
 

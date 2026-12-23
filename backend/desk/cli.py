@@ -508,7 +508,7 @@ def _krx(engine, args, key: str) -> int:
         print(f"{api}: {len(days)} day(s) to fetch" + (f", {len(night)} of them stored with the night rows only "
                                                        f"({night[0]} ~ {night[-1]})" if night else ""))
         if night:
-            print(f"  받은 뒤 파생 이력도 다시 만든다: python -m desk.cli krx derive --from {night[0]} --to {night[-1]}")
+            print(f"  받은 뒤 파생 이력도 다시 만든다: python -m desk.cli krx derive --from {first} --to {last}")
         for i in range(0, len(days), 100):
             if left <= 0:
                 print("--max-calls 를 다 썼다 — 다시 돌리면 남은 날부터 받는다")

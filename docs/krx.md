@@ -47,7 +47,7 @@
 - 읽는 쪽(`futures_oi.options`)은 정규장 행만 쓴다.
 - **표기 없는 이름의 두 행**은 어느 쪽이 정규장인지 응답만으로 알 수 없다. 표기 있는 종목은 야간 행이 먼저 왔지만, 순서는 KRX 가 약속한 것이 아니라서 근거로 쓰지 않는다.
   미결제약정과 내재변동성을 각각 비교해 두 행이 같으면 그 값을 쓰고, 다르면 그 값을 비우고 종목 수를 WARNING 로그로 남긴다. 한 행만 온 이름은 그대로 쓴다(야간장이 없던 날의 자료).
-- 야간 표기 행은 있는데 정규 표기 행이 하나도 없는 날은 #1449 전에 저장된 날이다. 풋/콜 · ATM 내재변동성을 비우고 WARNING 을 남긴다. 고치는 방법은 아래 "야간 행만 저장된 옵션 날짜 바로잡기".
+- 야간 표기 종목의 절반 넘게 정규 행이 없는 날은 정규장 행이 빠진 날로 본다(#1449 전에 저장된 날이 그렇다). 풋/콜 · ATM 내재변동성을 비우고 WARNING 을 남긴다. 고치는 방법은 아래 "야간 행만 저장된 옵션 날짜 바로잡기".
 
 **VKOSPI**: `drvprod_dd_trd` 의 `IDX_NM == "코스피 200 변동성지수"` 행, 종가는 `CLSPRC_IDX`(#602 가 읽는다).
 이 이름은 공개 저장소 두 곳의 실응답 기반 파서([gomtang-dori/Korea-Gomtang-Index](https://github.com/gomtang-dori/Korea-Gomtang-Index) `src/lib/krx_dvrprod_index.py`,
@@ -81,7 +81,21 @@
   ```
 
   `--from` 은 옵션 이력이 저장된 첫날로 맞춘다(`krx status --api opt_bydd_trd`). 바로잡힌 날은 대상에서 빠지므로 중간에 멈추면 2번을 다시 돌린다. 다시 1번을 돌려 대상이 없으면 끝이다.
-  확인 값: 2026-12-22 코스피200 옵션 정규장 미결제약정 합 411,501, 거래량 67,980.
+  3번은 2번을 나눠 돌렸더라도 처음 정한 `--from` 전체로 돌린다. 2번 출력의 `empty` 가 0 이 아니면(오래된 날의 응답이 비었다) 그날 행은 비워졌으니 `--refetch-empty` 로 다시 받는다.
+
+  아래 명령이 찍는 정규장 미결제약정 합과 거래량을 이슈 #1449 의 2026-12-22 값과 대조한다. 마지막 숫자는 계산에 실제로 들어간 미결제약정 합이다. 0 이면 이름 형식을 읽지 못한 것이고, 첫 숫자와 다르면 표기 없는 종목만큼의 차이다.
+
+  ```sh
+  python - <<'PY'
+  from datetime import date
+  from desk import futures_oi as f, krx
+  from desk.db import make_engine
+  from desk.settings import Settings
+  rows = krx.KrxDaily(make_engine(Settings().database_url), krx.Client("")).rows(f.OPT_API, date(2026, 12, 22))
+  mine = [r for r in rows if f._bare(r["PROD_NM"]) == f.OPT_PRODUCT and krx.name_session(r["ISU_NM"]) == krx.REGULAR]
+  print(*(sum(krx.num(r[k]) or 0 for r in mine) for k in ("ACC_OPNINT_QTY", "ACC_TRDVOL")), sum(o["oi"] or 0 for o in f.options(rows)))
+  PY
+  ```
 - 키가 없으면(로컬 · 테스트) 아무것도 묻지 않는다. 테스트는 KRX 형식대로 손으로 만든 응답(`backend/tests/fixtures/krx/`, 키 · 헤더 없음)만 쓴다.
 
 ### 첫 영업일 수집 리허설 (#601)

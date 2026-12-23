@@ -3240,6 +3240,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         # #1230 any other gets no quote event and subscribes nothing (the KIS feed, estimates): it polls REST.
         # The request's view as well (desk.view): an owner check that failed there leaves the stream a guest's
         reads = not request_view.guest() and await _admit(sees_market_reads, request)
+
+        def still_reads() -> bool:
+            return active_session(request) and sees_market_reads(request)
+
         if market_streams.get(key, 0) >= MARKET_STREAMS_PER_SESSION:
             raise HTTPException(429, f"at most {MARKET_STREAMS_PER_SESSION} market streams at once")
         sub = bus.subscribe(wanted, names, owner, reads=reads)
@@ -3259,7 +3263,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     sub.estimates = want_estimates(names)
                 yield "retry: 3000" + NL2
                 for event in bus.snapshot(sub):
+                    if reads and not await _admit(still_reads):      # #1012 as below
+                        return
                     yield frame(event["kind"], event, event["event_id"])
+                if reads and not await _admit(still_reads):
+                    return
                 degraded, _why = bus.degraded(sub)
                 yield frame("ready", {"v": market_bus.VERSION, "channels": list(wanted), "bus": bus.mode,
                                       "degraded": degraded})
@@ -3271,13 +3279,15 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                     except TimeoutError:
                         event = None
                     heartbeat = loop.time() >= next_check
+                    # Logout, revocation, or expiry takes effect before sending more market data. #1012 the owner's
+                    # stream: before every event, not at the heartbeat only - its quotes tell which tickers the owner
+                    # reads. #1221 one who is no longer the owner (binding moved, approval lapsed) reconnects as any other
+                    if reads:
+                        if not await _admit(still_reads):
+                            return
+                    elif heartbeat and await asyncio.to_thread(auth.resolve, token, touch=False) is None:
+                        return
                     if heartbeat:
-                        # Logout, revocation, or expiry takes effect before sending more market data.
-                        if await asyncio.to_thread(auth.resolve, token, touch=False) is None:
-                            return
-                        # #1221 an owner who is no longer one (binding moved, approval lapsed) reconnects as any other
-                        if reads and not await _admit(sees_market_reads, request):
-                            return
                         for ticker in watched_quotes:
                             kis_feed.want(ticker)
                         if "quote" in wanted and reads:
@@ -3302,8 +3312,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
                 if not market_streams[key]:
                     del market_streams[key]
 
+        cache = _RUN_READ_CACHE if protected else {"Cache-Control": "no-cache"}      # #1012
         return StreamingResponse(frames(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+                                 headers={**cache, "X-Accel-Buffering": "no"})
 
     @app.get("/api/live/kis")
     async def kis_status(request: Request, response: Response):   # loop thread: the stream mutates status() dicts

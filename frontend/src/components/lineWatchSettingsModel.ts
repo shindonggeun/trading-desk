@@ -22,7 +22,10 @@ export function autoWatch(watch: Pick<LineWatch, "enabled" | "holdings" | "auto"
     : !on ? null
     : !watch.enabled ? "선 알림을 켜면 보유 종목을 읽어 와요."
     : timeframes.length > 0 && events.length === 0 ? "보유 종목에 쓰는 알림 유형(닿음 · 돌파·이탈 · 되돌림)이 모두 꺼져 있어 알리지 않아요."
-    : held.length === 0 ? "아직 읽어 온 보유 종목이 없거나 규칙으로 모두 꺼 두었어요. 몇 분마다 다시 읽어요." : null;
+    : held.length > 0 ? null
+    // #1446 역할을 나눈 서버: 감시하는 프로세스의 목록이 이 응답에 오지 않는다
+    : auto.held_elsewhere === true ? "보유 종목 감시는 서버의 다른 프로그램이 맡고 있어 여기에 목록을 보여 줄 수 없어요. 목록이 비어 보여도 감시가 멈췄다는 뜻은 아니에요."
+    : "아직 읽어 온 보유 종목이 없거나 규칙으로 모두 꺼 두었어요. 몇 분마다 다시 읽어요.";
   return { on, available: auto.holdings_available, always: auto.always, held, note, timeframes, events,
     alwaysTimeframes: auto.timeframes ?? [], alwaysEvents: chosen(auto.events) };
 }

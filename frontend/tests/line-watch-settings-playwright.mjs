@@ -200,6 +200,37 @@ async function separatesHeldFramesFromTheManualWatch(browser, width) {
   console.log(width + "px · held frames stay apart from the manual watch and unknown signal kinds still render");
 }
 
+async function tellsHoldingsAreWatchedElsewhere(browser, width) {
+  const context = await browser.newContext({ viewport: { width, height: 900 }, hasTouch: width === 390, serviceWorkers: "block" });
+  try {
+    await context.route(url => url.origin !== server.origin, route => route.abort("blockedbyclient"));
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const auto = { always: ["NQ=F"], held: [], holdings_available: true, timeframes: ["1d"], events: { touch: true },
+      held_timeframes: ["15m", "30m"], held_events: { touch: true, break: true, retest: false, long: false } };
+    let view = { ...common, enabled: true, holdings: true, auto: { ...auto, held_elsewhere: true } };
+    await page.route(server.origin + watchPath, route => route.fulfill({ json: view }));
+    await page.goto(server.origin + "/#/settings");
+    const panel = page.locator(".line-watch");
+    const elsewhere = panel.getByText("보유 종목 감시는 서버의 다른 프로그램이 맡고 있어 여기에 목록을 보여 줄 수 없어요. 목록이 비어 보여도 감시가 멈췄다는 뜻은 아니에요.", { exact: true });
+    const unread = panel.getByText(/^아직 읽어 온 보유 종목이 없거나/);
+    await elsewhere.waitFor();
+    assert.equal(await unread.count(), 0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+
+    // an older server does not send the value
+    view = { ...view, auto };
+    await page.reload();
+    await unread.waitFor();
+    assert.equal(await elsewhere.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+  console.log(width + "px · holdings watched in another process are not called unread");
+}
+
 try {
   const browser = await chromium.launch({ channel: "chrome" });
   try {
@@ -207,6 +238,7 @@ try {
     await allowsDisablingWhileDraftIsUnsaved(browser);
     for (const width of [390, 1440]) await describesRecordedSignalWithoutPromisingDelivery(browser, width);
     for (const width of [390, 1440]) await separatesHeldFramesFromTheManualWatch(browser, width);
+    for (const width of [390, 1440]) await tellsHoldingsAreWatchedElsewhere(browser, width);
   } finally {
     await browser.close();
   }

@@ -46,3 +46,22 @@ test("#1430 the holdings' own frames and events stay apart from NQ=F's", () => {
     held_timeframes: [], held_events: {} } });
   assert.deepEqual([hidden.timeframes, hidden.events], [[], []]);
 });
+
+test("#1446 holdings watched in another process are not called unread or turned off", () => {
+  const split = (extra = {}, held = [], available = true) =>
+    autoWatch({ enabled: true, holdings: true, ...extra, auto: { ...auto(held, available), held_elsewhere: true, ...extra.auto } });
+  const elsewhere = "보유 종목 감시는 서버의 다른 프로그램이 맡고 있어 여기에 목록을 보여 줄 수 없어요. 목록이 비어 보여도 감시가 멈췄다는 뜻은 아니에요.";
+  assert.equal(split().note, elsewhere);
+  assert.doesNotMatch(split().note, /아직|꺼 두었/);
+  // one process, or an older server that does not send the value
+  const unread = "아직 읽어 온 보유 종목이 없거나 규칙으로 모두 꺼 두었어요. 몇 분마다 다시 읽어요.";
+  assert.equal(split({ auto: { held_elsewhere: false } }).note, unread);
+  assert.equal(autoWatch({ enabled: true, holdings: true, auto: auto([]) }).note, unread);
+  // what the owner can act on still comes first
+  assert.match(split({}, [], false).note, /보호 모드/);
+  assert.equal(split({ holdings: false }).note, null);
+  assert.equal(split({ enabled: false }).note, "선 알림을 켜면 보유 종목을 읽어 와요.");
+  assert.match(split({ auto: { held_timeframes: ["30m"], held_events: { touch: false } } }).note, /알림 유형.*모두 꺼져/);
+  // a list that did arrive needs no notice
+  assert.deepEqual([split({}, ["SOXL"]).held, split({}, ["SOXL"]).note], [["SOXL"], null]);
+});

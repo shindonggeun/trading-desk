@@ -3,6 +3,7 @@ Redis pub/sub between processes (fakeredis), and the SSE contract of docs/market
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime, timedelta
 
 import fakeredis
@@ -629,6 +630,7 @@ def test_the_route_sends_the_latest_values_then_ready_then_events(db_url, monkey
         with client.stream("GET", "/api/stream/market?channels=futures,quote,alert&tickers=NVDA") as response:
             assert response.headers["content-type"].startswith("text/event-stream")
             assert response.headers["x-accel-buffering"] == "no"
+            assert response.headers["cache-control"] == "no-cache"       # legacy (protected: private, no-store)
             lines = response.iter_lines()
             first = _frames(lines, "ready")
             market_bus.publish("alert", "flow_shift", {"text": "외국인 순매도 전환"}, "desk")
@@ -645,9 +647,152 @@ def test_the_route_sends_the_latest_values_then_ready_then_events(db_url, monkey
     assert status["on"] is True and status["mode"] == "local" and status["alert"] == 1
 
 
-def _wait_sync(predicate, seconds=3.0):
-    import time
+PROTECTED_PATH = "/api/stream/market?channels=quote,futures,alert&tickers=NVDA"
 
+
+def test_protected_quote_history_is_private_to_the_approved_owner(db_url, monkeypatch):
+    """#1012 the approved owner's stream replays the live quote and the estimate and is never cached; #1230 another
+    account's gets no quote, replayed or live. No protected stream gets a holding alert (no verified owner)."""
+    from fastapi.testclient import TestClient
+
+    from tests.test_api import OWNER
+    from tests.test_status_access import OTHER, _app, _login
+
+    bus = Bus()
+    monkeypatch.setattr(market_bus, "BUS", bus)
+    monkeypatch.setattr(market_bus, "HEARTBEAT_SEC", 0.05)
+    monkeypatch.setattr(market_bus, "QUOTE_GAP_SEC", 0)
+    monkeypatch.setattr(market_bus, "_current_estimate", lambda *_: True)      # whatever session it is now
+    with TestClient(_app(db_url, protected=True), base_url="https://testserver") as client:
+        quote, estimate, futures = {"price": 200.0}, {"price": 201.0, "state": "estimate"}, {"price": 400.5}
+
+        def publish_quotes():
+            bus.publish("quote", "NVDA", quote, "toss")
+            bus.publish("quote", "NVDA", estimate, market_bus.ESTIMATE_SOURCE, feed=True)
+            bus.publish("quote", "AAPL", {"price": 100.0}, "kis", feed=True)
+
+        def publish_alerts():
+            bus.publish("alert", "holding_alert", {"text": "synthetic holding"}, "desk")
+            bus.publish("alert", "flow_shift", {"text": "public flow"}, "desk")
+
+        publish_quotes()
+        bus.publish("futures", "view", futures, "kis_futures")
+        assert _wait_sync(lambda: bus.stats()["quote"] == 3 and bus.stats()["futures"] == 1)
+
+        _login(client, OWNER)
+        with client.stream("GET", PROTECTED_PATH) as response:
+            lines = response.iter_lines()
+            first = _frames(lines, "ready")
+            assert response.headers["cache-control"] == "private, no-store"
+            assert [event["payload"] for kind, event in first if kind == "quote"] == [quote, estimate]
+            assert "quote" not in first[-1][1]["degraded"]
+            publish_alerts()
+            assert [event["key"] for kind, event in _frames(lines, "alert") if kind == "alert"] == ["flow_shift"]
+
+        _login(client, OTHER)
+        with client.stream("GET", PROTECTED_PATH) as response:
+            lines = response.iter_lines()
+            first = _frames(lines, "ready")
+            assert response.headers["cache-control"] == "private, no-store"
+            assert [kind for kind, _ in first] == ["futures", "ready"]
+            assert first[0][1]["payload"] == futures and first[-1][1]["degraded"] == ["quote"]
+            publish_quotes()
+            publish_alerts()
+            after = _frames(lines, "alert")
+            assert [event["key"] for kind, event in after if kind in market_bus.KINDS] == ["flow_shift"]
+
+
+def _lose(client, monkeypatch, protected: bool, lost: str) -> None:
+    """The open stream's account stops being the owner (approval), or its session ends."""
+    from desk.auth import Auth
+    from desk.privacy import OwnerResources
+
+    if lost == "session":
+        assert client.post("/api/auth/logout").status_code == 204
+    elif protected:
+        monkeypatch.setattr(OwnerResources, "current", lambda *_: False)
+    else:
+        monkeypatch.setattr(Auth, "owner_id", lambda _self: -1)
+
+
+@pytest.mark.parametrize("lost", ["approval", "session"])
+@pytest.mark.parametrize("protected", [False, True], ids=["legacy", "protected"])
+def test_the_owners_stream_checks_access_before_the_next_quote(db_url, monkeypatch, protected, lost):
+    """#1012 a quote right after the owner's access ended is not sent: the check does not wait for the heartbeat."""
+    from fastapi.testclient import TestClient
+
+    from tests.test_api import OWNER
+    from tests.test_status_access import OTHER, _app, _login
+
+    bus = Bus()
+    monkeypatch.setattr(market_bus, "BUS", bus)
+    monkeypatch.setattr(market_bus, "HEARTBEAT_SEC", 30)            # no heartbeat within the test
+    monkeypatch.setattr(market_bus, "QUOTE_GAP_SEC", 0)
+    with TestClient(_app(db_url, protected=protected), base_url="https://testserver") as client:
+        _login(client, OWNER if protected else OTHER)                # legacy: the first account is the owner
+        with client.stream("GET", "/api/stream/market?channels=quote&tickers=NVDA") as response:
+            lines = response.iter_lines()
+            assert [kind for kind, _ in _frames(lines, "ready")] == ["ready"]
+            bus.publish("quote", "NVDA", {"price": 200.0}, "toss")
+            sent = _frames(lines, "degraded")                       # the quote, then that quotes are fresh again
+            assert [kind for kind, _ in sent] == ["quote", "degraded"] and sent[0][1]["payload"] == {"price": 200.0}
+            _lose(client, monkeypatch, protected, lost)
+            lost_at = time.monotonic()
+            bus.deliver_private("quote", "NVDA", {"price": 201.0}, "toss")      # #1262 an account path's quote as well
+            assert _frames(lines, "quote") == []
+            assert time.monotonic() - lost_at < 15                   # the quote ended it, not the heartbeat
+        assert _wait_sync(lambda: bus.stats()["streams"] == 0)
+
+
+@pytest.mark.parametrize("held", [("quote", "NVDA"), ("flow", "KOSPI:1w"), None], ids=["quote", "opened-tab", "nothing"])
+def test_access_lost_while_the_stream_opens_ends_it_before_the_replay(db_url, monkeypatch, held):
+    """#1012 no kept quote, no flow of a tab only a screen opened (#1221), nor ``ready`` (whose ``degraded`` tells of
+    the quotes) goes to an owner no more."""
+    from fastapi.testclient import TestClient
+
+    from tests.test_api import OWNER
+    from tests.test_status_access import _app, _login
+
+    bus = Bus()
+    monkeypatch.setattr(market_bus, "BUS", bus)
+    monkeypatch.setattr(market_bus, "HEARTBEAT_SEC", 30)
+    with TestClient(_app(db_url, protected=True), base_url="https://testserver") as client:
+        _login(client, OWNER)
+        if held:
+            bus.publish(*held, {"synthetic": 1}, "toss")
+            assert _wait_sync(lambda: bus.stats()[held[0]] == 1)
+        snapshot = bus.snapshot
+
+        def lose_then_replay(sub):
+            _lose(client, monkeypatch, True, "approval")
+            return snapshot(sub)
+
+        monkeypatch.setattr(bus, "snapshot", lose_then_replay)
+        with client.stream("GET", "/api/stream/market?channels=quote,flow&tickers=NVDA") as response:
+            assert response.status_code == 200 and _frames(response.iter_lines(), "ready") == []
+
+
+def test_another_accounts_stream_still_ends_at_the_heartbeat_after_its_logout(db_url, monkeypatch):
+    """The owner's check before each event leaves the other streams' session check at the heartbeat as it was."""
+    from fastapi.testclient import TestClient
+
+    from tests.test_status_access import OTHER, _app, _login
+
+    monkeypatch.setattr(market_bus, "BUS", Bus())
+    monkeypatch.setattr(market_bus, "HEARTBEAT_SEC", 0.05)
+    with TestClient(_app(db_url, protected=True), base_url="https://testserver") as client:
+        _login(client, OTHER)
+        with client.stream("GET", "/api/stream/market?channels=quote,futures&tickers=NVDA") as response:
+            lines = response.iter_lines()
+            assert _frames(lines, "heartbeat")[-1][0] == "heartbeat"
+            assert client.post("/api/auth/logout").status_code == 204
+            beats = 0
+            for line in lines:                      # until the server ends it - not a hang if it never does
+                beats += line == "event: heartbeat"
+                assert beats < 400
+
+
+def _wait_sync(predicate, seconds=3.0):
     for _ in range(int(seconds / 0.02)):
         if predicate():
             return True

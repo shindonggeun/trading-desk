@@ -13,7 +13,18 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, insert, select
 
 from desk import api as api_module
-from desk import jobs, live, market_bus, morning_brief, prewarm, privacy_admin, reports, run_queue, sessions
+from desk import (
+    jobs,
+    live,
+    market_bus,
+    market_diagnosis,
+    morning_brief,
+    prewarm,
+    privacy_admin,
+    reports,
+    run_queue,
+    sessions,
+)
 from desk import prices as prices_module
 from desk.account_owner import AccountOwnerStore
 from desk.api import create_app
@@ -259,6 +270,26 @@ def _assert_owner_exits(mode, client, run_id, *, preserve_run=False):
 def test_the_owner_still_gets_the_account_on_the_same_paths(desk):
     mode, client, engine = desk
     _assert_owner_exits(mode, client, _seed(mode, client, engine))
+
+
+def test_only_the_owner_reads_the_us_breadth_made_from_the_accounts_toss_bars(desk, tmp_path, monkeypatch):
+    """#1034 the unofficial US breadth comes from Toss' daily bars (its terms: the account owner's own use): a
+    second account gets the unsupported state, the same as with no file."""
+    from tests.test_market_diagnosis_us import NOW1, _published
+
+    _mode, client, _engine = desk
+    _published(tmp_path)
+    read = market_diagnosis.Diagnosis.read
+    monkeypatch.setattr(market_diagnosis.Diagnosis, "read", lambda _reader, index, span, **kw: read(
+        market_diagnosis.Diagnosis(tmp_path / "kospi.json"), index, span, NOW1, **kw))
+    answers = {}
+    for account in (OWNER, OTHER):
+        _login(client, account)
+        answers[account] = client.get("/api/market/diagnosis", params={"index": "sp500"}).json()
+    owner, other = answers[OWNER]["breadth"], answers[OTHER]["breadth"]
+    assert owner["status"] == "ok" and owner["constituents"]["members"] == 3 and owner["latest"] is not None
+    assert answers[OTHER]["as_of"] is None and other["status"] == "unsupported" and other["series"] == []
+    assert other["constituents"] is None and other["latest"] is None
 
 
 @pytest.fixture

@@ -179,7 +179,7 @@ def test_diagnosis_route_requires_session_validates_query_and_serializes_latest(
     monkeypatch.setattr(market_diagnosis, "DEFAULT_PATH", path)
     read = market_diagnosis.Diagnosis.read
     monkeypatch.setattr(market_diagnosis.Diagnosis, "read",
-                        lambda reader, index, span: read(reader, index, span, AFTER_RELEASE))
+                        lambda reader, index, span, **kw: read(reader, index, span, AFTER_RELEASE, **kw))
     with _client(db_url, login=False) as client:
         assert client.get(ROUTE).status_code == 401
         assert client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD}).status_code == 204

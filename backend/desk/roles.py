@@ -31,7 +31,9 @@ Read back from the database instead where they are not made (#1005): the earning
 earnings pass reads every account's favorites itself) and ``calibration.TABLE``'s live record (the analyst's
 scoring sets it, the api's ``calibration_live`` job reads the scored runs back for the playbooks). 13F institutional
 holdings (``funds``, collector) share ``state.json`` and table/ticker caches through ``funds13f.CACHE_DIR`` on
-the shared volume, which the api syncs on startup and reads (#1422).
+the shared volume, which the api syncs on startup and reads (#1422). The unofficial US breadth
+(``market_breadth_us``, collector) writes its snapshots beside the approved ones on that volume, where the api's
+diagnosis reads them (#1034, desk.market_diagnosis_us).
 
 A run's events already cross processes on PostgreSQL (desk.run_events: ``pg_notify`` on write, the ``run_events``
 job listens where the streams are served), and runs from the api to the analyst (desk.run_queue).
@@ -86,6 +88,8 @@ JOBS: tuple[tuple[str, str, str, str | None, str], ...] = (
     ("reports", "정기 리포트 생성", "ChatGPT · 야후", "report_scheduler", ANALYST),
     ("report_delivery", "리포트 알림 발송", "Web Push", "report_scheduler", ANALYST),
     ("funds", "13F 기관 보유", "SEC EDGAR", None, COLLECTOR),
+    # #1034 the api reads its snapshots from the shared volume (desk.market_diagnosis.Diagnosis, the owner only)
+    ("market_breadth_us", "미국 지수 신고가 · 신저가 폭(비공식 구성 이력)", "토스 · index-constitution", None, COLLECTOR),
     ("scoring", "분석 채점", "야후", None, ANALYST),
     # #1005 the playbooks' live record read back from the scored runs where the scoring runs elsewhere - off in all
     ("calibration_live", "플레이북 보정 live 기록 따라 읽기", "DB 채점 결과", None, API),

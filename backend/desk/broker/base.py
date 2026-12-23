@@ -171,6 +171,12 @@ class Broker(ABC):
         """Up to ``count`` bars of ``interval`` (1m | 1d), oldest first."""
         raise NotImplementedError
 
+    async def daily_page(self, symbol: str, before: str | None = None) -> tuple[list[Bar], str | None]:
+        """#1034 one page of adjusted daily bars (oldest first, each ``at`` its trading day as YYYY-MM-DD) ending
+        before ``before`` (the latest when None), and the ``before`` of the next older page (None on the last).
+        Read-only, like everything here."""
+        raise NotImplementedError
+
     async def usd_krw(self) -> float:
         """KRW per 1 USD now; desk.portfolio falls back on Yahoo without it."""
         raise NotImplementedError

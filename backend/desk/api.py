@@ -89,6 +89,7 @@ from . import (
     market_bus,
     market_calendar,
     market_diagnosis,
+    market_diagnosis_us,
     market_outlook,
     market_outlook_sources,
     market_watchboard,
@@ -1842,6 +1843,13 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         start("report_scheduler", settings.report_every_days > 0 and not settings.fake_runs,
               write_reports, reports.RETRY_SEC)
         start("funds", feeds_on, refresh_funds, lambda: funds.next_delay(), "13F refresh failed")
+        # #1034 the US indexes' unofficial highs / lows from Toss' daily bars: the same broker the market reads
+        # (prices, sector_movers) go through; its files are read where the screens are (Diagnosis, owner only)
+        us_breadth = market_diagnosis_us.Collector(
+            broker, market_diagnosis.DEFAULT_PATH.parent,
+            report=lambda what: jobs.mark_error("market_breadth_us", what))   # a step that did not do its work
+        start("market_breadth_us", feeds_on and broker.name == "toss", us_breadth.step,
+              market_diagnosis_us.RETRY_SEC, "US market breadth collection failed")
         # Scripted runs have made-up levels; scoring them against real bars means nothing.
         scoring_on = settings.score_interval_sec > 0 and not settings.fake_runs
         start("scoring", scoring_on, score_plans, settings.score_interval_sec, "plan scoring failed")
@@ -2905,9 +2913,10 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     @app.get("/api/market/diagnosis")
     async def market_diagnosis_read(response: Response, index: market_diagnosis.Index = "kospi",
                                     span: Annotated[market_diagnosis.Range, Query(alias="range")] = "3y"):
-        """The authenticated weekly market diagnosis, read from a prepared snapshot (#1034)."""
+        """The authenticated weekly market diagnosis, read from a prepared snapshot (#1034). The unofficial US
+        breadth (Toss' daily bars: their terms allow the owner's own use only) answers the owner's view alone."""
         response.headers["Cache-Control"] = "private, no-store"
-        return await asyncio.to_thread(diagnosis_reader.read, index, span)
+        return await asyncio.to_thread(diagnosis_reader.read, index, span, owner=not request_view.guest())
 
     @app.get("/api/market/flow-board/kr")
     async def korean_flow_board(request: Request, market: Literal["kospi", "kosdaq"] = "kospi",

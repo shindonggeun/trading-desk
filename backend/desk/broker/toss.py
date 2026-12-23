@@ -49,6 +49,8 @@ ALONE_MAX = DEMAND_MAX_KEYS
 # #994 the form of a symbol the prices read is asked for (005930, NVDA, BRK.B): anything else - a comma, a
 # caret, '=' - is never sent, so one odd ticker cannot get a many-symbol ask refused for every other one
 _SYMBOL = re.compile(r"[A-Za-z0-9.\-]{1,20}")
+# #1034 GET /api/v1/candles answers at most this many bars a call
+CANDLE_PAGE = 200
 
 
 def _symbol_form(symbol: object) -> bool:
@@ -532,13 +534,32 @@ class TossBroker(Broker):
     async def candles(self, symbol: str, interval: str, count: int) -> list[Bar]:
         payload = await self._get("/api/v1/candles", params={
             "symbol": symbol, "interval": interval, "count": min(max(count, 1), 200), "adjusted": "true"})
+        return self._candle_bars(payload)
+
+    @_provider_errors
+    async def daily_page(self, symbol: str, before: str | None = None) -> tuple[list[Bar], str | None]:
+        """#1034 a page of CANDLE_PAGE adjusted daily bars, each ``at`` the trading day as Toss writes it
+        (YYYY-MM-DD: a daily stamp is the day at a local midnight whose offset is not specified, so it is never
+        moved to UTC). Toss' ``nextBefore`` is passed back as it came (a number as its text)."""
+        params = {"symbol": symbol, "interval": "1d", "count": CANDLE_PAGE, "adjusted": "true"}
+        if before is not None:
+            params["before"] = before
+        payload = await self._get("/api/v1/candles", params=params)
+        following = payload.get("nextBefore") if isinstance(payload, dict) else None
+        if isinstance(following, int) and not isinstance(following, bool):
+            following = str(following)
+        bars = self._candle_bars(payload, written_day=True)
+        return bars, following if isinstance(following, str) and following else None
+
+    def _candle_bars(self, payload, *, written_day: bool = False) -> list[Bar]:
+        at = _written_day if written_day else _iso
         bars = []
         for row in _rows(payload, "candles"):
             values = [self._number(row.get(k)) for k in ("openPrice", "highPrice", "lowPrice", "closePrice")]
             stamp = row.get("timestamp") or row.get("date")
             if None in values or not stamp:
                 continue
-            bars.append(Bar(_iso(stamp), *values, self._number(row.get("volume")) or 0.0))
+            bars.append(Bar(at(stamp), *values, self._number(row.get("volume")) or 0.0))
         return sorted(bars, key=lambda bar: bar.at)
 
     @_provider_errors
@@ -644,6 +665,11 @@ def _rows(payload, key: str) -> list[dict]:
     if isinstance(payload, dict):
         payload = payload.get(key, payload.get("items", []))
     return payload if isinstance(payload, list) else []
+
+
+def _written_day(value) -> str:
+    """#1034 the trading day a daily stamp is written with: its first ten characters, a date (else ValueError)."""
+    return date.fromisoformat(str(value)[:10]).isoformat()
 
 
 def _iso(value) -> str:

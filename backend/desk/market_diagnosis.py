@@ -28,6 +28,10 @@ DEFAULT_PATH = Path.home() / ".tradingagents" / "market-diagnosis" / "kospi.json
 CACHE_SEC = 30
 SNAPSHOT_BYTES = 16 * 1024 * 1024
 LOOKBACK = 252
+# #1034 the unofficial US breadth: read SETTLE after a session's close (desk.market_diagnosis_us), and expected for
+# that session only UNOFFICIAL_GRACE later - a day's collection takes a while
+UNOFFICIAL_SETTLE = timedelta(minutes=30)
+UNOFFICIAL_GRACE = timedelta(minutes=60)
 BREADTH_METHOD = "시점별 구성종목의 분할 조정 252거래일 신고가% - 신저가%의 거래일별 주간 산술평균"
 PBR_METHOD = "공식 지수 일별 PBR의 주간 산술평균, 전체 기준 기간 완료 주의 모표준편차"
 # #1034 docs/market-diagnosis.md "원천 확인" 표의 결론. 승인 스냅숏이 없을 때만 쓰인다.
@@ -153,6 +157,47 @@ class Snapshot(FiniteModel):
         return self
 
 
+class Constituents(FiniteModel):
+    """#1034 which constituents an unofficial US breadth stands on, and how many of them its last day judged:
+    ``members`` = ``judged`` + ``missing`` (no daily bar that day, unusable codes included) + ``short_history``
+    (a bar, but fewer than 252 sessions in a row)."""
+    basis: Literal["unofficial"]
+    label: str
+    source: str
+    revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    as_of: date
+    valid_before: date
+    members: int = Field(ge=0)
+    judged: int = Field(ge=0)
+    missing: int = Field(ge=0)
+    short_history: int = Field(ge=0)
+    coverage_pct: float = Field(ge=0, le=100)
+    min_coverage_pct: int = Field(ge=0, le=100)
+    day: date | None
+
+    @model_validator(mode="after")
+    def check_counts(self) -> Constituents:
+        if self.members != self.judged + self.missing + self.short_history:
+            raise ValueError("Constituent counts must add up to the members")
+        if not self.as_of < self.valid_before or (self.day is not None and self.day >= self.valid_before):
+            raise ValueError("The constituent history is valid only before its next reconstitution")
+        return self
+
+
+class UnofficialSnapshot(Snapshot):
+    """#1034 ``<index>.unofficial.json``: a US index's breadth from unofficial constituents and Toss daily bars
+    (desk.market_diagnosis_us) - apart from the approved files, shown to the owner only (``Diagnosis.read``)."""
+    constituents: Constituents
+
+    @model_validator(mode="after")
+    def check_unofficial(self) -> UnofficialSnapshot:
+        if MARKETS[self.index] != "us" or self.pbr or self.pbr_source:
+            raise ValueError("An unofficial snapshot is a US index's breadth only")
+        if any(p.as_of is not None and p.as_of >= self.constituents.valid_before for p in self.breadth):
+            raise ValueError("No observation on or after the constituents' next reconstitution")
+        return self
+
+
 @dataclass
 class PriceWindow:
     last: int = -2
@@ -240,8 +285,10 @@ def build(lines: Iterable[str], as_of: date | None = None) -> Snapshot:
     return _build(header, _days(rows, set(header.sessions), header.as_of), as_of)
 
 
-def _build(header: InputHeader, daily: Iterator[DailyInput], as_of: date | None = None) -> Snapshot:
-    """Aggregate ordered, validated daily rows on the declared exchange calendar."""
+def _build(header: InputHeader, daily: Iterator[DailyInput], as_of: date | None = None, *,
+           min_coverage_pct: float = 0, windows: dict[str, PriceWindow] | None = None) -> Snapshot:
+    """Aggregate ordered, validated daily rows on the declared exchange calendar. ``min_coverage_pct`` and
+    ``windows`` (each symbol's price window, left as of ``as_of``) are for desk.market_diagnosis_us (#1034)."""
     if not header.sessions or header.sessions != sorted(set(header.sessions)):
         raise ValueError("Exchange sessions must be nonempty, unique, and in ascending order")
     as_of = header.as_of if as_of is None else as_of
@@ -260,7 +307,7 @@ def _build(header: InputHeader, daily: Iterator[DailyInput], as_of: date | None 
     # The export may start midweek. Count preceding sessions as missing so that week cannot enter the baseline.
     first_week = _monday(first)
     weeks[first_week].expected = len(_sessions(market, first_week, first - timedelta(days=1)))
-    windows: dict[str, PriceWindow] = {}
+    windows = {} if windows is None else windows
     for number, day in enumerate(header.sessions):
         week = _monday(day)
         if week > _monday(as_of):
@@ -273,7 +320,7 @@ def _build(header: InputHeader, daily: Iterator[DailyInput], as_of: date | None 
         if row is None or row.date != day:
             continue
         if header.breadth_source:
-            _observe_breadth(counts, row, number, windows)
+            _observe_breadth(counts, row, number, windows, min_coverage_pct)
         if header.pbr_source and row.pbr is not None and row.pbr > 0:
             counts.pbrs.append(row.pbr)
             counts.pbr_at = day
@@ -288,7 +335,10 @@ def _build(header: InputHeader, daily: Iterator[DailyInput], as_of: date | None 
                     pbr=[c.pbr(w) for w, c in weeks.items() if c.expected and header.pbr_source])
 
 
-def _observe_breadth(counts: WeekCounts, row: DailyInput, number: int, windows: dict[str, PriceWindow]) -> None:
+def _observe_breadth(counts: WeekCounts, row: DailyInput, number: int, windows: dict[str, PriceWindow],
+                     min_coverage_pct: float = 0) -> None:
+    """``min_coverage_pct``: a day whose judged members (``sample``) are fewer than this share of its members
+    gives no observation (#1034 the unofficial US breadth: 90). The default keeps every day with a sample."""
     sample, highs, lows = 0, 0, 0
     for symbol, bar in row.bars.items():
         if bar is None or not 0 < bar[1] <= bar[0]:
@@ -301,7 +351,10 @@ def _observe_breadth(counts: WeekCounts, row: DailyInput, number: int, windows: 
             sample += 1
             highs += record[0]
             lows += record[1]
-    counts.eligible_members += len(row.members or ())
+    eligible = len(row.members or ())
+    if sample * 100 < min_coverage_pct * eligible:
+        sample = highs = lows = 0           # too few members judged that day: no observation, nothing made up
+    counts.eligible_members += eligible
     counts.sample_size += sample
     if sample:
         counts.high_pcts.append(highs / sample * 100)
@@ -402,13 +455,13 @@ class _Loaded:
         return self
 
 
-def _load(path: Path, index: Index) -> _Loaded:
+def _load(path: Path, index: Index, model: type[Snapshot] = Snapshot) -> _Loaded:
     try:
         with path.open("rb") as stream:
             raw = stream.read(SNAPSHOT_BYTES + 1)
         if len(raw) > SNAPSHOT_BYTES:
             raise InvalidExport("input_too_large")
-        snapshot = Snapshot.model_validate(_decode_export_line(raw.decode("utf-8")))
+        snapshot = model.model_validate(_decode_export_line(raw.decode("utf-8")))
         if snapshot.index != index:
             raise InvalidExport("index_mismatch")
         return _Loaded(snapshot, _baseline(snapshot))
@@ -443,11 +496,53 @@ def _diagnosis_metric(name: str, current: _Loaded, recovery: _Loaded, start: dat
     return _metric(series, source, start, expected, supported, baseline, issue=issue)
 
 
+UNOFFICIAL_STALE = ("고정한 구성 이력은 {valid_before} 정기 변경 전까지만 맞아 그날부터는 계산하지 않습니다. "
+                    "구성 이력 갱신이 필요합니다.")
+UNOFFICIAL_LOW_COVERAGE = ("마지막 계산일 {day}에 판정할 수 있는 구성 종목이 {coverage_pct:g}%로 기준 {min_pct}%에 "
+                           "못 미쳐 그날 값은 내지 않았습니다.")
+
+
+def _unofficial_view(index: Index, span: Range, loaded: _Loaded, start: date, today: date, now: datetime) -> dict:
+    """#1034 the owner's view of a US index without an approved snapshot: the breadth from the unofficial
+    constituents (``<index>.unofficial.json``), the PBR still unsupported. A session's value can be there from
+    UNOFFICIAL_SETTLE after its close and is late only from UNOFFICIAL_GRACE after that."""
+    closes = market_calendar.session_close("us", today) if market_calendar.is_open("us", today) else None
+    previous = market_calendar.previous_open("us", today)
+    final = today if closes is not None and now >= closes + UNOFFICIAL_SETTLE else previous
+    expected = today if closes is not None and now >= closes + UNOFFICIAL_SETTLE + UNOFFICIAL_GRACE else previous
+    loaded = loaded.for_time(today, final, "us")
+    snapshot = loaded.snapshot
+    info = snapshot.constituents if isinstance(snapshot, UnofficialSnapshot) else None
+    issues = [loaded.issue] if loaded.issue else []
+    if info is not None:
+        if expected >= info.valid_before:
+            issues.append(UNOFFICIAL_STALE.format(valid_before=info.valid_before))
+        if info.members and info.judged * 100 < info.min_coverage_pct * info.members:
+            issues.append(UNOFFICIAL_LOW_COVERAGE.format(day=info.day, coverage_pct=info.coverage_pct,
+                                                         min_pct=info.min_coverage_pct))
+    breadth = _metric(snapshot.breadth if snapshot else [], snapshot.breadth_source if snapshot else None, start,
+                      expected, True, issue=" ".join(issues) or None)
+    breadth["constituents"] = info
+    return {
+        "index": index,
+        "range": span,
+        "as_of": snapshot.as_of if snapshot is not None else None,
+        "breadth": breadth,
+        "pbr": _metric([], None, start, expected, False, Baseline(), issue=UNSUPPORTED_REASONS[index]),
+    }
+
+
+def unofficial_path(directory: Path, index: Index) -> Path:
+    """#1034 a US index's unofficial snapshot, beside the approved files and apart from them."""
+    return directory / f"{index}.unofficial.json"
+
+
 class Diagnosis:
     def __init__(self, path: Path | None = None) -> None:
         self.path = DEFAULT_PATH if path is None else path
         self._lock = threading.Lock()
         self.cache: TTLCache[Index, tuple[_Loaded, _Loaded]] = TTLCache(max_items=len(MARKETS), ttl=CACHE_SEC)
+        self.unofficial: TTLCache[Index, _Loaded] = TTLCache(max_items=len(MARKETS), ttl=CACHE_SEC)
 
     def _read(self, index: Index) -> tuple[_Loaded, _Loaded]:
         with self._lock:
@@ -458,7 +553,18 @@ class Diagnosis:
             self.cache.put(index, value)
             return value
 
-    def read(self, index: Index, span: Range, now: datetime | None = None) -> dict:
+    def _read_unofficial(self, index: Index) -> _Loaded:
+        with self._lock:
+            if (hit := self.unofficial.get(index)) is not None:
+                return hit
+            value = _load(unofficial_path(self.path.parent, index), index, UnofficialSnapshot)
+            self.unofficial.put(index, value)
+            return value
+
+    def read(self, index: Index, span: Range, now: datetime | None = None, *, owner: bool = False) -> dict:
+        """``owner``: the request is the account owner's (desk.api passes ``not desk.view.guest()``). Only then a
+        US index without an approved snapshot shows its unofficial breadth (Toss' terms: the desk's owner's own
+        use, docs/market-diagnosis.md); anyone else gets the unsupported state, whether that file exists or not."""
         now = datetime.now(UTC) if now is None else now
         market = MARKETS[index]
         today = market_calendar.local_today(market, now)
@@ -470,6 +576,11 @@ class Diagnosis:
         elif (market == "us" and market_calendar.is_open(market, today)
               and now >= market_calendar.session_close(market, today)):
             expected = today
+        start = _range_start(today, span)
+        if owner and not supported and primary.issue == recovery.issue == _FILE_MISSING:
+            unofficial = self._read_unofficial(index)
+            if unofficial.issue != _FILE_MISSING:
+                return _unofficial_view(index, span, unofficial, start, today, now)
         primary = primary.for_time(today, expected, market)
         recovery = recovery.for_time(today, expected, market)
         snapshot = primary.snapshot or recovery.snapshot
@@ -477,12 +588,12 @@ class Diagnosis:
             primary = _Loaded(issue=UNSUPPORTED_REASONS.get(index))  # why the index has no approved source yet
         elif snapshot is None and primary.issue == _FILE_MISSING:
             primary = recovery if recovery.issue != _FILE_MISSING else primary
-        start = _range_start(today, span)
         return {
             "index": index,
             "range": span,
             "as_of": snapshot.as_of if snapshot is not None else None,
-            "breadth": _diagnosis_metric("breadth", primary, recovery, start, expected, supported),
+            "breadth": {**_diagnosis_metric("breadth", primary, recovery, start, expected, supported),
+                        "constituents": None},
             "pbr": _diagnosis_metric("pbr", primary, recovery, start, expected, supported),
         }
 

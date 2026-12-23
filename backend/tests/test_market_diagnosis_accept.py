@@ -230,7 +230,8 @@ def test_route_returns_recovered_observations_and_allows_withdrawing_both_files(
     monkeypatch.setattr(market_diagnosis, "TTLCache", lambda **kwargs: cache_type(**kwargs, clock=lambda: ticks[0]))
     at = datetime.fromisoformat("2026-12-01T08:45:00+09:00")
     read = Diagnosis.read
-    monkeypatch.setattr(Diagnosis, "read", lambda reader, index, span: read(reader, index, span, at))
+    monkeypatch.setattr(Diagnosis, "read",
+                        lambda reader, index, span, **kw: read(reader, index, span, at, **kw))
     with _client(db_url) as client:
         response = client.get("/api/market/diagnosis", params={"index": index, "range": "max"})
         assert response.status_code == 200 and response.headers["Cache-Control"] == "private, no-store"

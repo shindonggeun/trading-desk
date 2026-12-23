@@ -85,6 +85,8 @@ LIMITS: dict[str, Limit] = {
     "krx": Limit(900),                  # its read is already bounded at 600 s
     "report_scheduler": Limit(3600, _WATCH),   # the slot and the flag as above, and a push claimed mid-send
     "funds": Limit(1800),
+    # #1034 a step's STEP_CALLS reads at two a second (and Toss' 429 waits), then both snapshots in a thread
+    "market_breadth_us": Limit(900),
     "scoring": Limit(1800),             # one write per run: a cut sweep only leaves the rest for the next
     "calibration_live": Limit(300),
     "purge": Limit(1800),               # one transaction in a worker thread: it ends on its own either way

@@ -2,7 +2,7 @@
 name: implementer
 description: trading-desk 의 단순 구현(T0~T1)을 맡길 때 사용한다. 위치 · 계약 · 검증 방법이 이미 정해진 한 모듈 안의 변경(문구 · 설정 · 작은 기능 · 대상 테스트)을 고치고 대상 검사를 돌려 보고한다. 설계가 미정이거나 인증 · 브로커 · 스키마 · 동시성이 걸리면 senior-implementer 를 쓴다.
 tools: Read, Grep, Glob, Bash, Edit, Write
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: high
 ---
 

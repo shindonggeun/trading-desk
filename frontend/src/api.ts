@@ -999,6 +999,8 @@ export interface LineWatchAuto {
   always: string[];               // 설정에 없는 NQ=F(설정에 적었으면 설정을 따르므로 빈다)
   held: string[];
   holdings_available: boolean;    // 보호 모드면 false
+  /** #1446 선 감시가 다른 프로세스에서 돌아 held 가 늘 빈다(주인에게만 true). 예전 서버는 보내지 않는다. */
+  held_elsewhere?: boolean;
   timeframes?: string[];          // NQ=F 가 쓰는 시간봉 · 이벤트(종목별 규칙 모드면 1시간봉 닿음만)
   events?: Partial<Record<LineWatchEvent, boolean>>;
   /** #1429 따로 규칙이 없는 보유 종목이 쓰는 시간봉 · 이벤트(주인에게만). 예전 서버는 보내지 않고 위 값을 같이 썼다. */

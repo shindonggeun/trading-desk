@@ -349,6 +349,7 @@ def test_api_shows_the_holdings_to_the_owner_only(db_url):
         body = client.get("/api/notify/line-watch").json()
         assert body["holdings"] is True and body["auto"]["held"] == [] and body["auto"]["holdings_available"] is True
         assert body["auto"]["always"] == []                               # NQ=F is the default setting's own
+        assert body["auto"]["held_elsewhere"] is False                    # #1446 role=all watches in this process
         got = client.put("/api/notify/line-watch", json={"enabled": True, "tickers": ["SOXL"], "holdings": False}).json()
         assert got["holdings"] is False and got["enabled"] is True and got["auto"]["always"] == ["NQ=F"]
         assert client.put("/api/notify/line-watch", json={"events": {"retest": False}}).json()["holdings"] is False
@@ -381,6 +382,58 @@ def test_api_shows_the_holdings_to_the_owner_only(db_url):
         client.post("/api/auth/logout")
         client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})
         assert client.get("/api/notify/line-watch").json()["holdings"] is True
+
+
+def test_an_api_only_process_tells_the_owner_the_holdings_are_watched_elsewhere(db_url):
+    """#1446 the collector runs the line watch in a split desk: the api's own list stays empty while it watches."""
+    from desk.auth import Auth
+    from desk.db import make_engine
+    from tests.test_api import PASSWORD, _client
+
+    with _client(db_url, role="api") as client:
+        got = client.put("/api/notify/line-watch", json={"enabled": True, "holdings": True}).json()
+        assert got["enabled"] is True and got["holdings"] is True
+        for auto in (got["auto"], client.get("/api/notify/line-watch").json()["auto"]):
+            assert auto["held_elsewhere"] is True and auto["held"] == [] and auto["holdings_available"] is True
+
+        engine = make_engine(db_url)
+        Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user("other@example.com", PASSWORD)
+        engine.dispose()
+        client.post("/api/auth/logout")
+        client.post("/api/auth/login", json={"username": "other@example.com", "password": PASSWORD})
+        other = client.get("/api/notify/line-watch").json()
+        assert other["can_edit"] is False and other["auto"]["held_elsewhere"] is False     # not how the desk is deployed
+
+
+def test_a_protected_api_reads_no_holdings_so_none_are_watched_elsewhere(db_url):
+    """#1446 protected mode reads no holdings in any process: the view says that, not that another one has them."""
+    from sqlalchemy import select
+
+    from desk.account_owner import AccountOwnerStore
+    from desk.api import create_app
+    from desk.auth import Auth
+    from desk.db import make_engine, migrate, users
+    from desk.privacy import ISOLATED, LEGACY, PROTECTED, OwnerResources, PolicyEpoch, PrivacyPolicyStore
+    from desk.runner import make_fake_runner
+    from desk.settings import Settings
+    from tests.test_api import OWNER, PASSWORD
+
+    migrate(db_url)
+    engine = make_engine(db_url)
+    Auth(engine, timedelta(hours=1), timedelta(hours=1)).create_user(OWNER, PASSWORD)
+    with engine.connect() as conn:
+        owner_id = conn.scalar(select(users.c.id).where(users.c.username == OWNER))
+    owners, policy = AccountOwnerStore(engine), PrivacyPolicyStore(engine)
+    bound = owners.bind_verified(verified_user_id=owner_id, expected_vacancy=owners.binding())
+    policy.transition(policy.transition(PolicyEpoch(LEGACY, 0), ISOLATED), PROTECTED)
+    engine.dispose()
+    app = create_app(Settings(database_url=db_url, role="api", fake_runs=True, fake_delay=0), runner=make_fake_runner(0),
+                     protect_run_reads=True, owner_resources=OwnerResources(bound))
+    with TestClient(app, base_url="https://testserver") as client:
+        client.post("/api/auth/login", json={"username": OWNER, "password": PASSWORD})
+        body = client.get(URL).json()
+        assert body["can_edit"] is True
+        assert body["auto"]["holdings_available"] is False and body["auto"]["held_elsewhere"] is False
 
 
 def test_pass_max_still_bounds_a_pass_with_the_holdings(watch):

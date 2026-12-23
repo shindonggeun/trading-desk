@@ -5546,6 +5546,8 @@ def _notify_routes(app: FastAPI, engine, settings: Settings, *, owners: AccountO
                 # a ticker the setting lists (an NQ=F rule turned off too) keeps the setting's way: not "always"
                 "auto": {"always": [t for t in line_signals.AUTO_ALWAYS if t in line_signals.auto_tickers(config)],
                          "held": held, "holdings_available": owners is None,
+                         # #1446 another process runs the watch, so `held` stays empty here (told to the owner only)
+                         "held_elsewhere": can_edit and owners is None and not roles.runs(settings.role, "line_signals"),
                          "timeframes": auto["timeframes"], "events": auto["events"],
                          "held_timeframes": list(line_signals.HELD_TIMEFRAMES) if can_edit else [],
                          "held_events": held_events},

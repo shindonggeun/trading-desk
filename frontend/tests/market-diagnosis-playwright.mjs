@@ -38,6 +38,12 @@ function fixture(index, range) {
       unit: "pp", source: kr ? "합성 KRX 표본" : "합성 미국 지수 표본", method: "일별 차이의 주간 산술평균",
       latest: breadthSeries.at(-1), series: window(breadthSeries),
       interpretation: kr ? "신고가와 신저가 비율이 같습니다." : "신저가 비율이 더 높습니다.",
+      constituents: kr ? null : {   // #1034 비공식 구성 이력 기준(합성 값)
+        basis: "unofficial", label: "비공식 구성 이력 기준",
+        source: "unliftedq/index-constitution (MIT) · Wikipedia (CC BY-SA 4.0)", revision: "0".repeat(40),
+        as_of: "2026-12-21", valid_before: "2027-03-22", members: 503, judged: 498, missing: 3, short_history: 2,
+        coverage_pct: 99, min_coverage_pct: 90, day: "2026-11-30",
+      },
     },
     pbr: {
       status: kr ? "ok" : "unsupported", reason: kr ? null : "승인된 PBR 원천이 없습니다.", unit: "x", pending: !kr,
@@ -125,7 +131,10 @@ try {
     assert.match(await breadth.innerText(), /갱신 지연[\s\S]*합성 미국 지수 표본/);
     assert.doesNotMatch(await section.innerText(), /합성 KRX 표본/);
     assert.match(await pbr.innerText(), /미제공[\s\S]*승인된 PBR 원천이 없습니다/);
-    assert.match(await pbr.innerText(), /원천 준비 중[\s\S]*#1034/);                     // #1290 "결측" 대신 이유
+    assert.match(await pbr.innerText(), /값 없음[\s\S]*승인된 PBR 원천이 없습니다/);          // #1290 "결측" 대신 이유
+    assert.doesNotMatch(await pbr.innerText(), /원천 준비 중|연결하는 중/);                // #1034 미제공은 준비 중이 아니다
+    assert.match(await breadth.innerText(),
+      /비공식 구성 이력 기준[\s\S]*구성 503 중 498종목 판정\(일봉 없음 3 · 연속 일봉 252거래일 미만 2\) · 구성 기준일 2026-12-21[\s\S]*unliftedq\/index-constitution/);
     assert.equal(await breadth.locator("svg").count(), 1);
     assert.equal(await pbr.locator("svg").count(), 0);
 

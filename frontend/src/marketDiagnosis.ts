@@ -45,10 +45,27 @@ export type PbrBaseline = {
   reason: "insufficient_weeks" | null;
 };
 
+/** #1034 비공식 구성 이력 기준(미국 지수, 소유자에게만) — members = judged + missing + short_history */
+export type BreadthConstituents = {
+  basis: "unofficial";
+  label: string;
+  source: string;
+  revision: string;
+  as_of: string;
+  valid_before: string;
+  members: number;
+  judged: number;
+  missing: number;
+  short_history: number;
+  coverage_pct: number;
+  min_coverage_pct: number;
+  day: string | null;
+};
+
 export type MarketDiagnosisResponse = {
   index: DiagnosisIndex;
   range: DiagnosisRange;
   as_of: string | null;
-  breadth: DiagnosisMetric<BreadthPoint>;
+  breadth: DiagnosisMetric<BreadthPoint> & { constituents?: BreadthConstituents | null };
   pbr: DiagnosisMetric<DiagnosisPoint> & { baseline: PbrBaseline };
 };

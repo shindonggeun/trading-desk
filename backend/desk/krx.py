@@ -18,6 +18,7 @@ Without a key nothing here runs. KRX's terms allow internal display only (no red
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time as _time
 from collections.abc import Callable, Iterable, Sequence
@@ -57,6 +58,7 @@ class Api:
     category: str
     title: str
     code: tuple[str, ...]          # the fields that name a row within one day
+    session_in_name: bool = False  # no MKT_NM: the session is only at the end of ISU_NM (name_session)
 
 
 # The services the desk reads (docs/krx.md has their fields). The schedule collects all of them; a
@@ -67,10 +69,14 @@ APIS: dict[str, Api] = {
     "drvprod_dd_trd": Api("idx", "파생상품지수 시세정보", ("IDX_NM",)),
     # MKT_NM (the session, e.g. regular / night) can repeat an ISU_CD within a day
     "fut_bydd_trd": Api("drv", "선물 일별매매정보(주식선물 외)", ("ISU_CD", "MKT_NM")),
-    "opt_bydd_trd": Api("drv", "옵션 일별매매정보(주식옵션 외)", ("ISU_CD",)),
+    "opt_bydd_trd": Api("drv", "옵션 일별매매정보(주식옵션 외)", ("ISU_CD",), session_in_name=True),
     "etf_bydd_trd": Api("etp", "ETF 일별매매정보", ("ISU_CD",)),
     "kts_bydd_trd": Api("bon", "국채전문유통시장 일별매매정보", ("ISU_CD", "MKT_NM")),
 }
+
+
+REGULAR, NIGHT = "정규", "야간"
+SESSION_RE = re.compile(rf"\s*\(\s*({REGULAR}|{NIGHT})\s*\)\s*$")
 
 
 class KrxError(RuntimeError):
@@ -131,9 +137,17 @@ def open_days(first: date, last: date) -> list[date]:
     return out
 
 
+def name_session(name: object) -> str:
+    """The session an option's ISU_NM ends with ("... 550.0 (야간)"): REGULAR, NIGHT, or "" when unmarked."""
+    m = SESSION_RE.search(str(name or ""))
+    return m.group(1) if m else ""
+
+
 def row_code(api: str, row: dict) -> str:
     """The row's name within its day; "" when the first code field (the id itself) is missing."""
     parts = [str(row.get(f) or "").strip() for f in APIS[api].code]
+    if APIS[api].session_in_name and (session := name_session(row.get("ISU_NM"))):
+        parts.append(session)
     return "|".join(parts)[:64] if parts[0] else ""
 
 
@@ -251,14 +265,38 @@ class KrxDaily:
         have = self.done(api, first, last, with_rows_only=refetch_empty)
         return [d for d in open_days(max(first, EARLIEST), last) if d not in have and ready_at(d) <= at]
 
+    def night_only(self, api: str, first: date, last: date) -> list[date]:
+        """#1449 the days stored before the option rows were told apart by session: the first row of each
+        ISU_CD (the night one) was kept and the regular one dropped. Such a day has night rows and no code
+        with a session in it; a day fetched again since has, so a rerun does not list it."""
+        if not APIS[api].session_in_name:
+            return []
+        of_day = and_(krx_daily.c.api == api, krx_daily.c.bas_dd == krx_days.c.bas_dd)
+        with self.engine.connect() as conn:
+            days = list(conn.execute(select(krx_days.c.bas_dd).where(and_(
+                krx_days.c.api == api, krx_days.c.bas_dd >= first, krx_days.c.bas_dd <= last, krx_days.c.rows > 0,
+                ~select(krx_daily.c.id).where(and_(of_day, krx_daily.c.code.like("%|%"))).exists(),
+            )).order_by(krx_days.c.bas_dd)).scalars())
+            out = []
+            for d in days:
+                payloads = conn.execute(select(krx_daily.c.payload).where(
+                    and_(krx_daily.c.api == api, krx_daily.c.bas_dd == d))).scalars()
+                if any(name_session(p.get("ISU_NM")) == NIGHT for p in payloads):
+                    out.append(d)
+        return out
+
     def store(self, api: str, day: date, rows: Iterable[dict], at: datetime | None = None) -> tuple[int, int]:
         """Replace the day's rows for api; returns (kept, dropped). A row without a code, or repeating one
-        already kept, is dropped and logged - APIS names the fields that should make each row unique."""
+        already kept, is dropped and logged - APIS names the fields that should make each row unique. An
+        option without a session in its name comes twice as well: its second row is kept as "code|2" (which
+        of the two is the regular session is not known - desk.futures_oi.options reads the pair)."""
         at = at or self.clock()
         seen: dict[str, dict] = {}
         dropped = 0
         for row in rows:
             code = row_code(api, row)
+            if code in seen and APIS[api].session_in_name and not name_session(row.get("ISU_NM")):
+                code = f"{code}|2"
             if code and code not in seen:
                 seen[code] = row
             else:

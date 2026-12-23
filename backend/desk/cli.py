@@ -503,7 +503,12 @@ def _krx(engine, args, key: str) -> int:
     left, failed = args.max_calls, False
     for api in apis:
         days = desk.missing(api, first, last, at, refetch_empty=args.refetch_empty)
-        print(f"{api}: {len(days)} day(s) to fetch")
+        night = desk.night_only(api, first, last) if args.refetch_night else []
+        days = sorted({*days, *night})
+        print(f"{api}: {len(days)} day(s) to fetch" + (f", {len(night)} of them stored with the night rows only "
+                                                       f"({night[0]} ~ {night[-1]})" if night else ""))
+        if night:
+            print(f"  받은 뒤 파생 이력도 다시 만든다: python -m desk.cli krx derive --from {night[0]} --to {night[-1]}")
         for i in range(0, len(days), 100):
             if left <= 0:
                 print("--max-calls 를 다 썼다 — 다시 돌리면 남은 날부터 받는다")
@@ -759,6 +764,9 @@ def main(argv: list[str] | None = None) -> int:
                          "the server's schedule)")
     kx.add_argument("--refetch-empty", action="store_true",
                     help="also ask again the open days stored with no rows")
+    kx.add_argument("--refetch-night", action="store_true",
+                    help="#1449 also ask again the option days stored with the night session's rows only; run "
+                         "derive for the same days afterwards")
     lg = sub.add_parser("lead-lag", help=(
         "#645 do the intraday investor flows and the futures basis lead KOSPI200 (and its futures)? From the "
         "stored minute snapshots - run on the server (reads only); prints the table and each value's update interval"))

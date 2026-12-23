@@ -8,9 +8,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from desk import alert_tone, holding_watch, market_alerts, market_calendar, regime_live
+from desk.account_quotes import AccountQuotes
 from desk.portfolio import Portfolio
-from desk.prices import Quote
-from tests.test_portfolio import NVDA, Book
+from desk.prices import PriceSource, Quote
+from tests.test_portfolio import NVDA, BatchBook, Book, _no_yahoo
 from tests.test_regime_live import _range, _trend
 
 NOW = datetime(2026, 11, 17, 15, 0, tzinfo=UTC)          # 10:00 ET Tuesday: the US market trades
@@ -434,3 +435,43 @@ def test_a_closed_markets_holding_keeps_its_lines_from_its_own_session(watch, mo
     watch.save({"tickers": {"AAA": {"enabled": False}}})              # turned off: gone, not kept
     asyncio.run(_pass(watch, _Book(rows), _Prices(bars), lambda a: a, NOW + timedelta(hours=10)))
     assert set(watch.last) == {"005930.KS"}
+
+
+def test_a_pass_reads_the_holdings_quotes_in_one_call_and_judges_only_the_ones_read(watch, monkeypatch):
+    """#1442 the watch's book on the account's quotes (desk.account_quotes): one broker call for every holding. One
+    whose quote failed keeps its last price, not observed: it is not judged on that, and the error names it."""
+
+    async def opened(calendar, ticker, now=None):
+        return True
+
+    monkeypatch.setattr(holding_watch.live, "is_open", opened)
+    watch.save({"enabled": True})
+    bars = _range()
+    _, ln = _lines(bars, average=97.0)
+
+    class Broker(BatchBook):
+        async def holdings(self):
+            # AMD's own price is past its stop too: judged, it would alert
+            return [replace(NVDA, symbol=s, yahoo_ticker=s, name=s, average_price=97.0, last_price=below)
+                    for s in ("NVDA", "AMD")]
+
+    below = round(ln["stop"] * 0.99, 2)
+    broker = Broker({"NVDA": below})                              # AMD: left out of the call, and Yahoo is down
+    source = PriceSource(broker, yahoo_quote=_no_yahoo, shared=False)
+    book = Portfolio(broker, AccountQuotes(source), yahoo_fx=_no_yahoo)
+    # the quotes are stamped when read (to the second): judged a moment later, as a pass does after the snapshot
+    at = datetime.now(UTC) + timedelta(seconds=2)
+    candles = _Prices(bars)
+    candles.at = at
+    sent, snaps, snapshot = [], [], book.snapshot
+
+    async def kept():
+        snaps.append(await snapshot())
+        return snaps[-1]
+
+    monkeypatch.setattr(book, "snapshot", kept)
+    assert asyncio.run(watch.run_pass(book, candles, None, lambda a: sent.extend(a) or a, at)) == 1
+    assert [(a["market"], a["rule"]) for a in sent] == [("NVDA", "hold_stop")] and set(watch.last) == {"NVDA"}
+    assert broker.batches == [["NVDA", "AMD"]] and broker.singles == []
+    assert snaps[0]["error"] == "price AMD: ConnectionError: yahoo down"
+    assert [r["price_observed"] for r in snaps[0]["holdings"]] == [True, False]

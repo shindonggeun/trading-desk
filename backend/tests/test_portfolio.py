@@ -5,12 +5,13 @@ from datetime import timedelta
 import httpx
 from fastapi.testclient import TestClient
 
+from desk.account_quotes import AccountQuotes
 from desk.api import create_app
 from desk.auth import COOKIE, Auth
 from desk.broker import Holding, MockBroker
 from desk.db import make_engine
 from desk.portfolio import FX_TTL_SEC, HOLDINGS_TTL_SEC, SNAPSHOT_TTL_SEC, Portfolio, totals, value_row
-from desk.prices import QUOTE_TTL_SEC, PriceSource
+from desk.prices import QUOTE_TTL_SEC, PriceSource, Quote
 from desk.runner import make_fake_runner
 from desk.settings import Settings
 from tests.test_api import OWNER, PASSWORD
@@ -144,6 +145,81 @@ def test_toss_rate_uses_the_mid_rate():
             "basisPoint": "40", "rateChangeType": "UP",
             "validFrom": "2026-03-25T09:30:00+09:00", "validUntil": "2026-03-25T09:31:00+09:00"}})
     assert asyncio.run(_toss(handler).usd_krw()) == 1375.0
+
+
+# --- #1442 the account's own quotes (desk.account_quotes): each failure stays with its holding ----------------------
+
+class BatchBook(Book):
+    """Book whose broker reads many quotes in one call, leaving out a symbol it has no price for; calls counted."""
+
+    def __init__(self, prices=None, fx=1400.0):
+        super().__init__(prices, fx)
+        self.batches, self.singles, self.batch_fail = [], [], False
+
+    async def quote(self, symbol):
+        self.singles.append(symbol)
+        return await super().quote(symbol)
+
+    async def quotes(self, symbols):
+        self.batches.append(list(symbols))
+        if self.batch_fail:
+            raise ConnectionError("429 too many requests")
+        return {s: (self.prices[s], None) for s in symbols if self.prices.get(s) is not None}
+
+
+def test_the_accounts_quotes_keep_each_failure_with_its_holding():
+    """A holding the broker leaves out (Yahoo down too) fails alone: its row keeps the last price and when it was
+    read, says it was not observed, and the error names it - the other rows move. The broker call failing as a
+    whole is each holding's failure. Never one broker call per holding."""
+    broker, clock = BatchBook(), Clock()
+    source = PriceSource(broker, yahoo_quote=_no_yahoo, clock=clock, shared=False)
+    book = Portfolio(broker, AccountQuotes(source, clock=clock), yahoo_fx=_no_yahoo, clock=clock)
+    first = asyncio.run(book.snapshot())["holdings"][0]
+    broker.prices.pop("NVDA")
+    broker.prices["005930"] = 76000.0
+    clock.t += QUOTE_TTL_SEC + 1
+    second = asyncio.run(book.snapshot())
+    nvda, samsung = second["holdings"]
+    assert (nvda["last_price"], nvda["price_source"], nvda["price_at"], nvda["price_observed"]) == (
+        190.0, "toss", first["price_at"], False)
+    assert (samsung["last_price"], samsung["price_observed"]) == (76000.0, True)
+    assert second["error"] == "price NVDA: ConnectionError: yahoo down"
+
+    broker.batch_fail = True
+    clock.t += QUOTE_TTL_SEC + 1
+    third = asyncio.run(book.snapshot())
+    assert third["error"] == "price NVDA: ConnectionError: yahoo down; price 005930.KS: ConnectionError: yahoo down"
+    assert [(r["last_price"], r["price_observed"]) for r in third["holdings"]] == [(190.0, False), (76000.0, False)]
+    assert broker.batches == [["NVDA", "005930"]] * 3 and broker.singles == []
+
+
+def test_quotes_failing_as_a_whole_or_leaving_a_holding_out_are_that_holdings_failure():
+    """The snapshot is still answered: a ``quotes`` that raises fails every holding, one that leaves a holding out
+    fails that one; a price source without ``quotes`` is read one by one."""
+
+    class OneByOne:
+        async def quote(self, ticker):
+            if ticker == "NVDA":
+                raise ConnectionError("403 not an allowed IP")
+            return Quote(ticker, 75000.0, "KRW", "toss", "2026-12-02T00:00:00+00:00")
+
+    class Broken(OneByOne):
+        async def quotes(self, tickers):
+            raise RuntimeError("source down")
+
+    class Partial(OneByOne):
+        async def quotes(self, tickers):
+            return {"005930.KS": await self.quote("005930.KS")}
+
+    def read(prices):
+        snap = asyncio.run(Portfolio(Book(), prices, yahoo_fx=_no_yahoo, clock=Clock()).snapshot())
+        return snap["error"], [(r["last_price"], r["price_at"], r["price_observed"]) for r in snap["holdings"]]
+
+    samsung = (75000.0, "2026-12-02T00:00:00+00:00", True)
+    assert read(OneByOne()) == ("price NVDA: ConnectionError: 403 not an allowed IP", [(181.2, None, False), samsung])
+    assert read(Broken()) == ("price NVDA: RuntimeError: source down; price 005930.KS: RuntimeError: source down",
+                              [(181.2, None, False), (74800, None, False)])   # the holdings' own prices: none read yet
+    assert read(Partial()) == ("price NVDA: LookupError: no quote", [(181.2, None, False), samsung])
 
 
 # --- API ------------------------------------------------------------------------------

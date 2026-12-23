@@ -7,7 +7,7 @@ collection - never the shared quote state; Toss in one batch, else Yahoo, cached
 quotes of the holdings read last are read at once. One Portfolio object serves every open tab, so N streams cost
 the same Toss calls as one.
 
-#689 The rate is market data, so it goes through the shared tier (desk.shared_cache, ``fx``) like the prices:
+#689 The rate is market data, so it goes through the shared tier (desk.shared_cache, ``fx``):
 in split roles the collector's demand job (``refresh_fx``) keeps it fresh while a screen reads it, and a
 process's own read shares it too. The holdings are account data and stay each process's own call.
 
@@ -233,7 +233,8 @@ class Portfolio:
     async def _read_holdings(self, errors: list[str]) -> list[Holding]:
         # The holdings are always this process's own call to the broker, never the shared tier (#689): quantities,
         # averages and the account are account data, and the shared Redis is a server other projects use on the same
-        # password - docs/security.md §5.2 keeps only market data there (the rate and the prices, not these).
+        # password - docs/security.md §5.2 keeps only market data there (the rate, not these). #1262 their quotes
+        # stay out of the shared ``quote`` keys and ``want``: the owner-only sealed values of desk.account_quotes only.
         if self._holdings and self._clock() - self._holdings[0] < HOLDINGS_TTL_SEC:
             return self._holdings[1]
         try:

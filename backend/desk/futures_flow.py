@@ -17,7 +17,12 @@ Three KIS REST calls, cached together:
   or a wrong-looking answer keeps the last good one and never fails the futures view.
 
 Secrets: the app key and secret go to KIS over HTTPS only (``/oauth2/tokenP``); the access token
-lives in process memory for a day. Neither is logged nor returned (docs/security.md, KIS).
+lives in process memory until it expires, and sealed in the store the processes share (desk.token_store).
+Neither is logged nor returned (docs/security.md, KIS).
+
+The access token is renewed once a day at 06:00 KST (#1448, ``token_due``). KIS' own terms (KIS Developers,
+접근토큰발급; open-trading-api, examples_user/kis_auth.py): a token is valid for 24 hours, one issue a day is
+the rule, a request within 6 hours of an issue gets the same token back, and each issue notifies the owner.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import logging
 import math
 import time
 from datetime import UTC, date, datetime, timedelta
+from datetime import time as wall_time
 
 import httpx
 
@@ -54,7 +60,16 @@ OPTION_VALUE_MAX = 0.2
 # "foreign" key the KIS futures classes use here (#370).
 SPOT_FOREIGNER = "foreigner"
 TOKEN_PATH = "/oauth2/tokenP"
-TOKEN_TTL_SEC = 20 * 3600.0       # KIS issues a token for a day; renew a little before
+TOKEN_LIFE_SEC = 24 * 3600.0      # KIS: a token is valid for 24 hours (used when expires_in makes no sense)
+# an expires_in outside these is not believed: a tiny one would have us ask again and again, and 90 days is the
+# longest KIS documents
+TOKEN_LIFE_MIN_SEC, TOKEN_LIFE_MAX_SEC = 3600.0, 90 * 86400.0
+TOKEN_RENEW_AT = wall_time(6, 0)  # KST: the one renewal a day (#1448)
+# an issue this little before 06:00 is that day's own (a token that ran out at 05:59:58)
+TOKEN_RENEW_GRACE = timedelta(minutes=5)
+# KIS answers with the same token for 6 hours after an issue; our issued_at is stamped before the request, so
+# a little more than 6 hours, or the ask would bring nothing new
+TOKEN_REISSUE_MIN = timedelta(hours=6, minutes=10)
 TOKEN_MIN_GAP_SEC = 60.0          # KIS allows one issue a minute (and notifies on each)
 # A refused issue (or a fresh token refused again) waits longer each time, so a key without the
 # rights or a changed IP does not ask KIS every minute all day (each issue notifies the owner).
@@ -63,6 +78,36 @@ TOKEN_BACKOFF_SEC = (60.0, 600.0, 1800.0)
 
 def _backoff(refusals: int) -> float:
     return TOKEN_BACKOFF_SEC[min(refusals, len(TOKEN_BACKOFF_SEC) - 1)]
+
+
+def token_due(issued: datetime | None, expires: datetime, now: datetime, ahead: float) -> bool:
+    """#1448 whether the ``tokens`` job renews a KIS access token that is still valid and that nobody asked to
+    replace: once a day at ``TOKEN_RENEW_AT``, not ``ahead`` seconds before its end - a token issued at 06:00:03
+    would otherwise move the issue ten minutes earlier every day. ``ahead`` decides only when 06:00 cannot."""
+    if issued is None:
+        return True
+    local = now.astimezone(KST)
+    mark = datetime.combine(local.date(), TOKEN_RENEW_AT, KST)       # the last 06:00
+    if local < mark:
+        mark -= timedelta(days=1)
+    expiring = expires - timedelta(seconds=ahead) <= now
+    if issued < mark - TOKEN_RENEW_GRACE:                            # nothing issued for this day yet
+        return now - issued >= TOKEN_REISSUE_MIN or expiring
+    return expiring and expires <= mark + timedelta(days=1) - TOKEN_RENEW_GRACE   # does not reach the next one
+
+
+def _token_life(value) -> float:
+    """``expires_in`` as KIS sent it, or the documented 24 hours when it is not a believable number of seconds."""
+    try:
+        sec = math.nan if isinstance(value, bool) else float(value)
+    except (TypeError, ValueError, OverflowError):
+        sec = math.nan
+    if TOKEN_LIFE_MIN_SEC <= sec <= TOKEN_LIFE_MAX_SEC:              # False for NaN
+        return sec
+    log.warning("kis access token: expires_in missing or out of range, 24 hours assumed")
+    return TOKEN_LIFE_SEC
+
+
 TIMEOUT_SEC = 8.0
 CACHE_OPEN_SEC = 30.0
 CACHE_CLOSED_SEC = 600.0
@@ -249,16 +294,17 @@ def _looks_like_options(investors: dict | None, price: dict, futures: dict | Non
 
 
 class KisRest:
-    """KIS REST with its access token cached in memory (one issue a minute at most)."""
+    """KIS REST with its access token cached in memory (one issue a minute at most; the desk's shared token is
+    renewed once a day at 06:00 KST, ``keep_token``). ``now``: the wall clock the token's expiry is read by."""
 
     def __init__(self, app_key: str, app_secret: str, rest_url: str, *, http: httpx.AsyncClient | None = None,
-                 clock=time.monotonic, tokens: TokenStore | None = None) -> None:
+                 clock=time.monotonic, tokens: TokenStore | None = None, now=lambda: datetime.now(UTC)) -> None:
         self._key, self._secret, self._url = app_key, app_secret, rest_url.rstrip("/")
         # #688 the token shared by the desk's processes (None: this object's own, as before)
         self._slot = tokens.slot("kis_rest", app_secret) if tokens is not None else None
         self._http = http
         self._own_http = http is None
-        self._clock = clock
+        self._clock, self._now = clock, now
         self._token: tuple[float, str] | None = None     # (expires at, token)
         self._asked = -TOKEN_MIN_GAP_SEC
         self._refusals = 0                               # issues refused in a row (backoff step)
@@ -283,7 +329,7 @@ class KisRest:
                     token, expires = await self._slot.get(self._issue, refused=refused, gap=_backoff)
                 except TokenUnavailable:
                     raise KisError("access token: none available yet") from None
-                self._token = (now + (expires - datetime.now(UTC)).total_seconds(), token)
+                self._token = (now + (expires - self._now()).total_seconds(), token)
                 return token
             if now - self._asked < self._gap():
                 raise KisError("waiting before asking KIS for another access token")
@@ -311,17 +357,19 @@ class KisRest:
         token = body.get("access_token")
         if not token or not isinstance(token, str):
             raise KisError("access token: none in the answer")
-        return Issued(token, min(float(body.get("expires_in") or TOKEN_TTL_SEC), TOKEN_TTL_SEC))
+        return Issued(token, _token_life(body.get("expires_in")))
 
     async def keep_token(self, ahead: float) -> bool:
-        """#688 the collector's ``tokens`` job: renew ahead of expiry, or for a reader's request."""
+        """#688 the collector's ``tokens`` job: renew once a day at 06:00 KST (#1448, ``token_due``; ``ahead`` of
+        expiry only for a token that ends before the next 06:00), or for a reader's request."""
         if self._slot is None:
             return False
-        got = await self._slot.keep(self._issue, ahead=ahead, gap=_backoff)
+        got = await self._slot.keep(self._issue, ahead=ahead, gap=_backoff,
+                                    renew=lambda issued, expires, now: token_due(issued, expires, now, ahead))
         if got is None:
             return False
         async with self._lock:          # this process uses the new token at once
-            self._token = (self._clock() + (got[1] - datetime.now(UTC)).total_seconds(), got[0])
+            self._token = (self._clock() + (got[1] - self._now()).total_seconds(), got[0])
         return True
 
     def _scrub(self, text: str) -> str:

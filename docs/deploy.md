@@ -473,6 +473,11 @@ TradingAgents SHA 를 올려 이 잠금이 빠지면 여기서 깨진다. 전제
   소유자로 로그인한 브라우저에서 `GET /api/live/kis`(#143, 다른 계정은 403 — #1221) 로 상태를 본다 — `connected` · 구독 종목(`tickers`) · 시장별 마지막 체결 수신 시각(`last_tick.KR` · `last_tick.US`) ·
   거절된 종목(`refused`) · 접속키가 마지막으로 거절된 시각(`approval_refused_at`) · 마지막 끊김(`last_drop`: 시각 · 예외 타입, 정기 접속키 교체는 빼고). 키 · 접속키는 들어 있지 않다.
   INFO 로그는 출력하지 않는다(상태는 이 API 로 본다). 문제는 백엔드 로그(WARNING)의 `kis stream dropped: <예외 타입>` · `kis stream refused <종목>: <사유>` · `approval key refused` 로도 남는다. 그동안 화면은 토스 폴링으로 계속 돈다.
+- **발급 시각(#1448):** REST 접근 토큰은 collector(또는 `all`)가 매일 06:00(KST)에 한 번 받는다. 웹소켓 접속키는 필요할 때 받고 12시간에 최대 1번이다. 예외와 이유는 [security.md §5.1](security.md#51-브로커-토큰-공유-688).
+  - 확인: DB `broker_tokens` 에서 `select name, issued_at at time zone 'Asia/Seoul' as issued_kst, expires_at at time zone 'Asia/Seoul' as expires_kst, refusals from broker_tokens where name like 'kis%'`(봉인 값 `sealed` 는 조회하지 않는다). `kis_rest` 의 `issued_kst` 가 이틀 연속 06:00 무렵이면 정상이다.
+  - 이 규칙을 처음 배포하면 옛 토큰의 시각에 따라 그날이나 다음 날에 두 번 받을 수 있다. 늦어도 이틀 뒤부터 06:00 무렵 한 번이다.
+  - 06:00 무렵에는 배포하지 않는다(develop 머지도 자동 배포다). 발급 도중 collector 가 내려가면 켜진 뒤 최대 1분 동안 KIS REST 조회가 빈다.
+    배포와 상관없이 06:00 발급 요청 자체가 실패하면 10분쯤, 연속으로 실패하면 더 길게 빈다.
 - 승인된 자료로 미국 본장 NVDA·SOXL을 대조할 때는 [KIS 본장 수신 증거 대조](kis-us-session-evidence.md)를 사용한다.
 - 규칙(키 보관 · 회전 · 로그)은 [security.md §5](security.md#5-비밀).
 

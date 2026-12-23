@@ -8,7 +8,8 @@ So with the backend split into processes (desk.roles) exactly one of them issues
   (its own nonce), reads the row again, checks the gap again, stamps ``asked_at`` *before* asking the
   provider (a crash or a cancel mid-issue still counts), issues and saves - each write only while the lease
   is still its own. The gap between issues (and the backoff after refusals) counts from ``asked_at``, so it
-  holds across processes and restarts. The collector's ``tokens`` job (desk.api) renews ahead of expiry and
+  holds across processes and restarts. The collector's ``tokens`` job (desk.api) renews ahead of expiry - or
+  when the owner's own rule says so (``keep(renew=...)``: the KIS access token, once a day, #1448) - and
   answers the readers' requests;
 - a *reader* (``api`` | ``analyst`` | the CLI) never issues. When its token is refused (HTTP 401) or missing
   it leaves a request on the row - the refused token's hash, so any number of asks for the same token are
@@ -63,6 +64,7 @@ MISSING = "missing"       # a reader's request when it holds no token at all
 COUNTED = "c:"            # a request whose refusal is already in ``refusals`` (COUNTED + the hash)
 
 Gap = Callable[[int], float]   # refusals in a row -> seconds between issues
+Renew = Callable[[datetime | None, datetime, datetime], bool]   # (issued at, expires at, now) of a valid token
 
 
 class TokenUnavailable(RuntimeError):
@@ -203,6 +205,13 @@ class TokenSlot:
         return cur is not None and cur[0] != refused and cur[1] - timedelta(seconds=ahead) > now
 
     @staticmethod
+    def _stands(row: dict, cur, refused: str | None, ahead: float, renew: Renew | None, now: datetime) -> bool:
+        """The token in the row needs no renewal: by ``ahead``, or by the owner's ``renew`` rule instead."""
+        if renew is None:
+            return TokenSlot._usable(cur, refused, ahead, now)
+        return TokenSlot._usable(cur, refused, 0.0, now) and not renew(aware(row.get("issued_at")), cur[1], now)
+
+    @staticmethod
     def _asked_for(row: dict, cur) -> bool:
         """A live request (a reader's, or a refusal already counted): for the token in the row, or for any
         token when there is none."""
@@ -247,26 +256,29 @@ class TokenSlot:
         return await self._wait(refused=refused, ahead=ahead)
 
     async def keep(self, issue: Callable[[], Awaitable[Issued]], *, ahead: float, gap: Gap = _gap_60,
-                   on_demand: bool = False) -> tuple[str, datetime] | None:
+                   on_demand: bool = False, renew: Renew | None = None) -> tuple[str, datetime] | None:
         """The minter's job: renew a token expiring within ``ahead`` seconds, or one a reader asked for.
         ``on_demand``: only what a reader asked for, never ahead of time (the KIS approval key - each issue
-        notifies the owner, and a streaming process renews its own key when it reconnects). The token and
-        its expiry when one was issued here, else None."""
+        notifies the owner, and a streaming process renews its own key when it reconnects).
+        ``renew``: asked about a valid token instead of ``ahead`` (#1448), before the lease and again under it.
+        A missing, expired or asked-for token is issued whatever it says, and the gap holds whatever it says.
+        The token and its expiry when one was issued here, else None."""
         if not self.minter:
             return None
         try:
-            got, issued = await self._mint(issue, refused=None, ahead=ahead, gap=gap, on_demand=on_demand)
+            got, issued = await self._mint(issue, refused=None, ahead=ahead, gap=gap, on_demand=on_demand,
+                                           renew=renew)
         except TokenUnavailable:
             return None
         return got if issued else None
 
-    async def _decide(self, refused, ahead: float, gap: Gap):
+    async def _decide(self, refused, ahead: float, gap: Gap, renew: Renew | None = None):
         """Under the lease, return (row, token, use it?), counting fresh refusals and enforcing the issue gap."""
         store = self._store
         row, cur = await self._read()
         now = store._clock()
         asked = self._asked_for(row, cur)
-        if self._usable(cur, refused, ahead, now) and not asked:
+        if self._stands(row, cur, refused, ahead, renew, now) and not asked:
             return row, cur, True
         if self._fresh_refusal(row, cur, refused, asked, now):
             await asyncio.to_thread(store._count_refusal, self.name, COUNTED + token_hash(cur[0]))
@@ -278,7 +290,7 @@ class TokenSlot:
             raise TokenUnavailable(f"{self.name}: waiting before asking for another token")
         return row, cur, False
 
-    async def _mint(self, issue, *, refused, ahead, gap: Gap, on_demand: bool):
+    async def _mint(self, issue, *, refused, ahead, gap: Gap, on_demand: bool, renew: Renew | None = None):
         """(token and expiry, issued here) - the token is None only for ``on_demand`` with nothing asked."""
         store = self._store
         async with self._lock:
@@ -289,7 +301,7 @@ class TokenSlot:
             lease = aware(row.get("lease_until"))
             if lease is not None and lease > now:
                 return await self._wait(refused=refused, ahead=0.0), False   # another minter is issuing
-            if self._usable(cur, refused, ahead, now) and not self._asked_for(row, cur):
+            if self._stands(row, cur, refused, ahead, renew, now) and not self._asked_for(row, cur):
                 return cur, False
             # A peer can stamp asked_at just after our read. Only the lease owner applies the gap;
             # a contender should wait for that in-flight issue instead of rejecting it as a second ask.
@@ -298,7 +310,7 @@ class TokenSlot:
                 return await self._wait(refused=refused, ahead=0.0), False
             try:
                 # under the lease, everything again: another minter may have just saved, or just failed
-                row, cur, use = await self._decide(refused, ahead, gap)
+                row, cur, use = await self._decide(refused, ahead, gap, renew)
                 if use:
                     return cur, False
                 if store._can_issue is not None and not await asyncio.to_thread(store._can_issue):

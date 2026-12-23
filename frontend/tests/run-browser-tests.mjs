@@ -34,6 +34,8 @@ const TESTS = [
   ["estimate-stream", "loopback"],
   ["extreme-fear", "dev"],
   ["feature-navigation", "dev"],
+  // the build: the test counts the requests (#1403)
+  ["guest-bottom-zone", "build"],
   ["history-keyboard", "loopback"],
   ["kr-flow-board", "dev"],
   ["kr-flow-board", "dev", "--menu"],

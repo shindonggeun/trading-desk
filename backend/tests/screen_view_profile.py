@@ -19,6 +19,13 @@ Then ``burst8``: eight cold heavy requests at once (the dashboard's batches, the
 owner's or the guest's view, or (``both``, #1403) the guest's and the owner's own at once - the owner's timed -
 and meanwhile the owner's light requests (health, auth/me, sector tabs, analyses list): how long a light request
 takes beside them - beside the guest's, the owner's own cold favourites' sparks too.
+
+``burst8`` is a stress, not a screen: the dashboard never asks the watch group, asks the bottom zones and gaps too, and
+asks the levels, playbooks and projections 2.5 s later. ``screen`` (#1403) sends what Dashboard.tsx does on a desktop
+(SCREEN, recorded from the build with 24 favourites): the owner's as it is, the guest's all at once (``guest_whole``,
+before #1403) and with its bottom zones in parts (``guest_split``, frontend/src/guestView.ts), and the owner's 20 ms
+after either. Per path: ``request`` is a request's own time, ``filled`` the time from the section asking to its last
+answer (``_first``: to its first part's).
 Prints p50 / p95 ms and the origin calls per path and state.
 """
 
@@ -44,6 +51,7 @@ import httpx
 
 from desk import (
     api,
+    bottom_zone,
     db,
     estimate,
     fear,
@@ -89,6 +97,22 @@ PATHS = {   # name -> (route, params); "{run}" is the view's own analysis
 }
 HEAVY = ("board_1d_63", "board_levels", "favs_5m_78", "estimates", "playbooks", "projection", "weekly_map",
          "watch_group")
+# #1403 the desktop dashboard's first look: (seconds after it opens, name, route, params).
+# Left out: estimate-candles (Binance only, no Yahoo read) and the sections that read no source per ticker
+SCREEN = (
+    (0.0, "estimates", *PATHS["estimates"]),
+    (0.0, "weekly_map", *PATHS["weekly_map"]),
+    (0.0, "gaps", "/api/batch/gaps", {"tickers": "NQ=F,ES=F,GC=F"}),
+    (0.0, "bottom_zone", "/api/batch/bottom-zone", {"tickers": "^KS11,^NDX,^SOX," + FAVS}),
+    (0.0, "board_1d_63", "/api/batch/candles", {**PATHS["board_1d_63"][1], "fields": "close"}),
+    (0.0, "favs_5m_78", "/api/batch/candles",
+     {"tickers": ",".join(FAVORITES[:8]), "interval": "5m", "count": 78, "fields": "close"}),
+    (2.5, "playbooks", "/api/batch/playbooks", {"tickers": ",".join(FAVORITES[:10])}),
+    (2.5, "projection", "/api/batch/projection", {"tickers": ",".join(FAVORITES[:10]), "horizon": "swing"}),
+    (2.5, "board_levels", "/api/batch/levels", {"tickers": ",".join(BOARD), "view": "board"}),
+)
+# frontend/src/guestView.ts guestParts: a guest's bottom zones - the indices first, then the favourites a part at a time
+GUEST_FIRST, GUEST_PART = 3, 8
 LIGHT = {"health": ("/api/health", {}), "auth_me": ("/api/auth/me", {}), "sectors": PATHS["sectors"],
          "runs": PATHS["runs"]}
 STATES = ("owner_cold", "owner_warm", "guest_cold", "guest_warm")
@@ -104,7 +128,7 @@ def _cell(endpoint, name: str):
 
 
 async def profile(samples: int = 20, origin_ms: float = 170.0, only: list[str] | None = None,
-                  burst: bool = True) -> dict:
+                  burst: bool = True, screens: bool = True) -> dict:
     # the server's default executor (min(32, CPUs + 4): 20 at 16 CPUs), not this machine's
     asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=20, thread_name_prefix="asyncio"))
     origin = _Origin(origin_ms)
@@ -138,7 +162,8 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, only: list[str] |
             super().__init__(note_fn, clock)
             built.append(self)
 
-    report: dict = {"paths": {}, "burst8": {}}
+    zones = bottom_zone.Zones(candles=origin.yahoo_candles, clock=clock)
+    report: dict = {"paths": {}, "burst8": {}, "screen": {}}
     with ExitStack() as patches:
         patches.enter_context(_block_network())
         patches.enter_context(_isolated_app_state())
@@ -149,7 +174,8 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, only: list[str] |
         patches.enter_context(patch.object(playbook_live, "_clock", clock))
         temp = patches.enter_context(TemporaryDirectory(prefix="desk-screen-view-"))
         settings = _settings(Path(temp) / "desk.db")
-        app = api.create_app(settings, prices=ViewPrices(main, guest), estimator=estimator, weekly=weekly)
+        app = api.create_app(settings, prices=ViewPrices(main, guest), estimator=estimator, weekly=weekly,
+                             bottoms=zones)
         routes = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
         _cell(routes["/api/market/fear"], "fear_gauges").cell_contents = gauges   # fake runs leave it None
         gap_cache = getclosurevars(routes["/api/levels"]).nonlocals["gap_cache"]
@@ -205,6 +231,7 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, only: list[str] |
                 gauges._cache.clear()
                 weekly._rows.clear()
                 weekly._maps.clear()
+                zones.__init__(candles=origin.yahoo_candles, clock=clock)
 
             async def settle() -> None:
                 for _ in range(100):
@@ -221,6 +248,36 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, only: list[str] |
                 if response.status_code != 200:
                     raise RuntimeError(f"{who} {name}: {response.status_code} {response.text[:200]}")
                 return took
+
+            async def screen(who: str, split: bool) -> tuple[dict[str, list[float]], dict[str, float]]:
+                """The dashboard's first look: each request's ms by path, and each path's ms until it was filled."""
+                times: dict[str, list[float]] = {}
+                filled: dict[str, float] = {}
+
+                async def section(at: float, name: str, path: str, params: dict) -> None:
+                    await asyncio.sleep(at)
+                    start = time.perf_counter()
+                    parts = [params]
+                    if split and name == "bottom_zone":
+                        names = params["tickers"].split(",")
+                        parts = [{"tickers": ",".join(part)} for part in (names[:GUEST_FIRST], *(
+                            names[i:i + GUEST_PART] for i in range(GUEST_FIRST, len(names), GUEST_PART)))]
+                    for part in parts:                   # one after another, as BottomZoneBrief.tsx asks them
+                        sent = time.perf_counter()
+                        response = await clients[who].get(path, params=part)
+                        response.raise_for_status()
+                        times.setdefault(name, []).append((time.perf_counter() - sent) * 1000)
+                        bad = [t for t, v in response.json()["items"].items() if set(v) <= {"error", "detail"}] \
+                            if path.startswith("/api/batch/") else []
+                        if bad:
+                            raise RuntimeError(f"{who} {name}: no answer for {bad}")
+                        filled.setdefault(f"{name}_first", (time.perf_counter() - start) * 1000)
+                    filled[name] = (time.perf_counter() - start) * 1000
+                    if len(parts) == 1:
+                        del filled[f"{name}_first"]
+
+                await asyncio.gather(*(section(*row) for row in SCREEN))
+                return times, filled
 
             reset()
             for name in PATHS:                       # the runtime's own first use, outside every state
@@ -288,6 +345,39 @@ async def profile(samples: int = 20, origin_ms: float = 170.0, only: list[str] |
                                                                for n, v in by_path.items()},
                                              "calls": {k: round(c / samples, 1) for k, c in burst_calls.items()}}
                     print(f"burst8 {who}: light p95 " + json.dumps(report["burst8"][who]), flush=True)
+            if screens:
+                def spread(v: list[float]) -> list[int]:
+                    return [round(statistics.median(v)), round(_p(v, 0.95))]
+
+                for state, who, split, beside in (("owner", "owner", False, None),
+                                                  ("guest_whole", "guest", False, None),
+                                                  ("guest_split", "guest", True, None),
+                                                  ("owner_by_guest_whole", "owner", False, False),
+                                                  ("owner_by_guest_split", "owner", False, True)):
+                    requests: dict[str, list[float]] = {}
+                    fills: dict[str, list[float]] = {}
+                    screen_calls: Counter = Counter()
+                    for _ in range(samples):
+                        reset()
+                        before = Counter(origin.calls)
+                        other = asyncio.ensure_future(screen("guest", beside)) if beside is not None else None
+                        if other is not None:
+                            await asyncio.sleep(0.02)
+                        times, filled = await screen(who, split)
+                        if other is not None:
+                            await other
+                        for n, v in times.items():
+                            requests.setdefault(n, []).extend(v)
+                        for n, ms in filled.items():
+                            fills.setdefault(n, []).append(ms)
+                        await settle()
+                        screen_calls += Counter(origin.calls) - before
+                    report["screen"][state] = {
+                        "request_p95": round(_p([ms for v in requests.values() for ms in v], 0.95)),
+                        "request": {n: spread(v) for n, v in requests.items()},
+                        "filled": {n: spread(v) for n, v in fills.items()},
+                        "calls": {k: round(c / samples, 1) for k, c in screen_calls.items()}}
+                    print(f"screen {state}: " + json.dumps(report["screen"][state]), flush=True)
         finally:
             for cache in (sr._CACHE, oscillator._CACHE, gap_fill._CACHE, playbook_live._CACHE):
                 cache.clear()
@@ -307,10 +397,11 @@ def main() -> None:
     parser.add_argument("--origin-ms", type=float, default=170.0)
     parser.add_argument("--paths", help="comma-separated path names (default: all)")
     parser.add_argument("--no-burst", action="store_true")
+    parser.add_argument("--no-screen", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     report = asyncio.run(profile(args.samples, args.origin_ms, args.paths.split(",") if args.paths else None,
-                                 not args.no_burst))
+                                 not args.no_burst, not args.no_screen))
     if args.json:
         print(json.dumps(report, ensure_ascii=False))
 

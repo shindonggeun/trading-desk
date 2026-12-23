@@ -1,5 +1,6 @@
 import type { NqWeeklyOversoldSettings, NqWeeklyOversoldView } from "./nqWeeklyOversold";
 import { activityHeaders, BACKGROUND_HEADER } from "./activity";
+import { noteAccount } from "./guestView";
 import type { MarketOutlookResponse } from "./marketOutlook";
 import type { DiagnosisIndex, DiagnosisRange, MarketDiagnosisResponse } from "./marketDiagnosis";
 import type { WatchboardGroup, WatchboardResponse } from "./marketWatchboard";
@@ -834,6 +835,7 @@ export function followPortfolio(
     url: "/api/portfolio/stream",
     onMessage: (data) => {
       seen = true;
+      noteAccount(true);
       onSnapshot(JSON.parse(data));
     },
     onState,
@@ -841,11 +843,13 @@ export function followPortfolio(
       request<Portfolio>("/api/portfolio", { cache: "no-store", headers: { [BACKGROUND_HEADER]: "1" } }).then((p) => {
         if (!current()) return false;
         seen = true;
+        noteAccount(true);
         onSnapshot(p);        // the account answers: draw it while the stream comes back
         return true;
       }, (e) => {
         if (!current() || e instanceof Unauthorized) return false;
         if (e instanceof ApiError && e.status === 403) {
+          noteAccount(false);
           onAccessDenied();
           return false;
         }

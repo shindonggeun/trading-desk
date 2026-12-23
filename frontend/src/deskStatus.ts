@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, type DeskStatus, type StatusJob } from "./api";
+import { guestSession, noteStatus } from "./guestView";
 
 /** #624 데이터 원천 상태(GET /api/status, #623) — 설정 칸과 상단바 점이 요청 하나를 나눠 쓴다.
  *  화면이 보이는 동안 POLL_MS 마다 다시 읽는다. DEV 에서 404(백엔드에 #623 이 없을 때)면 예시. */
@@ -29,8 +30,9 @@ function publish(feed: Feed) {
 
 function load(): Promise<void> {
   if (shared.inflight) return shared.inflight;
+  const sentIn = guestSession();
   shared.inflight = api.status()
-    .then((d) => publish({ data: d, error: null }))
+    .then((d) => { noteStatus(d, sentIn); publish({ data: d, error: null }); })
     .catch((e) => {
       if (import.meta.env.DEV && e instanceof ApiError && e.status === 404) return publish({ data: fakeStatus(), error: null });
       publish({ data: shared.feed.data, error: e instanceof ApiError && e.status === 404 ? "준비 중" : "불러오지 못했습니다" });

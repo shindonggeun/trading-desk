@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, func, insert, select
 
 from desk import api as api_module
-from desk import live, market_bus, morning_brief, privacy_admin, reports, run_queue, sessions
+from desk import jobs, live, market_bus, morning_brief, prewarm, privacy_admin, reports, run_queue, sessions
 from desk import prices as prices_module
 from desk.account_owner import AccountOwnerStore
 from desk.api import create_app
@@ -563,6 +563,39 @@ def test_the_account_paths_leave_no_holding_on_the_shared_market_state(fresh_bus
     _login(client, OTHER)
     _replay, live_ = _market_frames(client, the_next_read, beats=3)
     assert [event for event, _ in live_ if event == "quote"] == [], mode
+
+
+def test_the_holding_watch_job_reads_the_accounts_own_source(db_url, egress_db, monkeypatch):
+    """#1442 the app's ``holding_watch`` job as it is wired (desk.api): the holdings' quotes and daily bars come from
+    the account's own source - the desk's shared source never learns HELD. Every job is started but idle: no network."""
+    steps = {}
+
+    async def idle(_self, name, step, _retry, _failed=None):
+        steps[name] = step
+        await asyncio.Event().wait()
+
+    async def no_prewarm(*_args, **_kwargs):
+        return None
+
+    broker, feed = _MarketBroker(), _Feed()
+    monkeypatch.setattr(jobs.Jobs, "run_forever", idle)
+    monkeypatch.setattr(prewarm, "run", no_prewarm)
+    monkeypatch.setattr(api_module, "make_broker", lambda *_args, **_kwargs: broker)
+    monkeypatch.setattr(kis_stream, "make", lambda _settings, _tokens: feed)
+    monkeypatch.setattr(live, "is_open", _open)
+    monkeypatch.setattr(prices_module, "yahoo_candles", lambda _t, _i, count: [Bar(**b) for b in _crash()[-count:]])
+    app = create_app(Settings(database_url=db_url, fake_runs=False, fake_delay=0, macro_interval_sec=3600),
+                     runner=make_fake_runner(0), estimator=_NoEstimates())
+    with TestClient(app, base_url="https://testserver") as client:
+        _login(client, OWNER)
+        assert client.put("/api/holding-watch", json={"enabled": True}).status_code == 200
+        client.portal.call(steps["holding_watch"])
+        state = app.state
+        assert HELD in state.holding_watch.last                         # read and judged
+        own, main = state.account_quotes.source, state.prices.main
+        assert HELD in own._quotes and any(HELD in key for key in own._candles)
+        assert HELD not in main._quotes and not any(HELD in key for key in main._candles)
+        assert broker.batches == [[HELD]] and broker.reads == [] and HELD not in feed.wanted
 
 
 def test_a_second_account_reads_its_own_quotes_never_the_ones_the_owner_read(market):

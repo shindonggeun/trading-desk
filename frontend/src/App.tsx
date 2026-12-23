@@ -5,6 +5,7 @@ import LoginForm from "./components/LoginForm";
 import { createLineWatchScope, LineWatchScopeContext } from "./lineSignals";
 import { ChartMemoAccount } from "./chartMemoAccount";
 import { clearDayCallSnapshot } from "./dayCallSnapshot";
+import { clearGuestView } from "./guestView";
 import { prefetchChart } from "./chartPrefetch";
 import Dashboard from "./pages/Dashboard";
 import SectionBoundary from "./components/SectionBoundary";
@@ -157,6 +158,7 @@ export default function App() {
       if (event.key !== SESSION_CHANGE_KEY || !event.newValue) return;
       stale = true;
       clearApiCache();
+      clearGuestView();   // #1403 새로 읽기 직전에 온 앞 계정의 응답이 표시를 다시 쓰지 않게
       resetFavorites();
       setUser(undefined);
       window.location.reload();
@@ -187,6 +189,7 @@ export default function App() {
       resetFavorites();
       // #1254 로그아웃 요청 중에 도착한 오늘 방향 응답이 다시 써 둔 값까지 — 카드가 내려간(정리 끝난) 뒤 한 번 더 지운다
       clearDayCallSnapshot();
+      clearGuestView();   // #1403 다음 로그인은 다른 계정일 수 있다
     }
   }, [user]);
 

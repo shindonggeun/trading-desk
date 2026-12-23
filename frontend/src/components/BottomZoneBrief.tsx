@@ -2,6 +2,7 @@ import "../styles/screens/components_BottomZoneBrief.css"; // #1236 이 화면�
 import { useEffect, useState } from "react";
 import { api, batchGet } from "../api";
 import { price } from "../format";
+import { guestParts, isGuestView } from "../guestView";
 import type { BottomZone } from "../types";
 import { BottomStageBadge } from "./BottomZoneCard";
 
@@ -26,12 +27,15 @@ export default function BottomZoneBrief() {
       const wanted = [...INDICES, ...favs.filter((f) => !INDICES.some((i) => i.ticker === f.ticker))
         .map((f) => ({ ticker: f.ticker, name: f.name ?? f.ticker }))];
       // #705 지수 · 즐겨찾기 전부 한 번에(예전: 종목마다 1건, 즐겨찾기 14개면 17건)
-      const zs = await batchGet<BottomZone>("bottom-zone", wanted.map((w) => w.ticker), {}, (t) => api.bottomZone(t));
-      const out: Row[] = wanted.map((w) => ({ ...w, z: zs[w.ticker] ?? null }));
-      if (alive) {
-        setRows(out);
-        setDone(true);
+      // #1403 guest 는 서버가 이 묶음을 두 종목씩만 읽어 27종목이 냉간에 2.7초다 — 지수를 먼저 그리고 즐겨찾기는 이어서 채운다
+      const out: Row[] = [];
+      for (const part of isGuestView() ? guestParts(wanted, INDICES.length) : [wanted]) {
+        const zs = await batchGet<BottomZone>("bottom-zone", part.map((w) => w.ticker), {}, (t) => api.bottomZone(t));
+        if (!alive) return;
+        out.push(...part.map((w) => ({ ...w, z: zs[w.ticker] ?? null })));
+        setRows([...out]);
       }
+      setDone(true);
     })();
     return () => { alive = false; };
   }, []);

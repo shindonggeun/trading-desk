@@ -75,6 +75,8 @@ x-backend-environment: &backend_environment
   DESK_KIS_REST_URL: ${DESK_KIS_REST_URL:-}
   # #601 KRX OPEN API 인증키(일별 이력 수집). 비면 수집이 꺼진다(값은 서버 .env.runtime 에만)
   DESK_KRX_API_KEY: ${DESK_KRX_API_KEY:-}
+  # #1450 KRX 서비스 이용 승인(1년)의 만료일 YYYY-MM-DD. 30일 전부터 로그와 /api/status 로 알린다. 비면 알림이 꺼진다(비밀 아님)
+  DESK_KRX_APPROVAL_UNTIL: ${DESK_KRX_APPROVAL_UNTIL:-}
   DESK_KOSDAQ_SYMBOLS: ${DESK_KOSDAQ_SYMBOLS:-}
   # 내 투자 패널 SSE 갱신 주기(초, 2~60). 시세 · 환율은 서버에서 ~10초 캐시를 공유한다
   DESK_PORTFOLIO_STREAM_SEC: ${DESK_PORTFOLIO_STREAM_SEC:-5}

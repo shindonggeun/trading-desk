@@ -978,7 +978,8 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     movers_cache: TTLCache[str, dict] = TTLCache(len(sector_movers.SECTORS) + 2, 60.0)
     sector_tasks: dict[str, asyncio.Task] = {}
     # #601 KRX OPEN API end-of-day history: only with a key, and off in scripted runs and tests
-    krx_desk = (krx.KrxDaily(engine, krx.Client(settings.krx_api_key))
+    krx_desk = (krx.KrxDaily(engine, krx.Client(settings.krx_api_key),
+                             approval_until=krx.approval_date(settings.krx_approval_until))    # #1450
                 if krx.off_reason(settings) is None else None)           # #601 no key: off, nothing else changes
     # #462: VIX · CNN / crypto Fear & Greed · VKOSPI, cached per source (fakes stay offline in tests)
     fear_gauges = (fear.Fear(candles=lambda *a: prices._yahoo_candles(*a),   # read when asked, as risk does
@@ -1605,6 +1606,9 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             # #601: every TICK_SEC - each service's missing business days of the last two weeks, once KRX
             # has published them (08:30 KST the next business day); a refused service waits 6 h
             results = await asyncio.wait_for(asyncio.to_thread(krx_desk.run), 600)
+            # #1450 for the api's /api/status when it is another process; every pass, so a cleared one goes too
+            await shared_cache.aput(krx.SHARED_NS, "all", krx_desk.refusals(datetime.now(UTC)),
+                                    krx.REFUSED_FOR.total_seconds())
             for result in results:
                 log.info("krx %s: %s day(s), %s row(s), stopped %s", result["api"], result["stored"],
                          result["rows"], result["stopped"])
@@ -2114,7 +2118,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         out.append({"name": "gdelt", "label": "GDELT(뉴스 — 그동안 구글 뉴스)",
                     "until": iso(resume) if left > 0 else None, "left_sec": max(0, round(left))})
         if krx_desk is not None:
-            for name, label, until in krx_desk.cooldowns(at):
+            refused = None
+            if not roles.runs(settings.role, "krx"):          # #1450 the collector's refusals (needs the shared cache)
+                hit = shared_cache.get(krx.SHARED_NS, "all")
+                refused = krx.read_refusals(hit[0] if hit else None, at)
+            for name, label, until in krx_desk.cooldowns(at, refused):
                 out.append({"name": name, "label": label, "until": iso(until),
                             "left_sec": max(0, round((until - at).total_seconds()))})
         return out
@@ -2126,14 +2134,20 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
 
         #995 the process diagnostics (role, cache and broker-call counts, screen demand, stream, loop lag,
         prewarm) go to the owner only in protected mode: their changes would tell another account roughly
-        what the owner is looking at. The page reads only now · jobs · cooldowns."""
+        what the owner is looking at. The page reads only now · jobs · cooldowns.
+
+        #1450 ``krx_approval`` ({expires, left_days}) is there for every account, only from 30 days before the
+        KRX services' approval ends - not among the cooldowns, which the page draws as "over in N"."""
         full = sees_diagnostics(request)         # before the stamp: its DB read must not skew `now`
         response.headers.update(_RUN_READ_CACHE)  # the body differs by account
         # #689 a job run by the collector (NQ alarms) shows its last pass from the shared tier, not this process -
         # read before the stamp too (a Redis round trip)
         rows = latest_values.fill(jobs.status())
+        cooling = cooldowns()                    # #1450 may read the shared tier too
         # now to the millisecond: the browser's latency probe (#690 marketLatency.ts) sets its clock skew by it
-        body = {"now": datetime.now(UTC).isoformat(timespec="milliseconds"), "jobs": rows, "cooldowns": cooldowns()}
+        body = {"now": datetime.now(UTC).isoformat(timespec="milliseconds"), "jobs": rows, "cooldowns": cooling}
+        if krx_desk is not None and (notice := krx.approval_notice(krx_desk.approval_until, datetime.now(UTC))):
+            body["krx_approval"] = notice
         if not full:
             return body
         calls, calls_by_kind = outbound.report()

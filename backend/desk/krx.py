@@ -5,13 +5,15 @@ validation and backfill, never a live source. One GET per (service, day):
 
     GET https://data-dbg.krx.co.kr/svc/apis/{category}/{api_id}.json?basDd=YYYYMMDD   header AUTH_KEY
 
-Every answer is HTTP 200 with {"OutBlock_1": [...]} (numbers as strings, possibly with commas), an
-empty list on a closed day, or {"respCode": "401", "respMsg": ...} when the key is wrong or the service
-was never applied for on the portal (each service needs its own approval). Over the daily quota
-(10,000 calls per key, reset at midnight) the answer is HTTP 429. Data for day D appears at about
-08:00 KST on the next business day; we read it from 08:30 (docs/krx.md).
+An answer is HTTP 200 with {"OutBlock_1": [...]} (numbers as strings, possibly with commas), an empty
+list on a closed day. A refusal is HTTP 401 with a respMsg that tells a wrong key from a service the key
+is not approved for (real calls, #1450; each service needs its own approval, good for one year); the
+public clients describe it as HTTP 200 with {"respCode": "401", "respMsg": ...}, so both are read. Over
+the daily quota (10,000 calls per key, reset at midnight) the answer is HTTP 429. Data for day D appears
+at about 08:00 KST on the next business day; we read it from 08:30 (docs/krx.md).
 
 The key (DESK_KRX_API_KEY) rides only the request header: it is never logged, stored or put in a URL.
+KRX's own texts are not kept either (one could echo the key): a refusal is told in our words.
 Without a key nothing here runs. KRX's terms allow internal display only (no redistribution).
 """
 
@@ -51,6 +53,8 @@ LATER_EVERY = timedelta(hours=3)  # a recent open day that came back empty, or f
 MAX_ERRORS = 3                    # failed days in a row that end a service's pass
 TICK_SEC = 15 * 60
 EARLIEST = date(2010, 1, 4)       # the first basDd KRX serves for these services
+SHARED_NS = "krx_refused"         # #1450 refusals() for the process that serves the screens (desk.shared_cache)
+APPROVAL_NOTICE_DAYS = 30         # the approval's end (DESK_KRX_APPROVAL_UNTIL) is told from this many days before
 
 
 @dataclass(frozen=True)
@@ -83,8 +87,22 @@ class KrxError(RuntimeError):
     """A call that gave no rows we can keep. The message never holds the key."""
 
 
+# #1450 KRX's two refusal texts as real calls returned them; only these exact texts name a reason
+REFUSAL_TEXTS = {"Unauthorized Key": "key", "Unauthorized API Call": "service"}
+REFUSAL_LOG = {"key": "wrong key - check DESK_KRX_API_KEY",
+               "service": "service not approved - apply or renew on the portal",
+               "unknown": "reason unknown - check the key and the service approval"}
+REFUSAL_LABEL = {"key": "키 오류(인증키 확인)", "service": "서비스 미승인(포털에서 이용 신청 · 갱신)",
+                 "unknown": "사유 알 수 없음(키 · 이용 신청 확인)"}
+
+
 class Refused(KrxError):
-    """respCode 401 (or HTTP 401/403): a wrong key, or a service the key was not approved for."""
+    """HTTP 401/403, or HTTP 200 with respCode 401. ``reason``: ``key`` (a wrong key), ``service`` (a service
+    the key is not approved for) or ``unknown``. The message holds our words, never KRX's."""
+
+    def __init__(self, where: str, reason: str):
+        super().__init__(f"{where} ({REFUSAL_LOG[reason]})")
+        self.reason = reason
 
 
 class QuotaExceeded(KrxError):
@@ -106,8 +124,59 @@ def num(value: object) -> float | None:
         return None
 
 
+def refusal_reason(res: httpx.Response) -> str:
+    """Why KRX refused, from the answer's respMsg; ``unknown`` for any other text or an unreadable body."""
+    try:
+        body = res.json()
+    except (ValueError, RecursionError):      # not JSON, not text, or nested too deep
+        return "unknown"
+    text = body.get("respMsg") if isinstance(body, dict) else None
+    return REFUSAL_TEXTS.get(text.strip(), "unknown") if isinstance(text, str) else "unknown"
+
+
 def kst_today(at: datetime) -> date:
     return market_calendar.local_today("kr", at)
+
+
+def approval_date(text: str) -> date | None:
+    """DESK_KRX_APPROVAL_UNTIL (YYYY-MM-DD) as a date. None when empty (no notice), and with a warning when it is
+    not such a date - without the value, which could be the key pasted into the wrong line."""
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        day = None
+    if day is None or day.isoformat() != text:         # fromisoformat also takes 20271222 and 2027-W51-3
+        log.warning("DESK_KRX_APPROVAL_UNTIL is not a YYYY-MM-DD date - no notice before the approval ends")
+        return None
+    return day
+
+
+def approval_notice(until: date | None, at: datetime) -> dict | None:
+    """#1450 the days left of the services' approval, from APPROVAL_NOTICE_DAYS before its last day on: 0 on
+    that day (still valid), negative after it. Korea's dates."""
+    if until is None:
+        return None
+    left = (until - kst_today(at)).days
+    return {"expires": until.isoformat(), "left_days": left} if left <= APPROVAL_NOTICE_DAYS else None
+
+
+def read_refusals(value: object, at: datetime) -> dict[str, tuple[datetime, str]]:
+    """#1450 KrxDaily.refusals() as another process shared it; whatever is not a service of ours, a reason of
+    ours and a time up to now is left out."""
+    out = {}
+    for api, item in value.items() if isinstance(value, dict) else ():
+        if api not in APIS or not isinstance(item, list) or len(item) != 2 or not all(isinstance(x, str) for x in item):
+            continue
+        try:
+            when = datetime.fromisoformat(item[0])
+        except ValueError:
+            continue
+        if when.tzinfo is not None and when <= at and item[1] in REFUSAL_LABEL:
+            out[api] = (when, item[1])
+    return out
 
 
 def off_reason(settings) -> str | None:
@@ -203,7 +272,7 @@ class Client:
             self._quota_day = today
             raise QuotaExceeded(f"KRX {api} {day}: HTTP 429 (daily quota)")
         if res.status_code in (401, 403):
-            raise Refused(f"KRX {api} {day}: HTTP {res.status_code} (key or service approval)")
+            raise Refused(f"KRX {api} {day}: HTTP {res.status_code}", refusal_reason(res)) from None
         if res.status_code != 200:
             raise KrxError(f"KRX {api} {day}: HTTP {res.status_code}")
         return self._rows(api, day, res)
@@ -211,14 +280,14 @@ class Client:
     def _rows(self, api: str, day: date, res: httpx.Response) -> list[dict]:
         try:
             body = res.json()
-        except ValueError:
+        except (ValueError, RecursionError):       # RecursionError: nested past the parser's depth
             raise KrxError(f"KRX {api} {day}: not JSON") from None
         if not isinstance(body, dict):
             raise KrxError(f"KRX {api} {day}: unexpected {type(body).__name__}")
         code = str(body.get("respCode") or "").strip()
         if code:                           # respMsg stays out: server text could echo the key in any form
             if code == "401":
-                raise Refused(f"KRX {api} {day}: respCode 401 (key or service approval)")
+                raise Refused(f"KRX {api} {day}: respCode 401", refusal_reason(res)) from None
             safe = code if code.isalnum() and len(code) <= 8 and code not in self._key else "?"
             raise KrxError(f"KRX {api} {day}: respCode {safe}")
         blocks = [v for k, v in body.items() if k.startswith("OutBlock_") and isinstance(v, list)]
@@ -242,12 +311,15 @@ class KrxDaily:
     asked, the day's row count - 0 for a closed day), so a rerun asks only for the days it lacks."""
 
     def __init__(self, engine: Engine, client: Client, clock: Callable[[], datetime] = db_now,
-                 apis: Sequence[str] = tuple(APIS)):
+                 apis: Sequence[str] = tuple(APIS), *, approval_until: date | None = None):
         self.engine = engine
         self.client = client
         self.clock = clock
         self.apis = tuple(apis)
-        self._refused: dict[str, datetime] = {}
+        self.approval_until = approval_until
+        self._approval_told: date | None = None    # the KST day of the last approval warning
+        # api -> (when, reason): one dict, as the collector's thread writes it while a request's thread reads
+        self._refused: dict[str, tuple[datetime, str]] = {}
         self._later: dict[tuple[str, date], datetime] = {}
         self._running = threading.Lock()   # a pass past the loop's timeout must not overlap the next one
 
@@ -330,7 +402,7 @@ class KrxDaily:
             try:
                 rows = self.client.fetch(api, day)
             except Refused as exc:
-                self._refused[api] = at
+                self._refused[api] = (at, exc.reason)
                 out["stopped"] = "refused"
                 log.warning("%s", exc)
                 break
@@ -369,9 +441,22 @@ class KrxDaily:
         if not self.client.enabled or not self._running.acquire(blocking=False):
             return []
         try:
+            self._tell_approval(at)
             return self._run(at)
         finally:
             self._running.release()
+
+    def _tell_approval(self, at: datetime) -> None:
+        """#1450 one warning per Korean day while the approval nears its end or is over (approval_notice)."""
+        notice, today = approval_notice(self.approval_until, at), kst_today(at)
+        if notice is None or self._approval_told == today:
+            return
+        self._approval_told = today
+        left = notice["left_days"]
+        when = (f"ends in {left} day(s)" if left > 0 else "ends today" if left == 0
+                else f"ended {-left} day(s) ago")
+        log.warning("KRX service approval %s (%s) - renew each service on the portal, then update "
+                    "DESK_KRX_APPROVAL_UNTIL", when, notice["expires"])
 
     def _run(self, at: datetime) -> list[dict]:
         last = kst_today(at) - timedelta(days=1)
@@ -379,7 +464,7 @@ class KrxDaily:
         results = []
         for api in self.apis:
             refused = self._refused.get(api)
-            if refused and at - refused < REFUSED_FOR:
+            if refused and at - refused[0] < REFUSED_FOR:
                 continue
             days = [d for d in self.missing(api, first, last, at)
                     if not (asked := self._later.get((api, d))) or at - asked >= LATER_EVERY]
@@ -392,17 +477,25 @@ class KrxDaily:
         self._later = {k: v for k, v in self._later.items() if at - v < timedelta(days=EMPTY_AFTER_DAYS)}
         return results
 
-    def cooldowns(self, at: datetime) -> list[tuple[str, str, datetime]]:
+    def refusals(self, at: datetime) -> dict[str, list[str]]:
+        """#1450 the services refused for now, as JSON for SHARED_NS: {api: [when, reason]} - our words only."""
+        return {api: [when.isoformat(), reason] for api, (when, reason) in dict(self._refused).items()
+                if at - when < REFUSED_FOR}
+
+    def cooldowns(self, at: datetime, refused: dict[str, tuple[datetime, str]] | None = None,
+                  ) -> list[tuple[str, str, datetime]]:
         """#623 what this collector waits out now: the daily quota (until midnight KST) and each service
-        the key was refused for (REFUSED_FOR) - (name, label, until)."""
+        the key was refused for (REFUSED_FOR), with the reason in the label - (name, label, until).
+        ``refused``: the refusals of the process that collects (read_refusals), when that is not this one."""
         out = []
         today = kst_today(at)
         if self.client._quota_day == today or self.client.spent() >= self.client.budget:
             out.append(("krx_quota", "KRX 하루 한도", datetime.combine(today + timedelta(days=1), time(0), KST)))
-        refused_now = dict(self._refused)          # a copy (one C call): the collector's thread adds to it
-        for api, refused in sorted(refused_now.items()):
-            if at - refused < REFUSED_FOR:
-                out.append((f"krx_refused_{api}", f"KRX {api} 거절(키 · 이용 신청)", refused + REFUSED_FOR))
+        # a copy (one C call): the collector's thread adds to it
+        refused_now = dict(self._refused if refused is None else refused)
+        for api, (when, reason) in sorted(refused_now.items()):
+            if at - when < REFUSED_FOR:
+                out.append((f"krx_refused_{api}", f"KRX {api} 거절: {REFUSAL_LABEL[reason]}", when + REFUSED_FOR))
         return out
 
     def rows(self, api: str, day: date) -> list[dict]:

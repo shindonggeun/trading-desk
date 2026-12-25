@@ -495,7 +495,10 @@ TradingAgents SHA 를 올려 이 잠금이 빠지면 여기서 깨진다. 전제
 ## 11. KRX OPEN API 일별 이력 (#601)
 
 - openapi.krx.co.kr 에서 인증키를 받고, 쓸 서비스마다 **이용 신청**을 해 승인을 받는다(목록 · 필드는 [krx.md](krx.md)). 승인 안 된 서비스는 401 로 답하고 6시간 건너뛴다.
+  거절 사유(키 오류 · 서비스 미승인 · 사유 알 수 없음)는 서버 로그와 설정 화면의 "데이터 원천 상태"에 나온다(백엔드를 나눈 서버는 공유 캐시(Redis)가 켜져 있고 api 와 collector 의 빌드가 같을 때, 아니면 collector 로그에서만) — 사유별 조치는 [krx.md 수집](krx.md#수집).
 - 서버 `.env.runtime` 에 `DESK_KRX_API_KEY` 를 넣고 `scripts/deploy.sh HEAD backend`. 비어 있으면 수집이 꺼지고 다른 기능은 그대로다. `DESK_MACRO_INTERVAL_SEC=0` 이어도 꺼진다.
+- 이용 승인은 1년짜리다. 만료일을 `DESK_KRX_APPROVAL_UNTIL=YYYY-MM-DD` 에 같이 넣으면 30일 전부터 로그와 `GET /api/status` 의 `krx_approval` 로 남은 날을 알린다(비밀 아님, 비면 알림 없음).
+  알림이 뜨면 포털에서 서비스마다 갱신하고, 이 값을 새 만료일로 바꿔 재배포한다([krx.md](krx.md#이용-승인-기간과-갱신-1450)). 갱신 전에 이미 거절된 서비스는 늦어도 6시간 안에, 재배포(재기동)하면 바로 다시 묻는다.
 - 그다음부터 KRX 영업일 08:30 KST 뒤 첫 패스(15분 간격)가 전 영업일치를 `krx_daily` 에 쌓는다. 서버가 쉬었으면 최근 2주 중 빠진 날을 채운다.
 - 과거치: `ssh -t homelab-backend-server docker exec -it trading-desk-backend-prod python -m desk.cli krx backfill --api kospi_dd_trd --from 2015-01-01`
   (이미 받은 날은 건너뛴다 · 기본 `--max-calls 3000`, 키 한도는 하루 10,000건). 진행은 `python -m desk.cli krx status`.
@@ -576,6 +579,7 @@ api · collector · analyst(#688) 가 따로 뜨면 같은 수급 · 시세를 �
 |------|------|-----|
 | `market_flow` · `futures_flow` | collector 스냅샷 잡(`fresh`) → api 카드. 실패한 읽기는 넣지 않는다 | 각 캐시 TTL, 최소 90초(1분 스냅샷 사이를 잇는다) |
 | `option_flow` (#1007) | collector의 기존 한투 [0403] 응답에서 거래일별 첫 주간장 표본과 마감 직후 표본을 저장한다. 정규화한 콜·풋 수급과 조회 완료 시각만 버전 키로 보존한다 | 7일 |
+| `krx_refused` (#1450) | collector 의 KRX 수집 패스 → api 의 `/api/status` 거절 항목. 서비스 ID · 거절 시각 · 사유 코드만 | 6시간(패스마다 새로 쓴다) |
 | `quote` | 먼저 읽은 프로세스 → 나머지. 역할을 나누면 collector 의 수요 수집(`demand`)이 화면이 읽는 종목을 10초마다 받아 쓴다 | 10초(직접), 30초(수집). api 만 10초 넘은 값을 받는다 |
 | `futures_quote` | collector 의 수요 수집 → api 의 선물 시세 카드(현재가 · 분봉). 실패한 읽기는 넣지 않는다 | 카드 TTL 이상 |
 | `fx` | 원/달러 환율(토스 매매기준율, 안 되면 야후 `KRW=X`). 먼저 읽은 프로세스 → 나머지. 역할을 나누면 collector 의 수요 수집이 "내 투자" 화면이 읽는 동안 30초마다 받아 쓴다(holding watch 의 스냅샷도 쓴다). 값의 `source` · `at` 은 실제로 읽은 곳 · 때다. 늦게 끝난 더 오래된 읽기는 새 값을 덮지 않는다(`at` 순, `aput_newer`) | 60초(쓰는 쪽 모두 같다 — 누가 써도 남은 수명이 줄지 않는다). api 만 10초 넘은 값을 받는다 |

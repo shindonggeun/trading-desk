@@ -56,8 +56,9 @@ def test_collector_first_pass_survives_partial_response_and_resumes_from_the_per
         assert key == KEY
         return client_class(KEY, transport=httpx.MockTransport(fake), clock=lambda: clock, sleep=lambda _: None)
 
-    def timed_collector(engine, client):
-        return collector_class(engine, client, clock=lambda: clock, apis=tuple(SERVICES))
+    def timed_collector(engine, client, *, approval_until):
+        return collector_class(engine, client, clock=lambda: clock, apis=tuple(SERVICES),
+                               approval_until=approval_until)
 
     monkeypatch.setattr(krx, "Client", fake_client)
     monkeypatch.setattr(krx, "KrxDaily", timed_collector)

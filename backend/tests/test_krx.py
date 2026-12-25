@@ -349,3 +349,298 @@ def test_the_vkospi_row_of_the_derivatives_indices(engine):
     assert desk.collect("drvprod_dd_trd", [TUE])["rows"] == 2
     vkospi = [r for r in desk.rows("drvprod_dd_trd", TUE) if r["IDX_NM"].replace(" ", "") == "코스피200변동성지수"]
     assert len(vkospi) == 1 and krx.num(vkospi[0]["CLSPRC_IDX"]) == 24.18
+
+
+# --- #1450 why a call was refused, and the approval's last days -------------------------------------
+
+REASONS = [("Unauthorized Key", "key"), ("Unauthorized API Call", "service"), ("Service suspended", "unknown")]
+LABELS = {"key": "키 오류(인증키 확인)", "service": "서비스 미승인(포털에서 이용 신청 · 갱신)",
+          "unknown": "사유 알 수 없음(키 · 이용 신청 확인)"}
+
+
+def _answering(status: int, body) -> krx.Client:
+    """A client whose every call gets this one answer (bytes as they are, anything else as JSON)."""
+    content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return krx.Client(KEY, transport=httpx.MockTransport(lambda _req: httpx.Response(status, content=content)),
+                      clock=lambda: WED_0900, sleep=lambda s: None)
+
+
+def _refusal(status: int, body) -> krx.Refused:
+    with pytest.raises(krx.Refused) as exc:
+        _answering(status, body).fetch("fut_bydd_trd", TUE)
+    assert exc.value.__cause__ is None and exc.value.__context__ is None    # a JSON error would hold the body
+    assert KEY not in str(exc.value) and "nauthorized" not in str(exc.value)
+    return exc.value
+
+
+@pytest.mark.parametrize("status", [401, 403, 200])            # 200: the refusal is only in the body's respCode
+@pytest.mark.parametrize("text, reason", [
+    *REASONS,
+    (" Unauthorized Key\n", "key"),
+    ("unauthorized key", "unknown"),                           # only the two exact texts name a reason
+    (f"Unauthorized Key {KEY}", "unknown"),
+    ("", "unknown"),
+    (None, "unknown"),
+    (401, "unknown"),
+    (["Unauthorized Key"], "unknown"),
+    ({"Unauthorized Key": "Unauthorized Key"}, "unknown"),
+])
+def test_a_refusal_says_whether_the_key_or_the_service_was_refused(status, text, reason):
+    assert _refusal(status, {"respCode": "401", "respMsg": text}).reason == reason
+
+
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("body", [
+    b"", b"<html>Unauthorized Key</html>", b'{"respMsg": "Unauthorized Key"', b"\xff\xfe\x00\xd8", b"[" * 200_000,
+    b'"Unauthorized Key"', b"[]", b"null", b"{}",
+])
+def test_a_refusal_with_an_unreadable_body_is_still_a_refusal(status, body):
+    assert _refusal(status, body).reason == "unknown"
+
+
+@pytest.mark.parametrize("status", [401, 200])
+@pytest.mark.parametrize("text, reason", [*REASONS, (f"Unauthorized Key {KEY}", "unknown")])
+def test_the_log_and_the_cooldown_name_the_reason_and_never_krx_text(engine, caplog, status, text, reason):
+    desk = krx.KrxDaily(engine, _answering(status, {"respCode": "401", "respMsg": text}), clock=lambda: WED_0900,
+                        apis=("fut_bydd_trd",))
+    assert desk.run()[0]["stopped"] == "refused"
+    assert desk.cooldowns(WED_0900) == [
+        ("krx_refused_fut_bydd_trd", f"KRX fut_bydd_trd 거절: {LABELS[reason]}", WED_0900 + krx.REFUSED_FOR)]
+    assert desk.cooldowns(WED_0900 + krx.REFUSED_FOR) == []
+    said = {"key": "wrong key", "service": "service not approved", "unknown": "reason unknown"}
+    assert [name for name, words in said.items() if words in caplog.text] == [reason]
+    assert KEY not in caplog.text and text not in caplog.text
+
+
+def _desk_app(db_url, monkeypatch, *jobs: str, role: str = "collector", accounts: bool = True, **settings):
+    """The app with the KRX collector on, running only ``jobs`` (none: every job idles)."""
+    from desk.api import create_app
+    from desk.runner import make_fake_runner
+    from desk.settings import Settings
+    from tests.test_split_followups import _accounts, _run_only
+
+    if accounts:                              # False: another app on a database that has them
+        _accounts(db_url)
+    _run_only(monkeypatch, *jobs)
+    return create_app(Settings(**{
+        "database_url": db_url, "role": role, "broker": "mock", "fake_runs": False, "krx_api_key": KEY,
+        "krx_approval_until": "", "macro_interval_sec": 3600, "redis_url": "", "redis_sentinels": (),
+        "report_every_days": 0, **settings}), runner=make_fake_runner(0))
+
+
+def test_the_status_page_names_each_services_reason(db_url, monkeypatch, caplog):
+    from fastapi.testclient import TestClient
+
+    from tests.test_split_followups import _first_pass, _login
+
+    texts = {"kospi_dd_trd": "Unauthorized Key", "fut_bydd_trd": "Unauthorized API Call"}
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        api = request.url.path.rsplit("/", 1)[-1].removesuffix(".json")
+        return httpx.Response(401, json={"respCode": "401", "respMsg": texts.get(api, f"Unauthorized Key {KEY}")})
+
+    real = krx.Client
+    monkeypatch.setattr(krx, "Client", lambda key: real(key, transport=httpx.MockTransport(refuse),
+                                                        sleep=lambda s: None))
+    with TestClient(_desk_app(db_url, monkeypatch, "krx"), base_url="https://testserver") as client:
+        assert client.get("/api/status").status_code == 401                      # still behind the login
+        _login(client)
+        assert _first_pass(client, "krx")["state"] == "error"
+        answer = client.get("/api/status")
+    labels = {c["name"]: c["label"] for c in answer.json()["cooldowns"] if c["name"].startswith("krx_")}
+    reasons = {"kospi_dd_trd": "key", "fut_bydd_trd": "service"}
+    assert labels == {f"krx_refused_{api}": f"KRX {api} 거절: {LABELS[reasons.get(api, 'unknown')]}"
+                      for api in krx.APIS}
+    assert "krx_approval" not in answer.json()                                   # no expiry date set
+    for text in (answer.text, caplog.text):
+        assert KEY not in text and "Unauthorized Key" not in text and "Unauthorized API Call" not in text
+
+
+def test_a_split_api_shows_the_collectors_refusals_through_the_shared_cache(db_url, monkeypatch):
+    """#688: the collector's memory holds the refusals, the api answers /api/status."""
+    import time
+
+    import fakeredis
+    from fastapi.testclient import TestClient
+
+    from desk import shared_cache
+    from tests.test_split_followups import _login
+
+    texts = {"kospi_dd_trd": "Unauthorized Key", "fut_bydd_trd": "Unauthorized API Call"}
+    approved = {"now": False}
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        if approved["now"]:
+            return httpx.Response(200, json=_fixture("closed_day"))
+        api = request.url.path.rsplit("/", 1)[-1].removesuffix(".json")
+        return httpx.Response(401, json={"respMsg": texts.get(api, f"Unauthorized Key {KEY}")})
+
+    real, server = krx.Client, fakeredis.FakeServer()
+    monkeypatch.setattr(krx, "Client", lambda key: real(key, transport=httpx.MockTransport(refuse),
+                                                        sleep=lambda s: None))
+
+    def fake_redis(_settings=None):              # each app closes its clients at the end: new ones per app
+        shared_cache.use(fakeredis.FakeStrictRedis(server=server, decode_responses=True),
+                         fakeredis.FakeAsyncRedis(server=server, decode_responses=True), "one-secret")
+
+    monkeypatch.setattr(shared_cache, "configure", fake_redis)
+    monkeypatch.setattr(shared_cache, "listener",
+                        lambda settings: fakeredis.FakeAsyncRedis(server=server, decode_responses=True))
+
+    def refused(client) -> dict:
+        return {c["name"]: c["label"] for c in client.get("/api/status").json()["cooldowns"]
+                if c["name"].startswith("krx_")}
+
+    def app(m, *jobs, **kw):
+        return TestClient(_desk_app(db_url, m, *jobs, **kw), base_url="https://testserver")
+
+    def shared_when(ready) -> None:
+        deadline = time.monotonic() + 30
+        while not ready(shared_cache.get(krx.SHARED_NS, "all")):
+            assert time.monotonic() < deadline, "the collector shared nothing"
+            time.sleep(0.05)
+
+    try:
+        with monkeypatch.context() as m, app(m, "krx") as client:
+            _login(client)
+            shared_when(lambda hit: hit is not None)
+            collectors = refused(client)
+        with monkeypatch.context() as m, app(m, role="api", accounts=False) as client:
+            _login(client)
+            assert refused(client) == collectors
+            assert len(collectors) == len(krx.APIS)
+            assert collectors["krx_refused_kospi_dd_trd"].endswith(LABELS["key"])
+            shared_cache.use(None, None)                                         # no Redis: nothing to show, no error
+            assert refused(client) == {}
+        approved["now"] = True                                                   # approved, the collector restarted
+        with monkeypatch.context() as m, app(m, "krx", accounts=False):
+            shared_when(lambda hit: hit is not None and hit[0] == {})
+        with monkeypatch.context() as m, app(m, role="api", accounts=False) as client:
+            _login(client)
+            assert refused(client) == {}                                         # not the old ones for six hours
+    finally:
+        shared_cache.use(None, None)
+
+
+def test_only_refusals_of_our_own_shape_are_read_back(engine):
+    desk = krx.KrxDaily(engine, _answering(401, {"respMsg": "Unauthorized Key"}), clock=lambda: WED_0900,
+                        apis=("fut_bydd_trd",))
+    desk.run()
+    shared = json.loads(json.dumps(desk.refusals(WED_0900)))
+    assert krx.read_refusals(shared, WED_0900) == {"fut_bydd_trd": (WED_0900, "key")}
+    assert desk.refusals(WED_0900 + krx.REFUSED_FOR) == {}
+    now = WED_0900.isoformat()
+    for bad in (None, [], "x", {"other": [now, "key"]}, {"fut_bydd_trd": [now, "Unauthorized Key"]},
+                {"fut_bydd_trd": ["soon", "key"]}, {"fut_bydd_trd": ["2026-11-18T00:00:00", "key"]},
+                {"fut_bydd_trd": [now]}, {"fut_bydd_trd": [now, ["key"]]}, {"fut_bydd_trd": now},
+                {"fut_bydd_trd": [(WED_0900 + timedelta(seconds=1)).isoformat(), "key"]}):
+        assert krx.read_refusals(bad, WED_0900) == {}
+
+
+def test_a_body_nested_past_the_parser_is_one_failed_day_not_a_broken_pass(engine):
+    client = krx.Client(KEY, transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"[" * 200_000)),
+                        clock=lambda: WED_0900, sleep=lambda s: None)
+    results = krx.KrxDaily(engine, client, clock=lambda: WED_0900, apis=("kospi_dd_trd", "fut_bydd_trd")).run()
+    assert [r["stopped"] for r in results] == ["error", "error"]
+
+
+UNTIL = date(2027, 12, 22)
+
+
+@pytest.mark.parametrize("at, left", [
+    (datetime(2027, 11, 21, 3, 0, tzinfo=UTC), None),                            # 31 days before
+    (datetime(2027, 11, 21, 14, 59, 59, tzinfo=UTC), None),                      # 23:59:59 KST, still 31
+    (datetime(2027, 11, 21, 15, 0, tzinfo=UTC), 30),                             # 00:00 KST; UTC says the 21st
+    (datetime(2027, 12, 21, 15, 0, tzinfo=UTC), 0),                              # the last day begins in Korea
+    (datetime(2027, 12, 22, 14, 59, 59, tzinfo=UTC), 0),                         # and is valid to its end
+    (datetime(2027, 12, 22, 15, 0, tzinfo=UTC), -1),                             # over; UTC still says the 22nd
+    (datetime(2028, 1, 1, 3, 0, tzinfo=UTC), -10),
+])
+def test_the_approval_notice_starts_30_korean_days_before_and_counts_past_the_end(at, left):
+    assert krx.approval_notice(UNTIL, at) == (None if left is None else {"expires": "2027-12-22", "left_days": left})
+    assert krx.approval_notice(None, at) is None
+
+
+def test_the_approval_date_is_read_strictly_and_a_bad_value_is_never_logged(caplog):
+    assert krx.approval_date("2027-12-22") == krx.approval_date(" 2027-12-22\n") == UNTIL
+    assert krx.approval_date("") is None and krx.approval_date("  ") is None
+    assert caplog.records == []
+    for bad in (KEY, "20271222", "2027-W51-3", "2027/12/22", "2027-13-01", "2027-02-29", "22-12-2027",
+                "2027-12-22 23:59", "２０２７-12-22"):
+        caplog.clear()
+        assert krx.approval_date(bad) is None
+        assert [r.levelname for r in caplog.records] == ["WARNING"]
+        assert "DESK_KRX_APPROVAL_UNTIL" in caplog.text and bad not in caplog.text
+        assert caplog.records[0].exc_info is None
+
+
+def _approval_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "approval" in r.getMessage()]
+
+
+def test_the_collector_warns_once_a_korean_day_near_the_end_of_the_approval(engine, caplog):
+    desk = krx.KrxDaily(engine, _client(Krx()), clock=lambda: WED_0900, apis=(), approval_until=UNTIL)
+    for at, lines in (
+        (datetime(2027, 11, 21, 14, 45, tzinfo=UTC), 0),                         # 31 days left
+        (datetime(2027, 11, 21, 15, 0, tzinfo=UTC), 1),                          # 30
+        (datetime(2027, 11, 21, 15, 15, tzinfo=UTC), 1),                         # the next pass, the same day
+        (datetime(2027, 11, 22, 14, 45, tzinfo=UTC), 1),                         # UTC's date changed, Korea's did not
+        (datetime(2027, 11, 22, 15, 0, tzinfo=UTC), 2),                          # 29
+    ):
+        desk.run(at)
+        assert len(_approval_lines(caplog)) == lines, at
+    assert "30 day(s)" in _approval_lines(caplog)[0] and "29 day(s)" in _approval_lines(caplog)[1]
+    assert {r.levelname for r in caplog.records} == {"WARNING"}
+    caplog.clear()
+    desk.run(datetime(2027, 12, 22, 3, 0, tzinfo=UTC))
+    desk.run(datetime(2027, 12, 25, 3, 0, tzinfo=UTC))
+    today, over = _approval_lines(caplog)
+    assert "ends today" in today and "ended 3 day(s) ago" in over
+    assert "2027-12-22" in today and "2027-12-22" in over
+
+
+def test_a_pass_that_is_turned_away_does_not_warn(engine, caplog):
+    at = datetime(2027, 12, 1, 0, 0, tzinfo=UTC)
+    desk = krx.KrxDaily(engine, _client(Krx()), clock=lambda: at, apis=(), approval_until=UNTIL)
+    with desk._running:                                                          # another pass still running
+        desk.run()
+    assert _approval_lines(caplog) == []
+    desk.run()
+    assert len(_approval_lines(caplog)) == 1
+    krx.KrxDaily(engine, _client(Krx()), clock=lambda: at, apis=()).run()        # no date set: nothing to say
+    assert len(_approval_lines(caplog)) == 1
+
+
+@pytest.mark.parametrize("until, today, notice", [
+    ("2027-12-22", date(2027, 11, 21), None),
+    ("2027-12-22", date(2027, 11, 22), {"expires": "2027-12-22", "left_days": 30}),
+    ("2027-12-22", date(2027, 12, 23), {"expires": "2027-12-22", "left_days": -1}),
+    ("", date(2027, 12, 23), None),
+    ("misplaced-secret", date(2027, 12, 23), None),                              # starts anyway, the notice off
+])
+def test_the_status_page_carries_the_approval_only_near_its_end(db_url, monkeypatch, caplog, until, today, notice):
+    from fastapi.testclient import TestClient
+
+    from tests.test_split_followups import _login
+
+    app = _desk_app(db_url, monkeypatch, krx_approval_until=until)
+    monkeypatch.setattr(krx, "kst_today", lambda at: today)
+    with TestClient(app, base_url="https://testserver") as client:
+        _login(client)
+        answer = client.get("/api/status")
+    body = answer.json()
+    assert answer.status_code == 200
+    assert body.get("krx_approval") == notice and ("krx_approval" in body) == (notice is not None)
+    assert not [c for c in body["cooldowns"] if c["name"].startswith("krx_")]    # the page draws those as waits
+    assert "misplaced-secret" not in caplog.text + answer.text
+    assert ("DESK_KRX_APPROVAL_UNTIL" in caplog.text) == (until == "misplaced-secret")
+
+
+def test_the_approval_date_comes_from_the_environment(monkeypatch):
+    from desk.settings import Settings
+
+    monkeypatch.setenv("DESK_KRX_APPROVAL_UNTIL", "2027-12-22")
+    assert Settings().krx_approval_until == "2027-12-22"
+    assert "2027-12-22" not in repr(Settings())                                  # a key pasted here must not show
+    monkeypatch.delenv("DESK_KRX_APPROVAL_UNTIL")
+    assert Settings().krx_approval_until == ""

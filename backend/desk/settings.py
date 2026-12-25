@@ -117,6 +117,9 @@ class Settings:
     kis_rest_url: str = field(default_factory=lambda: os.getenv("DESK_KIS_REST_URL", ""))
     # #601 KRX OPEN API (desk.krx): end-of-day history from the next business day 08:30 KST. Empty = off.
     krx_api_key: str = field(default_factory=lambda: os.getenv("DESK_KRX_API_KEY", ""), repr=False)
+    # #1450 the last day (YYYY-MM-DD) of the KRX services' one-year approval: told from 30 days before. Empty = off.
+    # Not a secret, but out of the repr: the key could be pasted here by mistake.
+    krx_approval_until: str = field(default_factory=lambda: os.getenv("DESK_KRX_APPROVAL_UNTIL", ""), repr=False)
     # Toss gives a bare 6-digit code for KR listings; Yahoo needs .KS (KOSPI) or .KQ (KOSDAQ).
     kosdaq_symbols: list[str] = field(default_factory=lambda: _list("DESK_KOSDAQ_SYMBOLS"))
 

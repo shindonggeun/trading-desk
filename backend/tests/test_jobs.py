@@ -206,7 +206,7 @@ def test_krx_cooldowns_name_the_quota_and_a_refused_service():
     desk = krx.KrxDaily.__new__(krx.KrxDaily)
     desk.client = krx.Client("")
     at = datetime(2026, 11, 18, 3, 0, tzinfo=UTC)                  # 12:00 KST
-    desk._refused = {"opt_bydd_trd": at - timedelta(hours=1)}
+    desk._refused = {"opt_bydd_trd": (at - timedelta(hours=1), "service")}
     assert [n for n, _, _ in desk.cooldowns(at)] == ["krx_refused_opt_bydd_trd"]
     desk.client._quota_day = krx.kst_today(at)
     got = {n: u for n, _, u in desk.cooldowns(at)}

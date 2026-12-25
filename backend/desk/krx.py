@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import and_, delete, insert, select
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import IntegrityError
 
 from . import market_calendar, net
@@ -70,6 +70,7 @@ class Api:
 APIS: dict[str, Api] = {
     "kospi_dd_trd": Api("idx", "KOSPI 시리즈 일별시세정보", ("IDX_NM",)),
     "kosdaq_dd_trd": Api("idx", "KOSDAQ 시리즈 일별시세정보", ("IDX_NM",)),
+    "krx_dd_trd": Api("idx", "KRX 시리즈 일별시세정보", ("IDX_NM",)),          # #1451 desk.kr_sectors
     "drvprod_dd_trd": Api("idx", "파생상품지수 시세정보", ("IDX_NM",)),
     # MKT_NM (the session, e.g. regular / night) can repeat an ISU_CD within a day
     "fut_bydd_trd": Api("drv", "선물 일별매매정보(주식선물 외)", ("ISU_CD", "MKT_NM")),
@@ -114,7 +115,10 @@ def num(value: object) -> float | None:
     if value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        try:
+            return float(value)
+        except OverflowError:          # an integer past the float range
+            return None
     text = str(value).strip().replace(",", "")
     if text in ("", "-", "--"):
         return None
@@ -203,6 +207,33 @@ def open_days(first: date, last: date) -> list[date]:
         if market_calendar.is_open("kr", d):
             out.append(d)
         d += timedelta(days=1)
+    return out
+
+
+def prev_trading_day(day: date, closed: set[date]) -> date:
+    """The KR trading day before ``day``, ``closed`` (the days stored with 0 rows) skipped as well."""
+    d = day - timedelta(days=1)
+    while not market_calendar.is_open("kr", d) or d in closed:
+        d -= timedelta(days=1)
+    return d
+
+
+def consecutive_days(conn: Connection, api: str, today: date, n: int) -> list[date]:
+    """The newest of the last n stored days with rows, up to today, that follow each other trading day by
+    trading day: a calendar day KRX answered empty for (stored with 0 rows) is a closed day, a trading day
+    never stored ends the run."""
+    days = list(conn.execute(
+        select(krx_days.c.bas_dd).where(and_(krx_days.c.api == api, krx_days.c.rows > 0, krx_days.c.bas_dd <= today))
+        .order_by(krx_days.c.bas_dd.desc()).limit(n)).scalars())
+    if len(days) < 2:
+        return days
+    closed = set(conn.execute(select(krx_days.c.bas_dd).where(and_(
+        krx_days.c.api == api, krx_days.c.rows == 0, krx_days.c.bas_dd >= days[-1], krx_days.c.bas_dd <= days[0]))).scalars())
+    out = days[:1]
+    for d in days[1:]:
+        if d != prev_trading_day(out[-1], closed):
+            break
+        out.append(d)
     return out
 
 
@@ -486,7 +517,8 @@ class KrxDaily:
                   ) -> list[tuple[str, str, datetime]]:
         """#623 what this collector waits out now: the daily quota (until midnight KST) and each service
         the key was refused for (REFUSED_FOR), with the reason in the label - (name, label, until).
-        ``refused``: the refusals of the process that collects (read_refusals), when that is not this one."""
+        ``refused``: the refusals as the process that collects knows them (desk.api krx_refusals); None: this
+        collector's own."""
         out = []
         today = kst_today(at)
         if self.client._quota_day == today or self.client.spent() >= self.client.budget:

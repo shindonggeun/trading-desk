@@ -1,0 +1,29 @@
+/* #1454 국장 종목 화면 "선물" 탭 — 틀(krs-*)은 pages_ChartView.css */
+.sfp p { overflow-wrap: anywhere; }
+.sfp-notice { margin: 0 0 8px; color: var(--warn); }
+
+.sfp-read { margin: 0 0 12px; padding: 8px 10px; border-radius: var(--radius-s); background: var(--surface-2); }
+.sfp-read p { margin: 0; }
+.sfp-read p + p { margin-top: 4px; }
+
+/* 가로로 끌면 날짜를 고르고, 세로 스크롤은 그대로 둔다 */
+.sfp-charts { display: grid; gap: 8px; cursor: crosshair; touch-action: pan-y; }
+.sfp-charts:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sfp-charts p { margin: 0; }
+.sfp-cap { display: flex; justify-content: space-between; gap: 8px; }
+
+/* 폭이 넓어져도(탭이 차트 아래로 내려가는 1100px 미만) 높이는 그대로, 선 굵기도 늘어나지 않게 */
+.sfp-plot { display: block; width: 100%; height: 48px; overflow: visible; }
+.sfp-plot line, .sfp-plot path { vector-effect: non-scaling-stroke; }
+.sfp-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.sfp-bar { fill: var(--muted); }
+.sfp-up { fill: var(--up); }
+.sfp-down { fill: var(--down); }
+.sfp-zero { stroke: var(--border); }
+.sfp-roll { stroke: var(--muted); stroke-dasharray: 2 3; opacity: .6; }
+.sfp-cross { stroke: var(--text); }
+
+.sfp .krs-table-wrap { margin-top: 12px; }
+.sfp .krs-table td, .sfp .krs-table th { vertical-align: top; }
+.sfp-sub { display: block; font-weight: 400; }
+.sfp-more { width: 100%; margin-top: 8px; }

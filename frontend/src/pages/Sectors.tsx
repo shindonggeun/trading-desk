@@ -6,8 +6,10 @@ import { splitView } from "../changeSplit";
 import { Spark } from "../components/FavoritesPanel";
 import FavoriteStar from "../components/FavoriteStar";
 import InstrumentSearch, { type Picked } from "../components/InstrumentSearch";
+import KrSectorFlowCard from "../components/KrSectorFlowCard";
 import SectorMoversCard from "../components/SectorMoversCard";
 import SectorNews from "../components/SectorNews";
+import WhenVisible from "../components/WhenVisible";
 import PositioningView, { CreditSummary, positioningBadges } from "../components/PositioningView";
 import { price, time } from "../format";
 import { boardStatus, boardStatusText, boardStatusTitle, failureReason, type BoardFailure } from "../quoteBoardStatus";
@@ -419,7 +421,13 @@ export default function Sectors() {
         </>
       )}
       {/* #740 시장 전체 섹터(미국 반도체 · 나스닥100 · 국장 반도체)의 오늘 주범(#680) — 내 섹터와 따로, 종목 아래 */}
-      <SectorMoversCard />
+      <div className="ksf-pair">
+        <SectorMoversCard />
+        {/* #1453 국장 업종 지수의 마감 흐름(#1451) — 화면에 들어온 뒤에만 묻는다(미리 읽기 없이 margin 0) */}
+        <WhenVisible margin="0px" placeholderPx={720}>
+          <KrSectorFlowCard />
+        </WhenVisible>
+      </div>
       {/* #245 고른 섹터와 겹치는 섹터 · 인물 이슈(#244) */}
       {sector && <SectorNews key={sector.id} tickers={tickers} name={sector.name} />}
       {sheetRow && (

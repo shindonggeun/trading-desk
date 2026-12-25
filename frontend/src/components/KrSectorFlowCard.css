@@ -1,0 +1,33 @@
+/* #1453 국장 업종 흐름 — 섹터 화면 카드 */
+/* 급등락 주범 카드 옆에 둔다 — 좁으면 그 아래로 */
+.ksf-pair { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 10px; }
+@media (min-width: 1100px) {
+  .ksf-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ksf-pair > :only-child { grid-column: 1 / -1; }
+}
+
+.kr-sector-flow { min-width: 0; }
+/* 첫 응답 전에는 기다리던 높이(Sectors.tsx 의 placeholderPx)를 지켜 아래 구역이 튀지 않게 */
+.ksf-loading { min-height: 720px; }
+.kr-sector-flow p { margin: 6px 0 0; }
+
+.ksf-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.ksf-head h3 { margin: 0; }
+
+.ksf-notice { color: var(--warn); overflow-wrap: anywhere; }
+
+.ksf-table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.ksf-table th,
+.ksf-table td { padding: 5px 4px; border-bottom: 1px solid var(--border); text-align: right; vertical-align: baseline; }
+.ksf-table th:first-child { text-align: left; }
+.ksf-table thead th { color: var(--muted); font-weight: 400; }
+.ksf-table tbody th { font-weight: 600; }
+.ksf-table .num { white-space: nowrap; }
+.ksf-word { margin-left: 6px; }
+
+.kr-sector-flow .ksf-note { margin-top: 10px; }
+
+/* 좁은 화면: 오름 · 내림 글자를 숫자 아래로 내려 네 칸이 가로로 넘치지 않게 */
+@media (max-width: 640px) {
+  .ksf-word { display: block; margin-left: 0; }
+}

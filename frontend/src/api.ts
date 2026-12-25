@@ -11,7 +11,7 @@ import type { FundingRateResponse, LoadFundingRate } from "./fundingRateTypes";
 import type { StockSocialResponse } from "./stockSocial";
 import type { DayCallSectorsResponse } from "./components/DayCallSectors";
 import type { ChartRead, GapReport, LinesReport, LineTf, SrLevel, Trendline } from "./types";
-import type { RunRead, StockInvestors, StockInvestorsIntraday } from "./types";
+import type { RunRead, StockFutures, StockInvestors, StockInvestorsIntraday } from "./types";
 import { reviewPath } from "./chartFills";
 import { followSse, type StreamState } from "./sseFollow";
 import type { DayCallHistory, DayCallMarket, DayCallStats, DayCallToday, MorningBrief, MorningBriefEmpty, MorningBriefList } from "./types";
@@ -453,6 +453,9 @@ export const api = {
   /** #1270 오늘(장 전 · 휴장이면 직전 거래일) 시간대별 외국인 · 기관 순매수 추정 */
   stockInvestorsIntraday: (ticker: string) =>
     call<StockInvestorsIntraday>(`/api/stock/investors/intraday?ticker=${encodeURIComponent(ticker)}`),
+  /** #1454 종목별 주식선물 미결제약정 · 거래량 · 베이시스의 일별 이력(#1452, 최신 먼저) — KRX 마감 자료, 장중 값이 아니다 */
+  stockFutures: (ticker: string, days = 60) =>
+    call<StockFutures>(`/api/stock/futures?ticker=${encodeURIComponent(ticker)}&days=${days}`),
   /** #123 시세판: 여러 종목(최대 30)의 실시간 · 추정가 */
   board: (tickers: string[]) =>
     call<{ items: BoardItem[] }>(`/api/estimates?tickers=${encodeURIComponent(tickers.join(","))}`),

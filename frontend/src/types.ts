@@ -2712,3 +2712,33 @@ export interface StockInvestorsIntraday {
   slots: { time: string; foreign: number | null; institution: number | null }[];
   error?: string;
 }
+/** #1452 GET /api/stock/futures(docs/krx.md) — 코스피 종목 하나의 주식선물 하루치. 값이 null 이면 그날 읽을 수 없는 값이다(0 이 아니다) */
+export interface StockFuturesDay {
+  date: string;
+  spot: number | null;           // 그날 주가 종가(원)
+  oi: number | null;             // 모든 월물의 미결제약정(계약). 만기 다음 날은 만기 월물만큼 준다
+  oi_change: number | null;      // 직전 거래일에도 있던 계약만의 증감 — 쌓임 · 줄어듦은 이것으로 읽는다
+  change_reason: string | null;  // oi_change 가 빈 이유: missing_day · new_listing · adjusted · missing_value
+  adjusted: boolean;             // 분할 등으로 계약이 조정된 날
+  volume: number | null;
+  contracts: number;
+  expiry: string | null;         // 최근월물의 만기 · 정산가
+  settle: number | null;
+  basis: number | null;          // 최근월물 정산가 − 주가 종가(원)
+  basis_pct: number | null;
+  rolling: boolean;              // 최근월물 만기가 가깝다
+}
+export interface StockFutures {
+  ticker: string;
+  name: string | null;
+  status: "ok" | "no_futures" | "unmapped" | "collecting" | "no_key";
+  reason: string | null;         // unmapped: kosdaq · no_name · ambiguous_name · price_mismatch · name_mismatch · unchecked, collecting: stale_reason 과 같다
+  source: "krx";
+  product: string | null;
+  verified: boolean;             // 주가 종가와 대조해 맞았다
+  as_of: string | null;
+  expected: string | null;
+  stale: boolean;
+  stale_reason: string | null;
+  items: StockFuturesDay[];      // 최신이 앞, ok 가 아니면 빈다
+}

@@ -71,6 +71,7 @@ from . import (
     kis_stock_flow,
     kis_stock_investors,
     kr_flow_data,
+    kr_sectors,
     kr_short_sales,
     krx,
     krx_etp,
@@ -2104,6 +2105,16 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
     async def health():                  # #859 on the loop, no anyio threadpool hop (desk.loop_lag watches the loop)
         return {"ok": True}
 
+    def krx_refusals(at: datetime) -> dict[str, tuple[datetime, str]]:
+        """#1450 the services KRX refuses for now, as the process that runs the krx job knows them: this one's
+        memory, or the shared cache (read on a worker thread only). Needs krx_desk."""
+        if roles.runs(settings.role, "krx"):
+            known = dict(krx_desk._refused)      # a copy (one C call): the collector's thread adds to it
+        else:
+            hit = shared_cache.get(krx.SHARED_NS, "all")
+            known = krx.read_refusals(hit[0] if hit else None, at)
+        return {api: (when, reason) for api, (when, reason) in known.items() if at - when < krx.REFUSED_FOR}
+
     def cooldowns() -> list[dict]:
         """#623 the waits after a provider said "too many": the model plan (runs · chat · briefs), GDELT,
         KRX's daily quota and a KRX service the key was refused for. ``until`` null when not waiting."""
@@ -2118,11 +2129,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         out.append({"name": "gdelt", "label": "GDELT(뉴스 — 그동안 구글 뉴스)",
                     "until": iso(resume) if left > 0 else None, "left_sec": max(0, round(left))})
         if krx_desk is not None:
-            refused = None
-            if not roles.runs(settings.role, "krx"):          # #1450 the collector's refusals (needs the shared cache)
-                hit = shared_cache.get(krx.SHARED_NS, "all")
-                refused = krx.read_refusals(hit[0] if hit else None, at)
-            for name, label, until in krx_desk.cooldowns(at, refused):
+            for name, label, until in krx_desk.cooldowns(at, krx_refusals(at)):
                 out.append({"name": name, "label": label, "until": iso(until),
                             "left_sec": max(0, round((until - at).total_seconds()))})
         return out
@@ -2997,6 +3004,23 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         reason = None if items else ("no_key" if not settings.krx_api_key else "no_history")
         return {"items": items, "source": "krx", "last_date": items[0]["date"] if items else None,
                 "reason": reason}
+
+    @app.get("/api/market/kr-sectors")
+    async def market_kr_sectors():
+        """#1451: the KRX sector indices' 1 · 5 · 20-day returns, their excess over KRX 300 and the traded value
+        against its 20-day average, at the close of ``as_of`` (never live). From the stored rows only - no
+        request calls KRX. An empty cell says why; ``stale`` means ``expected`` is not stored yet and
+        ``reason`` why: no_key · fake_runs · feeds_off · key_error · not_approved · refused · not_collected."""
+        def read() -> dict:
+            at = datetime.now(UTC)
+            body = kr_sectors.view(engine, at)
+            if body["stale"]:
+                refusal = krx_refusals(at).get(kr_sectors.API) if krx_desk is not None else None
+                body["reason"] = kr_sectors.stale_reason(
+                    settings, krx_desk is not None and krx_desk.client.enabled, refusal[1] if refusal else None)
+            return body
+
+        return await asyncio.to_thread(read)
 
     @app.get("/api/market/flow/intraday")
     async def market_flow_intraday(date: str | None = None, bucket: int = 5):

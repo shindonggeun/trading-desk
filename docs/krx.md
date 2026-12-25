@@ -23,7 +23,7 @@
 | 하루 한도 | 인증키당 **10,000건**, 자정 초기화. 넘으면 HTTP 429 |
 | 반영 시각 | D 일 자료가 **익영업일 08:00 KST** 쯤 올라온다 → 이 앱은 08:30 부터 읽는다 |
 | 이용 신청 | 서비스(API)마다 따로 신청 · 승인. 승인은 **1년**이고 서비스마다 갱신한다([아래](#이용-승인-기간과-갱신-1450)) |
-| 제공 범위 | 아래 서비스 모두 2010-01-04 부터 |
+| 제공 범위 | 아래 서비스 모두 2010-01-04 부터(`krx_dd_trd` 의 시작일은 확인하지 못했다) |
 
 ## 쓰는 서비스
 
@@ -34,6 +34,7 @@
 |--------|------|------|------|------|
 | `kospi_dd_trd` | idx | KOSPI 시리즈 일별시세정보 | `IDX_NM` | BAS_DD, IDX_CLSS, IDX_NM, CLSPRC_IDX, CMPPREVDD_IDX, FLUC_RT, OPNPRC_IDX, HGPRC_IDX, LWPRC_IDX, ACC_TRDVOL, ACC_TRDVAL, MKTCAP |
 | `kosdaq_dd_trd` | idx | KOSDAQ 시리즈 일별시세정보 | `IDX_NM` | (KOSPI 시리즈와 같다) |
+| `krx_dd_trd` | idx | KRX 시리즈 일별시세정보 (업종 지수, #1451) | `IDX_NM` | (KOSPI 시리즈와 같다 — 2026-12-23 실응답: 하루 40행, `IDX_NM` 중복 · 빈 값 0건) |
 | `drvprod_dd_trd` | idx | 파생상품지수 시세정보 (VKOSPI 등) | `IDX_NM` | BAS_DD, IDX_CLSS, IDX_NM, CLSPRC_IDX, CMPPREVDD_IDX, FLUC_RT, OPNPRC_IDX, HGPRC_IDX, LWPRC_IDX |
 | `fut_bydd_trd` | drv | 선물 일별매매정보(주식선물 외) | `ISU_CD`+`MKT_NM` | BAS_DD, PROD_NM, MKT_NM, ISU_CD, ISU_NM, TDD_CLSPRC, CMPPREVDD_PRC, TDD_OPNPRC, TDD_HGPRC, TDD_LWPRC, SPOT_PRC, SETL_PRC, ACC_TRDVOL, ACC_TRDVAL, ACC_OPNINT_QTY(미결제약정) |
 | `opt_bydd_trd` | drv | 옵션 일별매매정보(주식옵션 외) | `ISU_CD`+`ISU_NM` 끝의 세션(아래) | BAS_DD, PROD_NM, RGHT_TP_NM(CALL/PUT), ISU_CD, ISU_NM, TDD_CLSPRC, CMPPREVDD_PRC, TDD_OPNPRC, TDD_HGPRC, TDD_LWPRC, IMP_VOLT(내재변동성), NXTDD_BAS_PRC, ACC_TRDVOL, ACC_TRDVAL, ACC_OPNINT_QTY |
@@ -143,7 +144,7 @@ python -m pytest -q tests/test_krx_collection_drill.py tests/test_krx.py tests/t
 
 ## 후속
 
-VKOSPI 이력(`drvprod_dd_trd`) · 선물 미결제(`fut_bydd_trd`) · 방향 판정 이력 · ETF 순자산(`etf_bydd_trd`) 은 #602 ~ #605 에서 이 표를 읽는다.
+VKOSPI 이력(`drvprod_dd_trd`) · 선물 미결제(`fut_bydd_trd`) · 방향 판정 이력 · ETF 순자산(`etf_bydd_trd`) 은 #602 ~ #605 에서, 업종 지수(`krx_dd_trd`)는 #1451 에서 이 표를 읽는다.
 
 ### VKOSPI (#602)
 
@@ -202,3 +203,66 @@ VKOSPI 이력(`drvprod_dd_trd`) · 선물 미결제(`fut_bydd_trd`) · 방향 �
   - `ISU_CD` 가 단축코드인지 ISIN 인지, `BND_EXP_TP_NM` · `GOVBND_ISU_TP_NM` 표기.
   - `INVSTASST_NETASST_TOTAMT` · `MKTCAP` 단위가 원인지(지금은 원으로 보고 억 원으로 나눈다 — 백만 원이면 문장 숫자가 100만 배 작게 나온다). KODEX 레버리지 순자산을 운용사 공시와 한 번 대조한다.
   - 설 · 추석처럼 거래일이 4일 넘게 비는 연휴 뒤 첫 아침에는 최근 날이 `STALE_DAYS`(6일)보다 오래되어 한 줄이 빠질 수 있다 — 실제로 빠지면 값을 거래일 기준으로 바꾼다.
+
+### 업종 지수 (#1451, `desk/kr_sectors.py`)
+
+`krx_dd_trd` 의 업종 지수 17개로 국장 업종별 등락과 거래대금 흐름을 준다. 저장된 행만 읽으며, 요청이 와도 KRX 에 묻지 않는다. 값은 늘 `as_of` 날짜의 마감 값이다(실시간 아님).
+
+- **업종**: 자동차 · 반도체 · 헬스케어 · 은행 · 에너지화학 · 철강 · 방송통신 · 건설 · 증권 · 기계장비 · 보험 · 운송 · 경기소비재 · 필수소비재 · K콘텐츠 · 정보기술 · 유틸리티. 비교 기준은 `KRX 300`.
+  업종 지수는 **구성 종목이 서로 겹친다**(한 종목이 두 업종에 들 수 있다). 업종 거래대금을 더해도 시장 전체가 아니고, 비중으로 읽어서도 안 된다.
+- **고르는 이름**: `IDX_NM` 에서 공백을 모두 빼고 맨 앞 `KRX` 를 한 번 뺀 이름이 업종 이름과 **정확히** 같은 행만 쓴다.
+  - KRX 가 `KRX 반도체` 로 적는지 `반도체` 로 적는지 기록이 없어 둘 다 읽는다. `KRX 300 정보기술` 은 `300정보기술` 이 되어 정보기술로 읽지 않는다. TMI · K-샤프 · 단일 종목 지수도 같은 이유로 걸리지 않는다.
+  - 같은 날 두 행이 한 업종으로 읽히면 어느 쪽인지 알 수 없으므로 그날 그 업종은 값이 없는 것으로 본다.
+  - KRX 가 지수 이름을 바꾸면 그 업종은 `missing_row` 가 된다. 실응답에서 본 이름을 `kr_sectors.SECTORS` 의 그 업종에 더하면 앞뒤 이력이 이어진다. 확인하지 않은 옛 이름은 넣지 않는다.
+- **날짜**: 기준일은 저장된 가장 최근 날(행이 있는 날)이다. 거기서 거슬러 거래일이 빠짐없이 이어지는 데까지만 쓴다(최대 21일, `krx.consecutive_days`).
+  달력상 휴장일과 0행으로 저장된 날은 건너뛴다. 저장되지 않은 거래일을 만나면 거기서 끊는다 — 이틀치 차이를 하루 값으로 내지 않는다.
+  이웃한 두 저장일은 KRX 가 적은 전일 대비(`CMPPREVDD_IDX`)로 다시 확인한다. 두 종가의 차이(크기)가 뒷날의 전일 대비와 절반 이상의 지수에서 어긋나면 사이에 저장되지 않은 거래일이 있는 것으로 보고 끊는다
+  (거래일인데 KRX 가 7일 넘게 빈 응답을 줘 0행으로 저장된 날, 달력은 휴장으로 알지만 장이 열린 날). 사이에 0행 날이 있는데 확인할 값이 없어도 끊는다.
+  절반이 안 되는 지수만 어긋나면 그 지수의 정정 · 기준 변경으로 보고, 그 지수만 그보다 앞 종가를 쓰지 않는다(`missing_row`, `KRX 300` 이면 초과만 `no_benchmark`).
+  0행으로 저장된 거래일은 `python -m desk.cli krx backfill --api krx_dd_trd --from <그 날짜> --refetch-empty` 로 다시 받는다(`--api` · `--from` 을 빼면 모든 서비스를 2015년부터 받는다).
+  달력에 없는 임시 휴장일은 0행으로 적힐 때까지(7일) 빠진 거래일로 보여, 그 앞을 봐야 하는 칸은 `missing_day` 다. 바로 다음 거래일 아침에는 그 휴장일이 `expected` 라 `stale` · `not_collected` 로 보이고, 다음 거래일 자료가 저장되면 풀린다.
+- **계산**
+  - n일 등락률(1 · 5 · 20거래일) = 기준일 종가 ÷ n번째 전 거래일 종가 − 1, %. 종가는 `CLSPRC_IDX` 이고 `FLUC_RT` 는 쓰지 않는다. 양 끝 날의 행만 있으면 된다.
+  - 초과 등락률 = 업종 등락률 − `KRX 300` 등락률, %p. 반올림하기 전 값으로 뺀다.
+  - 거래대금 = 기준일 `ACC_TRDVAL`. 20일 평균은 기준일을 **뺀** 직전 20거래일이 모두 있을 때만 내고, 배수 = 기준일 ÷ 평균이다.
+  - 빈 값 · `-` · 0 · 음수 · NaN · 터무니없이 큰 수(10^18 이상)는 값이 없는 것으로 본다.
+- **API**: `GET /api/market/kr-sectors`(세션 필요, 파라미터 없음, 읽기 전용)
+
+  ```text
+  {"as_of": "2026-12-22", "expected": "2026-12-22", "stale": false, "reason": null, "source": "krx",
+   "benchmark": {"name": "KRX 300", "returns": {"1d": {"pct", "reason"}, "5d": ..., "20d": ...}},
+   "items": [{"name": "반도체", "index": 기준일의 KRX 원래 이름 또는 null,
+              "returns": {"1d": {"pct", "excess_pct", "reason"}, "5d": ..., "20d": ...},
+              "value": {"krw", "avg20_krw", "ratio", "reason"}}, ...]}
+  ```
+
+  `items` 는 위 순서로 늘 17개다. 저장된 날이 하나도 없으면 `as_of` · `benchmark` 가 null 이고 `items` 가 빈다.
+  `expected` 는 지금 공개돼 있어야 할 가장 최근 거래일(익영업일 08:30 KST 기준)이고, `as_of` 가 없거나 그보다 이르면 `stale` 이 true 다. 그때도 저장된 값은 그대로 준다.
+
+  값이 빈 칸의 `reason`(칸마다, 다 있으면 null):
+
+  | 코드 | 뜻 |
+  |------|----|
+  | `missing_row` | 필요한 날에 이 지수의 행이나 값이 없다(이름이 바뀐 경우 포함). 기준일 값이 없으면 다른 사유보다 먼저 이것이다 |
+  | `missing_day` | 이어지던 날이 저장되지 않은(또는 전일 대비로 드러난) 날에서 끊겼다(더 앞에 저장된 날은 있다) |
+  | `short_history` | 이력이 모자란다(더 앞에 저장된 날이 없다) |
+  | `no_benchmark` | 등락률은 있지만 `KRX 300` 값이 없어 초과 등락률만 비었다 |
+
+  맨 위 `reason`(`stale` 일 때만, 위에서부터 먼저 맞는 것):
+
+  | 코드 | 뜻 |
+  |------|----|
+  | `no_key` · `fake_runs` · `feeds_off` | 수집이 꺼져 있다 — `DESK_KRX_API_KEY` 없음 · 대본 실행 · `DESK_MACRO_INTERVAL_SEC=0` |
+  | `key_error` | 키가 헤더에 넣을 수 없는 형식이거나 KRX 가 `Unauthorized Key` 로 거절했다 |
+  | `not_approved` | KRX 가 `Unauthorized API Call` 로 거절했다(이 서비스 이용 신청 · 갱신) |
+  | `refused` | 사유를 알 수 없는 거절 |
+  | `not_collected` | 그 밖 — 아직 받지 않았다(다음 패스를 기다림 · 한도 · 오류) |
+
+  거절은 최근 6시간 것만 본다. 백엔드를 나눈 서버의 api 는 collector 의 거절 사유를 공유 캐시(`krx_refused`)로 읽으므로, 공유 캐시가 없으면 거절도 `not_collected` 로 보인다.
+- **첫 배포 뒤 백필 한 번**: 스케줄은 최근 2주만 채우므로 20일 등락률과 거래대금 평균은 `short_history` 로 빈다. 21거래일이 들어가게 5주 전쯤부터 받는다(약 25건, [deploy.md §11](deploy.md#11-krx-open-api-일별-이력-601)).
+
+  ```sh
+  ssh -t homelab-backend-server docker exec -it trading-desk-backend-prod python -m desk.cli krx backfill --api krx_dd_trd --from <날짜>
+  ```
+- **첫 수집 뒤 확인할 것**: `items` 17개의 `index` 가 모두 채워졌는지(비면 그 업종의 실제 표기를 `SECTORS` 에 더한다), `ACC_TRDVAL` 단위가 원인지(배수는 단위와 상관없다), `CMPPREVDD_IDX` 가 종가 차이와 맞는지(어긋나면 칸이 `missing_day` · `missing_row` 로 빈다. 부호는 쓰지 않는다).
+- "오늘 강할 섹터" 판정(#620, `desk/day_sectors.py`)은 이 값을 읽지 않는다.

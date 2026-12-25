@@ -26,15 +26,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from itertools import pairwise
 
 from sqlalchemy import and_, select
 from sqlalchemy.engine import Engine
 
-from . import market_calendar
-from .db import krx_daily, krx_days
-from .krx import num
+from .db import krx_daily
+from .krx import consecutive_days, num
 
 ETF_API = "etf_bydd_trd"
 KTB_API = "kts_bydd_trd"
@@ -72,37 +71,11 @@ def isin(code: str) -> str:
     return body + str((10 - total % 10) % 10)
 
 
-def _days(conn, api: str, today: date, n: int) -> list[date]:
-    """The newest of the last n stored days with rows, up to today, that follow each other trading day by
-    trading day: a calendar day KRX answered empty for (stored with 0 rows) is a closed day, a trading day
-    never stored ends the run."""
-    days = list(conn.execute(
-        select(krx_days.c.bas_dd).where(and_(krx_days.c.api == api, krx_days.c.rows > 0, krx_days.c.bas_dd <= today))
-        .order_by(krx_days.c.bas_dd.desc()).limit(n)).scalars())
-    if len(days) < 2:
-        return days
-    closed = set(conn.execute(select(krx_days.c.bas_dd).where(and_(
-        krx_days.c.api == api, krx_days.c.rows == 0, krx_days.c.bas_dd >= days[-1], krx_days.c.bas_dd <= days[0]))).scalars())
-    out = days[:1]
-    for d in days[1:]:
-        if d != _prev_open(out[-1], closed):
-            break
-        out.append(d)
-    return out
-
-
-def _prev_open(day: date, closed: set[date]) -> date:
-    d = day - timedelta(days=1)
-    while not market_calendar.is_open("kr", d) or d in closed:
-        d -= timedelta(days=1)
-    return d
-
-
 def etf_flows(engine: Engine, today: date, etfs: tuple[Etf, ...] = ETFS) -> dict | None:
     """The latest day's numbers per ETF (None when nothing recent is stored)."""
     by_code = {e.code: e for e in etfs} | {isin(e.code): e for e in etfs}
     with engine.connect() as conn:
-        days = _days(conn, ETF_API, today, LOOKBACK + 1)
+        days = consecutive_days(conn, ETF_API, today, LOOKBACK + 1)
         if not days or (today - days[0]).days > STALE_DAYS:
             return None
         got: dict[str, dict[date, dict]] = {}
@@ -177,7 +150,7 @@ def _ktb_pick(rows: list[dict], years: int) -> dict | None:
 def ktb_yields(engine: Engine, today: date) -> dict | None:
     """The 3- and 10-year closing yields of the latest stored day and their change in bp."""
     with engine.connect() as conn:
-        days = _days(conn, KTB_API, today, 2)
+        days = consecutive_days(conn, KTB_API, today, 2)
         if not days or (today - days[0]).days > STALE_DAYS:
             return None
         rows = {d: [r for (r,) in conn.execute(select(krx_daily.c.payload).where(

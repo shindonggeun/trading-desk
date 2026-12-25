@@ -524,6 +524,8 @@ export const api = {
   /** #148 다가오는 FOMC · 주요 BLS 발표(공식 일정, 서버가 백그라운드로 갱신)와 지금 열린 진입 보류 창 */
   /** #740 섹터 급등락 주범(#680) — 서버 60초 캐시 */
   sectorMovers: (sector: SectorMoverKey) => call<SectorMovers>(`/api/sectors/movers?sector=${sector}`),
+  /** #1453 KRX 업종 지수의 마감 등락 · KRX 300 대비 초과 · 거래대금 배수(#1451) — 저장된 일별 자료, 장중 값이 아니다 */
+  krSectors: () => call<KrSectors>("/api/market/kr-sectors"),
   /** #244 섹터 · 인물 이슈(기사 급증) — 헤드라인에 한글 판정 */
   sectorNews: (sector?: string) => call<SectorNewsView>(`/api/sector-news${sector ? `?sector=${encodeURIComponent(sector)}` : ""}`),
   econCalendar: (days = 14) => call<EconCalendar>(`/api/events/calendar?days=${days}`),
@@ -745,6 +747,30 @@ export interface SectorMovers {
   sentence: string | null;   // 큰 날의 한 줄
   weights_as_of: string | null;
   method: string | null;
+}
+
+/** #1451 GET /api/market/kr-sectors(docs/krx.md) — 등락률은 %, 초과는 %p, 기간은 거래일 */
+export type KrSectorPeriod = "1d" | "5d" | "20d";
+/** 빈 칸의 이유: missing_row · missing_day · short_history · no_benchmark(초과 등락률만 비었다) */
+export interface KrSectorReturn {
+  pct: number | null;
+  excess_pct: number | null;
+  reason: string | null;
+}
+export interface KrSector {
+  name: string;
+  index: string | null;      // KRX 가 적은 지수 이름
+  returns: Record<KrSectorPeriod, KrSectorReturn>;
+  value: { krw: number | null; avg20_krw: number | null; ratio: number | null; reason: string | null };
+}
+export interface KrSectors {
+  as_of: string | null;      // 값의 기준일(마감). 저장된 날이 없으면 null 이고 items 가 빈다
+  expected: string;          // 지금 공개돼 있어야 할 가장 최근 거래일
+  stale: boolean;            // expected 자료가 아직 없다
+  reason: string | null;     // stale 일 때만: no_key · fake_runs · feeds_off · key_error · not_approved · refused · not_collected
+  source: "krx";
+  benchmark: { name: string; returns: Record<KrSectorPeriod, { pct: number | null; reason: string | null }> } | null;
+  items: KrSector[];
 }
 
 /** #641 호재 · 참고 · 주의 · 경고 */

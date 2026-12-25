@@ -39,6 +39,7 @@ const TESTS = [
   ["history-keyboard", "loopback"],
   ["kr-flow-board", "dev"],
   ["kr-flow-board", "dev", "--menu"],
+  ["kr-sector-flow", "loopback"],
   ["kr-short-sale", "loopback"],
   ["kr-stock-view", "dev"],
   ["line-alert-chart", "dev"],

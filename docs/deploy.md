@@ -579,7 +579,7 @@ api · collector · analyst(#688) 가 따로 뜨면 같은 수급 · 시세를 �
 |------|------|-----|
 | `market_flow` · `futures_flow` | collector 스냅샷 잡(`fresh`) → api 카드. 실패한 읽기는 넣지 않는다 | 각 캐시 TTL, 최소 90초(1분 스냅샷 사이를 잇는다) |
 | `option_flow` (#1007) | collector의 기존 한투 [0403] 응답에서 거래일별 첫 주간장 표본과 마감 직후 표본을 저장한다. 정규화한 콜·풋 수급과 조회 완료 시각만 버전 키로 보존한다 | 7일 |
-| `krx_refused` (#1450) | collector 의 KRX 수집 패스 → api 의 `/api/status` 거절 항목과 `/api/market/kr-sectors` 의 사유(#1451). 서비스 ID · 거절 시각 · 사유 코드만 | 6시간(패스마다 새로 쓴다) |
+| `krx_refused` (#1450) | collector 의 KRX 수집 패스 → api 의 `/api/status` 거절 항목과 `/api/market/kr-sectors`(#1451) · `/api/stock/futures`(#1452) 의 사유. 서비스 ID · 거절 시각 · 사유 코드만 | 6시간(패스마다 새로 쓴다) |
 | `quote` | 먼저 읽은 프로세스 → 나머지. 역할을 나누면 collector 의 수요 수집(`demand`)이 화면이 읽는 종목을 10초마다 받아 쓴다 | 10초(직접), 30초(수집). api 만 10초 넘은 값을 받는다 |
 | `futures_quote` | collector 의 수요 수집 → api 의 선물 시세 카드(현재가 · 분봉). 실패한 읽기는 넣지 않는다 | 카드 TTL 이상 |
 | `fx` | 원/달러 환율(토스 매매기준율, 안 되면 야후 `KRW=X`). 먼저 읽은 프로세스 → 나머지. 역할을 나누면 collector 의 수요 수집이 "내 투자" 화면이 읽는 동안 30초마다 받아 쓴다(holding watch 의 스냅샷도 쓴다). 값의 `source` · `at` 은 실제로 읽은 곳 · 때다. 늦게 끝난 더 오래된 읽기는 새 값을 덮지 않는다(`at` 순, `aput_newer`) | 60초(쓰는 쪽 모두 같다 — 누가 써도 남은 수명이 줄지 않는다). api 만 10초 넘은 값을 받는다 |

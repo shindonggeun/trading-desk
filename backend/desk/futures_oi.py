@@ -70,7 +70,7 @@ def expiry_of(year: int, month: int) -> date:
     return d
 
 
-def _month(name: object) -> tuple[int, int] | None:
+def contract_month(name: object) -> tuple[int, int] | None:
     """The contract month in a KRX name; None for none or two (a spread, "... SP 202612-202703")."""
     found = MONTH_RE.findall(str(name or ""))
     return (int(found[0][0]), int(found[0][1])) if len(found) == 1 else None
@@ -82,7 +82,7 @@ def futures(rows: Iterable[dict]) -> list[dict]:
     for r in rows:
         if _bare(r.get("PROD_NM")) != FUT_PRODUCT or NIGHT in str(r.get("MKT_NM") or ""):
             continue
-        ym = _month(r.get("ISU_NM"))
+        ym = contract_month(r.get("ISU_NM"))
         if ym is None or ym[1] not in QUARTERS:
             continue
         f = {"month": ym, "expiry": expiry_of(*ym), "code": str(r.get("ISU_CD") or ""),
@@ -126,7 +126,7 @@ def options(rows: Iterable[dict]) -> list[dict]:
             continue
         right = str(r.get("RGHT_TP_NM") or "").strip().upper()
         name = SESSION_RE.sub("", str(r.get("ISU_NM") or ""))
-        ym, strike = _month(name), STRIKE_RE.search(name)
+        ym, strike = contract_month(name), STRIKE_RE.search(name)
         if right not in ("CALL", "PUT") or ym is None or strike is None:
             continue
         o = {"right": right, "month": ym, "expiry": expiry_of(*ym), "strike": float(strike.group(1)),

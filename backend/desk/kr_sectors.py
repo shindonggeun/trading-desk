@@ -148,27 +148,9 @@ def _traded(values: Sequence[float | None], short: str) -> dict:
             "ratio": None if now is None or avg is None else round(now / avg, 2), "reason": why}
 
 
-def expected_day(at: datetime, closed: set[date]) -> date:
-    """The newest trading day whose rows KRX has published by ``at``; ``closed``: the days stored with 0 rows."""
-    day = krx.prev_trading_day(krx.kst_today(at), closed)
-    while krx.ready_at(day) > at:
-        day = krx.prev_trading_day(day, closed)
-    return day
-
-
-def stale_reason(settings, key_usable: bool, refusal: str | None) -> str:
-    """Why the expected day is not stored. ``key_usable``: krx.Client.enabled; ``refusal``: the reason KRX
-    refused API for lately (krx.Refused), None when it did not."""
-    if off := krx.off_reason(settings):
-        return off
-    if not key_usable or refusal == "key":
-        return "key_error"
-    return {"service": "not_approved", "unknown": "refused"}.get(refusal, "not_collected")
-
-
 def view(engine: Engine, at: datetime, sectors: Mapping[str, Sequence[str]] = SECTORS) -> dict:
     """GET /api/market/kr-sectors' body from the stored rows; ``reason`` is left None for the caller, which
-    knows the collector's state (stale_reason)."""
+    knows the collector's state (krx.stale_reason)."""
     with engine.connect() as conn:
         days = krx.consecutive_days(conn, API, krx.kst_today(at), max(*HORIZONS, AVG_DAYS) + 1)
         closed = set(conn.execute(select(krx_days.c.bas_dd).where(
@@ -179,7 +161,7 @@ def view(engine: Engine, at: datetime, sectors: Mapping[str, Sequence[str]] = SE
                 krx_days.c.api == API, krx_days.c.rows > 0, krx_days.c.bas_dd < days[-1])).limit(1)).first()
             rows = conn.execute(select(krx_daily.c.bas_dd, krx_daily.c.code, krx_daily.c.payload).where(
                 and_(krx_daily.c.api == API, krx_daily.c.bas_dd.in_(days)))).all()
-    expected = expected_day(at, closed)
+    expected = krx.expected_day(at, closed)
     body = {"as_of": None, "expected": expected.isoformat(), "stale": True, "reason": None, "source": "krx",
             "benchmark": None, "items": []}
     if not days:

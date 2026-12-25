@@ -134,6 +134,7 @@ from . import (
     session_progress,
     sessions,
     shared_cache,
+    stock_futures,
     stock_social,
     tips,
     trend_follow,
@@ -1616,6 +1617,11 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             stopped = sorted({r["stopped"] for r in results if r["stopped"] in ("refused", "quota", "error")})
             if stopped:
                 jobs.mark_error("krx", "stopped: " + ", ".join(stopped))
+            if any(r["api"] == stock_futures.API and r["rows"] for r in results):
+                try:                         # #1452 for the log only: it stops neither this pass nor the derive below
+                    await asyncio.to_thread(stock_futures.log_unlinked, engine)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("stock futures link check failed: %s", type(exc).__name__)
             if any(r["api"] in (FUT_API, OPT_API) and r["stored"] for r in results):
                 oi_pending["due"] = True
             if oi_pending["due"]:            # also again after a failed derive, on the next pass
@@ -2114,6 +2120,12 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             hit = shared_cache.get(krx.SHARED_NS, "all")
             known = krx.read_refusals(hit[0] if hit else None, at)
         return {api: (when, reason) for api, (when, reason) in known.items() if at - when < krx.REFUSED_FOR}
+
+    def krx_stale_reason(api: str, at: datetime) -> str:
+        """krx.stale_reason of one service as of ``at`` (read on a worker thread only, as krx_refusals)."""
+        refusal = krx_refusals(at).get(api) if krx_desk is not None else None
+        return krx.stale_reason(settings, krx_desk is not None and krx_desk.client.enabled,
+                                refusal[1] if refusal else None)
 
     def cooldowns() -> list[dict]:
         """#623 the waits after a provider said "too many": the model plan (runs · chat · briefs), GDELT,
@@ -3015,9 +3027,7 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
             at = datetime.now(UTC)
             body = kr_sectors.view(engine, at)
             if body["stale"]:
-                refusal = krx_refusals(at).get(kr_sectors.API) if krx_desk is not None else None
-                body["reason"] = kr_sectors.stale_reason(
-                    settings, krx_desk is not None and krx_desk.client.enabled, refusal[1] if refusal else None)
+                body["reason"] = krx_stale_reason(kr_sectors.API, at)
             return body
 
         return await asyncio.to_thread(read)
@@ -3939,6 +3949,27 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         code = _kr_code(ticker)
         return await _investors(lambda: stock_investors.intraday(code),
                                 clean_ticker(ticker), {"provisional": True, "unit": "shares", "slots": []})
+
+    @app.get("/api/stock/futures")
+    async def stock_futures_history(ticker: str, days: Annotated[int, Query(ge=1, le=stock_futures.MAX_DAYS)] = 60):
+        """#1452 one KOSPI stock's futures per stored day (newest first): open interest over every month and its
+        change, volume, the front month's basis (settlement - spot). KRX's end-of-day rows from the database - no
+        request calls KRX. ``status``: ok, no_futures, unmapped (``reason``: which product is the stock's is not
+        certain, or KOSDAQ), collecting (nothing stored; ``reason``: why) or no_key. ``verified``: SPOT_PRC was
+        held against the stock's daily closes; false when they could not be read."""
+        _kr_code(ticker)
+        symbol = clean_ticker(ticker)
+        at = datetime.now(UTC)
+        found = await asyncio.to_thread(stock_futures.read, engine, symbol, days, at,
+                                        lambda: krx_stale_reason(stock_futures.API, at))
+        own = None
+        if found.bars:
+            try:                             # the request view's own source (desk.view), as every other bar read
+                got = await asyncio.wait_for(prices.candles(symbol, "1d", found.bars), stock_futures.CLOSES_SEC)
+                own = stock_futures.closes(got["bars"])
+            except Exception as exc:  # noqa: BLE001 - the stored values stand, unverified
+                log.info("stock futures: daily closes not read: %s", type(exc).__name__)
+        return JSONResponse(stock_futures.check(found, own), headers={"Cache-Control": "private, no-store"})
 
     @app.get("/api/stock-social")
     async def stock_social_get(ticker: str = "SOXX", days: int = 7):

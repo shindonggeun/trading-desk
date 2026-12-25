@@ -301,7 +301,7 @@ def test_the_expected_day_is_the_newest_published_one(engine, at, expected):
     got = kr_sectors.view(engine, at)
     assert got == {"as_of": None, "expected": expected, "stale": True, "reason": None, "source": "krx",
                    "benchmark": None, "items": []}
-    assert kr_sectors.expected_day(at, {date.fromisoformat(expected)}) < date.fromisoformat(expected)
+    assert krx.expected_day(at, {date.fromisoformat(expected)}) < date.fromisoformat(expected)
 
 
 def test_a_missing_latest_day_is_stale_and_keeps_the_stored_values(engine):
@@ -324,7 +324,7 @@ def test_a_missing_latest_day_is_stale_and_keeps_the_stored_values(engine):
 ])
 def test_the_reason_a_day_is_not_there(settings, usable, refusal, reason):
     made = Settings(**{"krx_api_key": "test-key-not-real", "fake_runs": False, "macro_interval_sec": 3600, **settings})
-    assert kr_sectors.stale_reason(made, usable, refusal) == reason
+    assert krx.stale_reason(made, usable, refusal) == reason
 
 
 # --- the route -------------------------------------------------------------------------------------

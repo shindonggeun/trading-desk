@@ -38,6 +38,7 @@
 | `drvprod_dd_trd` | idx | 파생상품지수 시세정보 (VKOSPI 등) | `IDX_NM` | BAS_DD, IDX_CLSS, IDX_NM, CLSPRC_IDX, CMPPREVDD_IDX, FLUC_RT, OPNPRC_IDX, HGPRC_IDX, LWPRC_IDX |
 | `fut_bydd_trd` | drv | 선물 일별매매정보(주식선물 외) | `ISU_CD`+`MKT_NM` | BAS_DD, PROD_NM, MKT_NM, ISU_CD, ISU_NM, TDD_CLSPRC, CMPPREVDD_PRC, TDD_OPNPRC, TDD_HGPRC, TDD_LWPRC, SPOT_PRC, SETL_PRC, ACC_TRDVOL, ACC_TRDVAL, ACC_OPNINT_QTY(미결제약정) |
 | `opt_bydd_trd` | drv | 옵션 일별매매정보(주식옵션 외) | `ISU_CD`+`ISU_NM` 끝의 세션(아래) | BAS_DD, PROD_NM, RGHT_TP_NM(CALL/PUT), ISU_CD, ISU_NM, TDD_CLSPRC, CMPPREVDD_PRC, TDD_OPNPRC, TDD_HGPRC, TDD_LWPRC, IMP_VOLT(내재변동성), NXTDD_BAS_PRC, ACC_TRDVOL, ACC_TRDVAL, ACC_OPNINT_QTY |
+| `eqsfu_stk_bydd_trd` | drv | 주식선물(유가) 일별매매정보 (#1452) | `ISU_CD`+`MKT_NM` | (`fut_bydd_trd` 와 같은 필드로 읽는다 — 2026-12-23 실응답: 하루 2,274행 · 상품 210개(ETF 선물 포함), 모두 정규장, `ISU_CD` 중복 · `SPOT_PRC` 빈 값 0건. 종목코드 필드는 없다) |
 | `etf_bydd_trd` | etp | ETF 일별매매정보 | `ISU_CD` | BAS_DD, ISU_CD, ISU_NM, TDD_CLSPRC, CMPPREVDD_PRC, FLUC_RT, NAV, TDD_OPNPRC, TDD_HGPRC, TDD_LWPRC, ACC_TRDVOL, ACC_TRDVAL, MKTCAP, INVSTASST_NETASST_TOTAMT(순자산총액), LIST_SHRS, IDX_IND_NM, OBJ_STKPRC_IDX, CMPPREVDD_IDX, FLUC_RT_IDX |
 | `kts_bydd_trd` | bon | 국채전문유통시장 일별매매정보 | `ISU_CD`+`MKT_NM` | BAS_DD, MKT_NM, ISU_CD, ISU_NM, BND_EXP_TP_NM, GOVBND_ISU_TP_NM, CLSPRC, CMPPREVDD_PRC, CLSPRC_YD, OPNPRC, OPNPRC_YD, HGPRC, HGPRC_YD, LWPRC, LWPRC_YD, ACC_TRDVOL, ACC_TRDVAL |
 
@@ -144,7 +145,7 @@ python -m pytest -q tests/test_krx_collection_drill.py tests/test_krx.py tests/t
 
 ## 후속
 
-VKOSPI 이력(`drvprod_dd_trd`) · 선물 미결제(`fut_bydd_trd`) · 방향 판정 이력 · ETF 순자산(`etf_bydd_trd`) 은 #602 ~ #605 에서, 업종 지수(`krx_dd_trd`)는 #1451 에서 이 표를 읽는다.
+VKOSPI 이력(`drvprod_dd_trd`) · 선물 미결제(`fut_bydd_trd`) · 방향 판정 이력 · ETF 순자산(`etf_bydd_trd`) 은 #602 ~ #605 에서, 업종 지수(`krx_dd_trd`)는 #1451 에서, 종목별 주식선물(`eqsfu_stk_bydd_trd`)은 #1452 에서 이 표를 읽는다.
 
 ### VKOSPI (#602)
 
@@ -266,3 +267,75 @@ VKOSPI 이력(`drvprod_dd_trd`) · 선물 미결제(`fut_bydd_trd`) · 방향 �
   ```
 - **첫 수집 뒤 확인할 것**: `items` 17개의 `index` 가 모두 채워졌는지(비면 그 업종의 실제 표기를 `SECTORS` 에 더한다), `ACC_TRDVAL` 단위가 원인지(배수는 단위와 상관없다), `CMPPREVDD_IDX` 가 종가 차이와 맞는지(어긋나면 칸이 `missing_day` · `missing_row` 로 빈다. 부호는 쓰지 않는다).
 - "오늘 강할 섹터" 판정(#620, `desk/day_sectors.py`)은 이 값을 읽지 않는다.
+
+### 종목별 주식선물 (#1452, `desk/stock_futures.py`)
+
+`eqsfu_stk_bydd_trd` 로 국장(코스피) 종목 하나의 선물 미결제약정 · 증감 · 거래량 · 최근월물 베이시스 이력을 준다. 저장된 행을 요청 때 읽어 계산한다. KRX 에 묻지 않고, 따로 만들어 두는 표도 없다.
+투자자별(외국인 · 기관) 구분은 이 자료에 없다. 방향 판정(#572)의 입력으로 쓰지 않는다.
+
+- **종목 잇기**: 응답에 종목코드가 없고 `PROD_NM`("삼성전자 선물")만 있다. 추측해서 잇지 않는다.
+  1. 저장된 가장 최근 날의 상품 이름에서 맨 끝 `선물` 하나를 떼고 공백 · 대소문자를 무시한 이름이, 종목 목록(`instruments`)의 `.KS` 종목 이름과 **정확히** 같아야 한다. 그 이름의 `.KS` 종목이 하나뿐일 때만 잇는다. ETF 선물도 같은 규칙이다.
+  2. 그 상품의 `SPOT_PRC` 가 앱 일봉 종가와 같은지 본다(0.5원 이내). 둘 다 있는 최근 5일 중 하루라도 같으면 `verified: true` 다. 일봉은 수정주가라 분할 전 날짜는 다를 수 있어서 하루로 본다. 종가를 6초 안에 못 읽었거나 겹치는 날이 없으면 값은 주되 `verified: false` 다.
+  3. 이름이 맞는 상품이 없으면, 어느 `.KS` 종목과도 이름이 안 맞는 상품들의 `SPOT_PRC` 를 이 종목 종가와 비교한다. 최근 겹치는 2일(하루뿐이면 1일)이 모두 같은 상품이 있으면 선물이 없는 것이 아니라 이름이 다른 것으로 답한다. 그 상품의 값은 내지 않는다.
+- **계산**: 만기(둘째 목요일, 휴장이면 앞 영업일) · 최근월물 · `rolling` 은 위 코스피200 선물(#603)과 같은 코드를 쓴다. 주식선물은 분기물이 아닌 달도 센다. 야간 행과 월이 둘인 스프레드 행은 읽지 않는다.
+  - `oi` · `volume` = 그날 상장된 모든 월물의 합. 하나라도 읽을 수 없으면 null 이다 — 나머지만 더한 값은 급감으로 보인다. 월을 읽을 수 없는 행이 있으면 어느 월물인지 모르므로 그날 값을 모두 비운다.
+  - `oi_change` = 직전 거래일에도 있던 계약(`ISU_CD`)만 합쳐 뺀 값. 만기로 빠진 월물과 새로 상장된 월물은 들어가지 않는다.
+    `oi` 자체는 만기 다음 날 만기 월물 잔량만큼 줄 수 있으니, 쌓이는지 줄어드는지는 `oi_change` 로 읽는다.
+  - `basis` = 최근월물 정산가(`SETL_PRC`) − `SPOT_PRC`, `basis_pct` 는 `SPOT_PRC` 대비 %. 거래가 없는 월물도 정산가가 있으면 계산한다. 정산가나 현물가가 없으면 null 이고, 다음 월물 값으로 대신하지 않는다.
+  - 빈 값 · `-` · 음수 · NaN · 10^18 이상은 값이 없는 것으로 본다. 미결제약정과 거래량의 0 은 정상 값이다.
+- **주식 분할 등으로 계약이 조정된 날**: 계약 단위가 달라져 전날과 뺄 수 없다. `adjusted: true` 이고 `oi_change` 는 비운다. 아래 둘 중 하나면 조정으로 본다.
+  - `SPOT_PRC` 가 직전 거래일보다 30.5% 넘게 움직였다(가격제한폭 30% + 반올림 여유).
+  - 두 날 모두 있는 월에서 `ISU_CD` 나 `ISU_NM`(끝의 승수 포함, 공백 무시)의 구성이 달라졌다.
+  - 직전 거래일이 저장되지 않았으면(`missing_day`) 판정하지 않는다. `adjusted: false` 가 조정이 없었다는 뜻은 아니다.
+  - 한 월에 조정 계약과 새 표준 계약이 함께 있으면 합계에는 둘 다 넣고, 베이시스는 미결제약정이 큰 쪽으로 낸다. 한쪽 미결제약정을 읽을 수 없으면 `settle` · `basis` 를 비운다.
+- **API**: `GET /api/stock/futures?ticker=005930.KS&days=60`(세션 필요, 읽기 전용, `days` 1~120)
+
+  ```text
+  {"ticker": "005930.KS", "name": "삼성전자", "status": "ok", "reason": null, "source": "krx",
+   "product": "삼성전자 선물", "verified": true,
+   "as_of": "2026-12-22", "expected": "2026-12-22", "stale": false, "stale_reason": null,
+   "items": [{"date", "spot", "oi", "oi_change", "change_reason", "adjusted", "volume", "contracts",
+              "expiry", "settle", "basis", "basis_pct", "rolling"}, ...]}    # 최신이 앞
+  ```
+
+  `items` 는 최근 저장일부터 이 상품이 끊기지 않고 있는 날이다(최대 `days` 일). 같은 이름을 다른 회사가 쓰던 옛 이력이 섞이지 않게, 상품이 없는 저장일을 만나면 거기서 멈춘다. 저장이 빈 기간의 앞뒤에 같은 계약(`ISU_CD`)이 하나도 없을 때도 멈춘다. `expiry` · `settle` 은 최근월물, `contracts` 는 상장된 계약 수다. `ok` 가 아니면 `items` 는 비고 `product` 는 null 이다.
+  `as_of` · `expected` · `stale` 은 업종 지수와 같은 뜻이다. `stale` 이면 `stale_reason` 에 위 업종 지수 표의 맨 위 `reason` 코드가 온다. `.KQ` 는 늘 `as_of` · `expected` 가 null, `stale` 이 false 다.
+
+  | `status` | `reason` | 뜻 |
+  |----------|----------|----|
+  | `ok` | null | 값이 있다(`verified` 를 함께 본다) |
+  | `no_futures` | null | 이 종목의 선물이 없다 |
+  | `unmapped` | `kosdaq` | 코스닥 종목(`.KQ`). 코스닥 주식선물은 KRX 의 다른 서비스라 받지 않는다 — 선물이 없다는 뜻이 아니다 |
+  | `unmapped` | `no_name` | 종목 목록에 이 종목이 없다 |
+  | `unmapped` | `ambiguous_name` | 같은 이름의 `.KS` 종목이 둘 이상이다 |
+  | `unmapped` | `price_mismatch` | 이름은 맞지만 겹치는 최근 5일 종가가 모두 다르다 |
+  | `unmapped` | `name_mismatch` | 이름이 맞는 상품은 없지만 종가가 같은 다른 이름의 상품이 있다 |
+  | `unmapped` | `unchecked` | 이름이 맞는 상품이 없고, 못 이은 상품과 종가를 비교하지 못했다 |
+  | `collecting` | `stale_reason` 과 같다 | 저장된 날이 하나도 없다 |
+  | `no_key` | null | 저장된 날이 없고 `DESK_KRX_API_KEY` 도 없다 |
+
+  `oi_change` 가 null 인 이유(`change_reason`):
+
+  | 코드 | 뜻 |
+  |------|----|
+  | `missing_day` | 직전 거래일이 저장되지 않았거나 0행으로 저장됐다. 임시 휴장인지 누락인지 알 수 없어 이틀치 차이를 내지 않는다 |
+  | `new_listing` | 직전 거래일에 이 상품이 없었거나 두 날 모두 있는 계약이 없다 |
+  | `adjusted` | 계약이 조정됐다(위) |
+  | `missing_value` | 비교할 계약 중 미결제약정이나 만기월을 읽을 수 없는 것이 있다 |
+
+- **빌 수 있는 경우**: 분할이 적용된 날에는 일봉이 이미 조정됐는데 저장된 행은 전부 분할 전이라 하루 종일 `price_mismatch` 로 빈다. 다음 거래일 08:30 뒤 그날 행이 들어오면 풀린다(금요일 적용이면 월요일).
+  회사 이름이 바뀌면 이력은 새 상품 이름으로 적힌 날부터 나온다. 종목 목록과 KRX 의 이름이 바뀌는 날이 다르면 그 사이에는 `name_mismatch` 다.
+  저장일이 하루도 비지 않고 같은 이름이 다른 회사로 넘어가면 이력을 가르지 못한다. 계약 코드가 바뀐 날이 `adjusted` 로만 보인다.
+- **못 이은 상품 로그**: 수집 패스가 이 서비스의 행을 새로 쌓으면 이름이 맞는 `.KS` 종목이 하나가 아닌 상품과 만기월 · 미결제약정 · 거래량을 읽지 못한 상품의 이름을(한 줄에 50개까지) WARNING 로그로 한 번 남긴다(`krx eqsfu_stk_bydd_trd <날짜>: ...`). 종목 목록이 비어 있으면 남기지 않는다. 요청 때는 남기지 않는다.
+- **첫 배포 뒤 백필 한 번**: 스케줄은 최근 2주만 채운다. 60일을 보려면 3달 전쯤, 120일이면 6달 전쯤부터 받는다(하루 1건, [deploy.md §11](deploy.md#11-krx-open-api-일별-이력-601)).
+
+  ```sh
+  ssh -t homelab-backend-server docker exec -it trading-desk-backend-prod python -m desk.cli krx backfill --api eqsfu_stk_bydd_trd --from <날짜>
+  ```
+
+  하루 약 2,300행이라 1년이면 약 56만 행이 `krx_daily` 에 쌓인다. 0행으로 저장된 거래일은 같은 명령에 `--refetch-empty` 를 붙여 다시 받는다.
+- **첫 수집 뒤 확인할 것**
+  - `SETL_PRC` · `ACC_OPNINT_QTY` · `ACC_TRDVOL` 이 채워져 오는지(필드 이름이 다르거나 거래 없는 월물을 0 대신 `-` 로 보내면 그 칸이 null 이고 위 로그가 남는다). `SPOT_PRC` 가 빈 못 이은 상품이 있으면 선물 없는 종목이 `no_futures` 대신 `unchecked` 로 나온다.
+  - `ISU_NM` 에 만기월이 YYYYMM 으로 있는지(아니면 위 로그가 상품 이름을 남기고 값이 빈다), 끝의 괄호 숫자가 승수인지. 날마다 바뀌는 값이면 여러 종목이 매일 `adjusted` 로 나온다. 스프레드 행의 이름에도 YYYYMM 이 있는지(없으면 그 종목의 값이 모두 빈다).
+  - 못 이은 상품 로그의 이름들. 실제로 이름이 다른 종목이 있으면 확인한 이름만 잇는 규칙을 후속으로 정한다.
+  - 삼성전자 · SK하이닉스가 `verified: true` 인지. 앱 일봉 종가(토스 · Yahoo)가 KRX 정규장 종가와 같다는 것은 이 값으로 처음 확인된다. 여러 종목이 `price_mismatch` 면 일봉 종가의 기준부터 본다.

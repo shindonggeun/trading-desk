@@ -75,6 +75,7 @@ APIS: dict[str, Api] = {
     # MKT_NM (the session, e.g. regular / night) can repeat an ISU_CD within a day
     "fut_bydd_trd": Api("drv", "선물 일별매매정보(주식선물 외)", ("ISU_CD", "MKT_NM")),
     "opt_bydd_trd": Api("drv", "옵션 일별매매정보(주식옵션 외)", ("ISU_CD",), session_in_name=True),
+    "eqsfu_stk_bydd_trd": Api("drv", "주식선물(유가) 일별매매정보", ("ISU_CD", "MKT_NM")),   # #1452 desk.stock_futures
     "etf_bydd_trd": Api("etp", "ETF 일별매매정보", ("ISU_CD",)),
     "kts_bydd_trd": Api("bon", "국채전문유통시장 일별매매정보", ("ISU_CD", "MKT_NM")),
 }
@@ -196,6 +197,16 @@ def off_reason(settings) -> str | None:
     return None
 
 
+def stale_reason(settings, key_usable: bool, refusal: str | None) -> str:
+    """Why the expected day is not stored. ``key_usable``: Client.enabled; ``refusal``: the reason KRX
+    refused the service for lately (Refused), None when it did not."""
+    if off := off_reason(settings):
+        return off
+    if not key_usable or refusal == "key":
+        return "key_error"
+    return {"service": "not_approved", "unknown": "refused"}.get(refusal, "not_collected")
+
+
 def ready_at(day: date) -> datetime:
     """When day's rows can be read: READY_AT on the next KR business day."""
     return datetime.combine(market_calendar.next_open("kr", day), READY_AT, KST)
@@ -216,6 +227,14 @@ def prev_trading_day(day: date, closed: set[date]) -> date:
     while not market_calendar.is_open("kr", d) or d in closed:
         d -= timedelta(days=1)
     return d
+
+
+def expected_day(at: datetime, closed: set[date]) -> date:
+    """The newest trading day whose rows KRX has published by ``at``; ``closed``: the days stored with 0 rows."""
+    day = prev_trading_day(kst_today(at), closed)
+    while ready_at(day) > at:
+        day = prev_trading_day(day, closed)
+    return day
 
 
 def consecutive_days(conn: Connection, api: str, today: date, n: int) -> list[date]:

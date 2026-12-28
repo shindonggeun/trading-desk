@@ -21,6 +21,7 @@ so a wrong link is the way these numbers could lie (docs/krx.md):
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable, Iterable
 from datetime import date, datetime
 from functools import lru_cache
@@ -31,7 +32,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from . import krx, market_calendar
 from .db import instruments, krx_daily, krx_days
-from .futures_oi import MONTH_RE, ROLL_DAYS, contract_month, days_left, expiry_of, front
+from .futures_oi import ROLL_DAYS, contract_month, days_left, expiry_of, front
 from .universe import KR_SUFFIX, name_key
 
 log = logging.getLogger(__name__)
@@ -46,6 +47,8 @@ CLOSE_TOLERANCE = 0.5            # won
 BARS_MAX = 200                   # one page of the broker's daily bars
 PRICE_LIMIT = 0.305              # KRX's daily limit is 30%; the rest is rounding
 LARGEST = 1e18                   # a price or a count past this is no real one
+# #1463 a spread as KRX names it ("삼성전자   SP 2701-2702 "), YYYYMM too: the word SP, then two months
+SPREAD_RE = re.compile(r"\sSP\s+(?:20)?\d{2}(?:0[1-9]|1[0-2])\s*-\s*(?:20)?\d{2}(?:0[1-9]|1[0-2])(?!\d)")
 LOG_NAMES = 50                   # names one log line holds at most
 
 _PRODUCT = func.replace(krx_daily.c.payload["PROD_NM"].as_string(), " ", "")
@@ -86,18 +89,19 @@ def _total(values: Iterable[float | None]) -> float | None:
 
 def contracts(rows: Iterable[dict]) -> list[dict]:
     """One day's contracts of one product, the nearest month first and the larger open interest first within a
-    month (an adjusted contract and the new standard one share a month). A name with two months is a spread, no
-    contract; one with none could be any of them, so the day has no contracts that can be read."""
+    month (an adjusted contract and the new standard one share a month). A spread is no contract; any other name
+    without its one month could be any of them, so the day has no contracts that can be read."""
     out: dict[str, dict] = {}
     for r in rows:
-        month = contract_month(r.get("ISU_NM"))
-        if month is None:
-            if not MONTH_RE.search(str(r.get("ISU_NM") or "")):
-                return []
+        name = str(r.get("ISU_NM") or "")
+        if SPREAD_RE.search(name):
             continue
+        month = contract_month(name)
+        if month is None:
+            return []
         code = str(r.get("ISU_CD") or "").strip()
         c = {"month": month, "expiry": _expiry(*month), "code": code,
-             "name": "".join(str(r.get("ISU_NM")).split()),          # with the multiplier KRX may end it with
+             "name": "".join(name.split()),          # with the multiplier KRX may end it with
              "oi": _number(r.get("ACC_OPNINT_QTY")), "volume": _number(r.get("ACC_TRDVOL")),
              "settle": _price(r.get("SETL_PRC")), "spot": _price(r.get("SPOT_PRC"))}
         if code not in out or (c["oi"] or 0) > (out[code]["oi"] or 0):

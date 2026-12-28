@@ -240,6 +240,21 @@ def test_night_rows_and_spreads_are_no_contracts(engine):
     assert view(engine, HYNIX)["status"] == "no_futures"
 
 
+@pytest.mark.parametrize("name", ["삼성전자   SP 2701-2702 ", "삼성전자   SP 2701-2712 ", "ETF SPDR   SP 2701-2703 ",
+                                  "삼성전자 SP 202701-202702"])
+def test_the_spreads_krx_lists_beside_the_months_do_not_empty_the_day(name):
+    """#1463 the rows of 2026-12-24 as KRX sent them: every product has spreads, named with YYMM months."""
+    rows = [fut("삼성전자", "202701", "3799942", ISU_NM="삼성전자   F 202701 "),
+            fut("삼성전자", "202702", "26588", ISU_NM="삼성전자   F 202702 "),
+            fut("삼성전자", "202701", "", "", code="D117172S", ISU_NM=name)]
+    assert [(c["month"], c["oi"]) for c in stock_futures.contracts(rows)] == [((2027, 1), 3799942), ((2027, 2), 26588)]
+
+
+@pytest.mark.parametrize("name", ["삼성전자 F 2701", "삼성전자 2701-2702", "삼성전자 SP 2701", "삼성전자 SP 2713-2714", "", None])
+def test_a_name_that_is_neither_a_month_nor_a_spread_still_empties_the_day(name):
+    assert stock_futures.contracts([fut("삼성전자", "202701", "100"), fut("삼성전자", "202702", "9", ISU_NM=name)]) == []
+
+
 def test_names_without_a_month_are_no_values_not_no_futures(engine):
     _list(engine, *LISTED)
     for day in (MON, TUE):

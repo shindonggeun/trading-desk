@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import func, insert, select
 
 from desk import api, krx, market_calendar, stock_futures
+from desk.broker.base import Bar
 from desk.db import futures_oi_daily, instruments, make_engine, migrate
 from desk.universe import name_key
 
@@ -481,7 +482,11 @@ def bars(monkeypatch):
     """The stock's own daily bars: ``answer`` is what a read gives (a dict of closes, or an error to raise)."""
     from desk.prices import PriceSource
 
-    made = SimpleNamespace(answer={MON: 108500.0, TUE: 111000.0}, asked=[], shared=[])
+    made = SimpleNamespace(answer={MON: 108500.0, TUE: 111000.0}, source="toss", asked=[], shared=[],
+                           yahoo_answer={}, yahoo_asked=[])
+
+    def at(day):
+        return datetime(day.year, day.month, day.day, tzinfo=krx.KST).astimezone(UTC).isoformat()
 
     async def candles(self, ticker, interval="1d", count=120, indicators=()):
         made.asked.append((ticker, interval, count))
@@ -490,10 +495,18 @@ def bars(monkeypatch):
             raise made.answer
         if made.answer == "slow":
             await asyncio.sleep(30)
-        return {"bars": [{"at": datetime(d.year, d.month, d.day, tzinfo=krx.KST).astimezone(UTC).isoformat(), "close": c}
-                         for d, c in made.answer.items()]}
+        return {"source": made.source, "bars": [{"at": at(d), "close": c} for d, c in made.answer.items()]}
+
+    async def yahoo_daily_bars(self, ticker, count):
+        made.yahoo_asked.append((ticker, count, self.shared))
+        if isinstance(made.yahoo_answer, BaseException):
+            raise made.yahoo_answer
+        if made.yahoo_answer == "slow":
+            await asyncio.sleep(30)
+        return [Bar(at(d), c, c, c, c, 0.0) for d, c in made.yahoo_answer.items()]
 
     monkeypatch.setattr(PriceSource, "candles", candles)
+    monkeypatch.setattr(PriceSource, "yahoo_daily_bars", yahoo_daily_bars)
     return made
 
 
@@ -606,13 +619,44 @@ def test_another_accounts_closes_come_from_the_guest_source(engine, db_url, monk
     _accounts(db_url, [], [])
     _list(engine, *LISTED)
     _two_days(engine)
+    bars.answer = {MON: 108600.0, TUE: 111100.0}
+    bars.yahoo_answer = {MON: 108500.0}
     with _app(db_url, monkeypatch, accounts=False) as client:
         _login(client)
         owners = _get(client, monkeypatch)
+        assert (owners["status"], owners["verified"], len(owners["items"])) == ("ok", True, 2)
         assert client.post("/api/auth/logout").status_code < 300
         assert client.post("/api/auth/login", json={"username": "guest1", "password": PASSWORD}).status_code == 204
         assert _get(client, monkeypatch) == owners
     assert bars.shared == [True, False]
+    assert bars.yahoo_asked == [(SAMSUNG, bars.asked[0][2], True), (SAMSUNG, bars.asked[1][2], False)]
+
+
+def test_korean_futures_require_a_matching_close_after_toss_disagrees(engine, db_url, monkeypatch, desks, bars):
+    from tests.test_split_followups import _login
+
+    _list(engine, *LISTED)
+    _two_days(engine)
+    with _app(db_url, monkeypatch) as client:
+        _login(client)
+        assert _get(client, monkeypatch)["verified"] is True
+        assert bars.yahoo_asked == []
+
+        bars.answer = {MON: 108600.0, TUE: 111100.0}
+        bars.yahoo_answer = {MON: 108500.0}
+        got = _get(client, monkeypatch)
+        assert (got["status"], got["verified"], len(got["items"])) == ("ok", True, 2)
+
+        monkeypatch.setattr(stock_futures, "CLOSES_SEC", 0.2)
+        for answer in ({MON: 108600.0}, {TUE + timedelta(days=1): 111000.0}, RuntimeError("offline"), "slow"):
+            bars.yahoo_answer = answer
+            got = _get(client, monkeypatch)
+            assert (got["status"], got["reason"], got["items"]) == ("unmapped", "price_mismatch", []), answer
+
+        calls = len(bars.yahoo_asked)
+        bars.source = "yahoo"
+        assert _get(client, monkeypatch)["reason"] == "price_mismatch"
+        assert len(bars.yahoo_asked) == calls
 
 
 # --- collecting --------------------------------------------------------------------------------------

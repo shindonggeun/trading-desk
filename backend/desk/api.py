@@ -3962,14 +3962,23 @@ def create_app(settings: Settings | None = None, runner=None, prices: PriceSourc
         at = datetime.now(UTC)
         found = await asyncio.to_thread(stock_futures.read, engine, symbol, days, at,
                                         lambda: krx_stale_reason(stock_futures.API, at))
-        own = None
+        body = stock_futures.check(found, None)
         if found.bars:
-            try:                             # the request view's own source (desk.view), as every other bar read
-                got = await asyncio.wait_for(prices.candles(symbol, "1d", found.bars), stock_futures.CLOSES_SEC)
-                own = stock_futures.closes(got["bars"])
-            except Exception as exc:  # noqa: BLE001 - the stored values stand, unverified
-                log.info("stock futures: daily closes not read: %s", type(exc).__name__)
-        return JSONResponse(stock_futures.check(found, own), headers={"Cache-Control": "private, no-store"})
+            try:
+                async with asyncio.timeout(stock_futures.CLOSES_SEC):
+                    got = await prices.candles(symbol, "1d", found.bars)
+                    body = stock_futures.check(found, stock_futures.closes(got["bars"]))
+                    # A Toss close can disagree with KRX's spot close. Check the same ticker and dates
+                    # with Yahoo, without replacing an established mismatch with missing evidence.
+                    if body["reason"] == "price_mismatch" and got.get("source") == "toss":
+                        yahoo = await prices.yahoo_daily_bars(symbol, found.bars)
+                        closes = stock_futures.closes({"at": bar.at, "close": bar.close} for bar in yahoo)
+                        confirmed = stock_futures.check(found, closes)
+                        if confirmed["verified"]:
+                            body = confirmed
+            except Exception as exc:  # noqa: BLE001 - preserve the result reached before the failed read
+                log.info("stock futures: close verification read incomplete: %s", type(exc).__name__)
+        return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
 
     @app.get("/api/stock-social")
     async def stock_social_get(ticker: str = "SOXX", days: int = 7):

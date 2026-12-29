@@ -944,6 +944,10 @@ class PriceSource:
             read.add_done_callback(_retrieved)          # a read nobody ends up waiting for (no minute bars)
         return daily, recent
 
+    async def yahoo_daily_bars(self, ticker: str, count: int) -> list[Bar]:
+        """Read Yahoo daily bars through this view's shared in-flight read and source limits."""
+        return await self._daily.aget(ticker, count, widen=False)
+
     def yahoo_bars(self, ticker: str, interval: str, count: int) -> list[Bar]:
         """#1378 Yahoo's bars for a worker thread (desk.oscillator, desk.gap_fill: ``yahoo_fetch``) - the daily ones
         through the ticker's read under way (_DailyReads), the screen's own asks among them. Never on the loop."""

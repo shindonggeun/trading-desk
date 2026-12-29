@@ -31,8 +31,8 @@
 | `scripts/tests/*.test.sh` | 위 스크립트를 가짜 docker · curl 로 돌리는 시험(CI `deploy-scripts`) |
 
 compose 프로젝트 이름은 `trading-desk-backend-prod` · `trading-desk-web-prod` 로 고정한다(`-p`). 빠지면 디렉터리 이름이 프로젝트가 돼
-`--remove-orphans` 가 남의 컨테이너를 지울 수 있다. 이미지는 `trading-desk-backend:prod` · `trading-desk-web:prod` 이고,
-배포할 때마다 `:<커밋 12자>` 로 빌드해 `:prod` 로 바꾸며 직전 것을 `:rollback` 으로 남긴다. 이미지 라벨 `org.opencontainers.image.revision` 에 커밋이 있다.
+`--remove-orphans` 가 남의 컨테이너를 지울 수 있다. Compose의 기본 이미지 참조는 `trading-desk-backend:prod` · `trading-desk-web:prod` 다.
+종합 배포는 `:<커밋 12자>` 로 빌드해 `:prod` 로 바꾸며 직전 것을 `:rollback` 으로 남긴다. 백엔드 역할별 배포의 이미지 참조는 2-1절을 따른다. 이미지 라벨 `org.opencontainers.image.revision` 에 커밋이 있다.
 
 ### 1-1. 백엔드 의존성 잠금 (#1301)
 
@@ -178,6 +178,11 @@ develop push CI는 배포용 결과를 내기 전에 머지 PR에 `backend-api`,
    준비한다. 같은 이미지 ID로 정해진 API → collector →
    analyst 순서에서 선택된 잡만 실행한다. analyst의 진행 중 분석 대기, collector의
    토큰 재발급 검사와 역할별 상태 확인·복구는 기존 계약을 사용한다.
+
+역할별 교체는 Compose에 `trading-desk-backend:<전체 커밋 SHA>`를 전달한다. 해당 역할을 새로 띄우면
+`docker ps`의 IMAGE 열에서 커밋을 바로 읽을 수 있다. 교체 직전에 태그의 실제 이미지 ID와 커밋 라벨을
+대조하고 교체 뒤 컨테이너의 이미지 ID와 헬스를 다시 검증한다. 자동 복구는 그 역할의 직전 이미지 ID를 사용한다.
+`:prod`와 `:rollback` 태그는 종합 배포에서 관리한다.
 
 수동 실행에서 `SERVICES=all`은 세 역할 전체를 지정한다. 준비된 split 환경에서
 `SERVICES=api`, `collector`, `analyst` 중 하나를 요청할 수 있다. 필요한 역할이 더 있으면

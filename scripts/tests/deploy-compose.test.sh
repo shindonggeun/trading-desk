@@ -28,6 +28,11 @@ resolve() {
 }
 digest() { printf 'sha256:%064x\n' "${1#img-}"; }
 label() { cat "$S/img/$1.label" 2>/dev/null || true; }
+retag() {
+  if [ "${FAKE_RETAG_AT:-}" = "$1" ]; then
+    printf '%s\n' "$FAKE_RETAG_IMAGE" > "$S/tags/$(key "$FAKE_RETAG_REF")"
+  fi
+}
 echo "docker $*" >> "$S/calls"
 if [ "$1" = compose ]; then
   prof='' source='' override=''
@@ -61,12 +66,14 @@ if [ "$1" = compose ]; then
         [ "${#svcs[@]}" = 1 ] || exit 1
         grep -qx "  ${svcs[0]}:" "$override" || exit 1
         image=$(awk '/image:/ {print $2}' "$override")
+        retag compose
       fi
       if [ -e "$S/rollback-retagged" ]; then image=$FAKE_WRONG_ROLLBACK_IMAGE; fi
       id=$(resolve "$image"); [ -n "$id" ] || exit 1; rc=0
       for svc in "${svcs[@]}"; do
         h=healthy; [ "$(label "$id")" != "${FAKE_BAD_REV:-}" ] || { h=unhealthy; rc=1; }
         echo "$id $h" > "$S/ctr/$svc"
+        printf '%s %s\n' "$svc" "$image" >> "$S/image-refs"
         printf "start %s %s\n" "$svc" "$(digest "$id")" >> "$S/transitions"
         mkdir -p "$S/role"; echo "${DESK_API_ROLE:-unset}" > "$S/role/$svc"     # 셸 환경으로 받은 api 역할
       done
@@ -75,7 +82,10 @@ if [ "$1" = compose ]; then
   exit 0
 fi
 case "$1" in
-  network) case "$2" in create) touch "$S/net/$3" ;; inspect) [ -f "$S/net/$3" ] || exit 1 ;; esac ;;
+  network) case "$2" in
+    create) touch "$S/net/$3" ;;
+    inspect) [ -f "$S/net/$3" ] || exit 1; retag network ;;
+  esac ;;
   inspect)
     fmt=$3; svc=${4#cid-}; read -r id h < "$S/ctr/$svc"
     case "$fmt" in
@@ -248,6 +258,7 @@ one() {
 }
 current_revs() { echo "$(ctr_rev backend-prod) $(ctr_rev collector-prod) $(ctr_rev analyst-prod)"; }
 up_services() { awk '/^docker compose .* up / {print $NF}' "$STATE/calls" | paste -sd ' ' -; }
+started_ref() { awk -v svc="$1" '$1 == svc {print $2}' "$STATE/image-refs" | tail -1; }
 
 stable_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 next_sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -278,7 +289,8 @@ check "API만 같은 스키마로 교체한다" "0 $stable_sha rev11 rev11" "$rc
 cmp "$STATE/collector-before-api" "$STATE/ctr/collector-prod"
 cmp "$STATE/analyst-before-api" "$STATE/ctr/analyst-prod"
 check "API 교체에서 의존 서비스를 올리거나 분석을 기다리지 않는다" "backend-prod 0" "$(up_services) $(grep -c unfinished "$STATE/calls")"
-check "대상 이미지는 로컬 ID로 고정하고 pull과 의존성 기동을 막는다" 1 "$(grep -c -- '--no-deps --pull never backend-prod$' "$STATE/calls")"
+check "API는 전체 커밋 태그로 기동한다" "trading-desk-backend:$stable_sha" "$(started_ref backend-prod)"
+check "API 교체는 pull과 의존성 기동을 막는다" 1 "$(grep -c -- '--no-deps --pull never backend-prod$' "$STATE/calls")"
 check "단독 교체는 다시 빌드하거나 공유 태그를 이동하지 않는다" "0 rev11" "$(grep -cE '^docker (build|tag) ' "$STATE/calls") $(prod_rev)"
 
 : > "$STATE/calls"
@@ -294,8 +306,31 @@ rc=$(FAKE_UNFINISHED=1 one "$stable_sha" --service analyst)
 check "analyst는 분석을 기다리고 시간이 다 되면 그대로 둔다" "3 rev11" "$rc $(ctr_rev analyst-prod)"
 rc=$(one "$stable_sha" --service analyst)
 check "분석이 없으면 analyst만 교체한다" "0 analyst-prod $stable_sha" "$rc $(up_services) $(ctr_rev analyst-prod)"
+check "collector와 analyst도 전체 커밋 태그로 기동한다" \
+  "trading-desk-backend:$stable_sha trading-desk-backend:$stable_sha" "$(started_ref collector-prod) $(started_ref analyst-prod)"
 
 one "$next_sha" --build-only >/dev/null
+next_ref="trading-desk-backend:$next_sha"
+next_tag="$STATE/tags/trading-desk-backend_$next_sha"
+next_img=$(cat "$next_tag")
+next_id=$(printf 'sha256:%064x' "${next_img#img-}")
+same_revision_other_img=img-999
+cp "$STATE/img/$next_img.label" "$STATE/img/$same_revision_other_img.label"
+: > "$STATE/calls"
+rc=$(FAKE_RETAG_AT=network FAKE_RETAG_REF="$next_ref" FAKE_RETAG_IMAGE="$same_revision_other_img" \
+  one "$next_sha" --service api --image-id "$next_id")
+check "교체 직전에 같은 커밋의 다른 이미지로 태그가 이동하면 기동하지 않는다" \
+  "1  $stable_sha $stable_sha $stable_sha" "$rc $(up_services) $(current_revs)"
+printf '%s\n' "$next_img" > "$next_tag"
+: > "$STATE/calls"
+: > "$STATE/image-refs"
+rc=$(FAKE_RETAG_AT=compose FAKE_RETAG_REF="$next_ref" FAKE_RETAG_IMAGE="$same_revision_other_img" \
+  one "$next_sha" --service api --image-id "$next_id")
+check "같은 커밋·정상 헬스여도 실제 이미지 ID가 다르면 API만 복구한다" \
+  "2 backend-prod backend-prod $stable_sha $stable_sha $stable_sha" "$rc $(up_services) $(current_revs)"
+check "API는 배포 때 커밋 태그를 쓰고 복구 때 직전 이미지 ID를 쓴다" \
+  "$(printf 'backend-prod %s\nbackend-prod %s\n' "$next_ref" "$stable_id")" "$(cat "$STATE/image-refs")"
+printf '%s\n' "$next_img" > "$next_tag"
 : > "$STATE/calls"
 rc=$(FAKE_PROBE_BAD_REV="$next_sha" one "$next_sha" --service api)
 check "같은 스키마의 API 검증 실패 시 API만 복구한다" \
@@ -312,7 +347,6 @@ check "collector 신규 토큰 발급 시 이전 이미지로 복구한다" \
 # The analyst's no-unfinished-runs gate also applies to its scoped HTTP-failure recovery.
 cp "$STATE/ctr/backend-prod" "$STATE/api-before-analyst-rollback"
 cp "$STATE/ctr/collector-prod" "$STATE/collector-before-analyst-rollback"
-next_id=$(printf 'sha256:%064x' "$(sed 's/^img-//' "$STATE/tags/trading-desk-backend_$next_sha")")
 : > "$STATE/transitions"
 : > "$STATE/calls"
 rc=$(FAKE_PROBE_BAD_REV="$next_sha" one "$next_sha" --service analyst)
@@ -417,10 +451,12 @@ if [ -n "$REAL_DOCKER" ] && "$REAL_DOCKER" compose version > /dev/null 2>&1; the
   check "compose: 켜짐은 서비스 3개" "analyst-prod backend-prod collector-prod" "$(real --profile split config --services | sort | paste -sd' ')"
   check "compose: 꺼짐의 backend-prod 역할은 all" 1 "$(real config backend-prod | grep -c 'DESK_ROLE: all')"
   pinned="sha256:${stable_sha}${stable_sha:0:24}"
-  printf 'services:\n  collector-prod:\n    image: %s\n' "$pinned" > "$TMP/service.yml"
-  check "compose: overlay는 대상 서비스 이미지 ID만 바꾼다" \
-    "$pinned trading-desk-backend:prod" \
-    "$(real -f "$TMP/service.yml" --profile split config --images | sort -u | paste -sd' ')"
+  for image_ref in "trading-desk-backend:$stable_sha" "$pinned"; do
+    printf 'services:\n  collector-prod:\n    image: %s\n' "$image_ref" > "$TMP/service.yml"
+    check "compose: overlay는 대상 서비스에만 $image_ref 를 적용한다" \
+      "$image_ref trading-desk-backend:prod" \
+      "$(real -f "$TMP/service.yml" --profile split config --images | sort -u | paste -sd' ')"
+  done
   DESK_API_ROLE=api real --profile split config --format json > "$TMP/split.json"
   if command -v jq > /dev/null; then
     check "compose: 켜짐의 역할 · 네트워크" \

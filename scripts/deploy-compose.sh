@@ -337,7 +337,7 @@ sys.exit(applied != expected)
 }
 
 up_one() {
-  # 파일 경로와 서비스·이미지 ID만 기록한다. 이전 이미지로 복구할 때도 같은 서비스만 바꾼다.
+  # Compose에 해당 역할의 이미지 참조만 덮어쓴다. 복구에는 직전 이미지 ID를 넘긴다.
   printf 'services:\n  %s:\n    image: %s\n' "$SERVICE" "$1" > "${OVERRIDE[1]}" || return 1
   COMPOSE_REMOVE_ORPHANS=false up --no-deps --pull never "$SERVICE"
 }
@@ -356,7 +356,7 @@ verify_one() {
 }
 
 deploy_one() {
-  local next=$1 api api_image current_schema next_schema previous_schema override
+  local next_ref=$1 next_id=$2 api api_image current_schema next_schema previous_schema override ready_id
   api=$(cid "$PRIMARY")
   if [ -z "$api" ] \
     || [ "$(docker inspect -f '{{index .Config.Labels "desk.backend-split"}} {{.State.Status}} {{.State.Health.Status}}' "$api" 2>/dev/null)" != "1 running healthy" ] \
@@ -365,7 +365,7 @@ deploy_one() {
     return 1
   fi
   api_image=$(docker inspect -f '{{.Image}}' "$api")
-  if ! current_schema=$(versions "$api_image") || ! next_schema=$(versions "$next") \
+  if ! current_schema=$(versions "$api_image") || ! next_schema=$(versions "$next_id") \
     || [ -z "$current_schema" ] || [ -z "$next_schema" ]; then
     echo "마이그레이션 목록을 확인하지 못했다 — 교체하지 않았다" >&2
     return 1
@@ -389,7 +389,7 @@ deploy_one() {
       echo "직전 이미지 ID를 확인하지 못했다 — 교체하지 않았다" >&2
       return 1
     fi
-    if [ "$DRILL" != 1 ] && [ "$RECREATE" != 1 ] && [ "$PREV_IMAGE" = "$next" ] && [ "$PREV_REV" = "$REVISION" ] \
+    if [ "$DRILL" != 1 ] && [ "$RECREATE" != 1 ] && [ "$PREV_IMAGE" = "$next_id" ] && [ "$PREV_REV" = "$REVISION" ] \
       && [ "$(docker inspect -f '{{.State.Status}} {{.State.Health.Status}}' "$PREV_CID" 2>/dev/null)" = "running healthy" ]; then
       echo "변경 없음: $SERVICE $REVISION"
       return 0
@@ -401,8 +401,12 @@ deploy_one() {
   trap 'rm -f -- "${OVERRIDE[1]}"' EXIT
   OVERRIDE=(-f "$override")
   SERVICES=("$SERVICE")
-  echo "== 교체 시도: $SERVICE → $REVISION ($next)"
-  if up_one "$next" && verify_one "$REVISION" "$next" "$DRILL" && collector_tokens_unchanged; then
+  if ! ready_id=$(image_id "$next_ref") || [ "$ready_id" != "$next_id" ]; then
+    echo "교체 직전의 이미지 태그가 준비한 이미지 ID와 일치하지 않는다 — 교체하지 않았다" >&2
+    return 1
+  fi
+  echo "== 교체 시도: $SERVICE → $next_ref ($next_id)"
+  if up_one "$next_ref" && verify_one "$REVISION" "$next_id" "$DRILL" && collector_tokens_unchanged; then
     echo "== 배포됨: $SERVICE $REVISION"
     return 0
   fi
@@ -453,7 +457,7 @@ if [ "$MODE" != all ]; then
     echo "준비한 이미지 ID와 전달받은 ID가 다르다 — 교체하지 않았다" >&2
     exit 1
   fi
-  deploy_one "$id"
+  deploy_one "$candidate" "$id"
   exit 0
 fi
 
